@@ -3,6 +3,7 @@
 //! This module provides traits and implementations for converting between
 //! Rust types and PostgreSQL wire format values.
 
+mod bit_string;
 mod bool;
 mod bytes;
 mod network;
@@ -18,6 +19,8 @@ pub use numeric_util::numeric_to_string;
 pub use range::PgRange;
 pub use std_time::Interval;
 
+#[cfg(feature = "with-bitvec")]
+mod bitvec;
 #[cfg(feature = "with-rust-decimal")]
 mod decimal;
 #[cfg(feature = "with-jiff")]
