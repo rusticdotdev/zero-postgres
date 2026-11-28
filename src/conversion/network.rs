@@ -65,7 +65,7 @@ macro_rules! impl_mac_address {
         }
 
         impl ToWireValue for [u8; $length] {
-            const NATURAL_OID: Oid = oid::$oid;
+            const NATURAL_OID: Oid = 0;
 
             fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
                 match target_oid {
@@ -74,7 +74,10 @@ macro_rules! impl_mac_address {
                         buf.extend_from_slice(self);
                         Ok(())
                     }
-                    _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+                    _ => Err(Error::Encode(format!(
+                        "cannot encode [u8; {}] as oid {}",
+                        $length, target_oid
+                    ))),
                 }
             }
         }
@@ -178,12 +181,15 @@ impl FromWireValue<'_> for (IpAddr, u8) {
 }
 
 impl ToWireValue for (IpAddr, u8) {
-    const NATURAL_OID: Oid = oid::INET;
+    const NATURAL_OID: Oid = 0;
 
     fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
         let (address, prefix_length) = *self;
         if !matches!(target_oid, oid::INET | oid::CIDR) {
-            return Err(Error::type_mismatch(Self::NATURAL_OID, target_oid));
+            return Err(Error::Encode(format!(
+                "cannot encode (IpAddr, prefix length) as oid {}; the target must be inet or cidr",
+                target_oid
+            )));
         }
         if prefix_length > max_prefix_length(&address) {
             return Err(Error::Encode(format!(

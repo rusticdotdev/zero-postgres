@@ -78,13 +78,15 @@ fn macaddr_encode_oid_mismatch() {
     MACADDR.encode(oid::MACADDR8, &mut buf).unwrap_err();
     MACADDR.encode(oid::BYTEA, &mut buf).unwrap_err();
     MACADDR8.encode(oid::MACADDR, &mut buf).unwrap_err();
+    MACADDR.encode(0, &mut buf).unwrap_err();
+    MACADDR8.encode(0, &mut buf).unwrap_err();
     assert!(buf.is_empty());
 }
 
 #[test]
 fn macaddr_natural_oid() {
-    assert_eq!(<[u8; 6]>::NATURAL_OID, oid::MACADDR);
-    assert_eq!(<[u8; 8]>::NATURAL_OID, oid::MACADDR8);
+    assert_eq!(<[u8; 6]>::NATURAL_OID, 0);
+    assert_eq!(<[u8; 8]>::NATURAL_OID, 0);
 }
 
 fn ipv4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
@@ -258,6 +260,9 @@ fn inet_encode_invalid() {
     (ipv4(192, 168, 1, 5), 24_u8)
         .encode(oid::TEXT, &mut buf)
         .unwrap_err();
+    (ipv4(192, 168, 1, 5), 24_u8)
+        .encode(0, &mut buf)
+        .unwrap_err();
     assert!(buf.is_empty());
 }
 
@@ -280,5 +285,5 @@ fn inet_roundtrip() {
 
 #[test]
 fn inet_natural_oid() {
-    assert_eq!(<(IpAddr, u8)>::NATURAL_OID, oid::INET);
+    assert_eq!(<(IpAddr, u8)>::NATURAL_OID, 0);
 }
