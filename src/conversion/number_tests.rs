@@ -871,3 +871,38 @@ fn char_rejected_by_other_numeric_types() {
     assert_rejects_char(1f32, "f32");
     assert_rejects_char(1f64, "f64");
 }
+
+#[test]
+fn i64_money_binary() {
+    assert_eq!(
+        i64::from_binary(oid::MONEY, &1234_i64.to_be_bytes()).unwrap(),
+        1234
+    );
+    assert_eq!(
+        i64::from_binary(oid::MONEY, &(-1_i64).to_be_bytes()).unwrap(),
+        -1
+    );
+    i64::from_binary(oid::MONEY, &[0, 0, 4, 0xD2]).unwrap_err();
+}
+
+#[test]
+fn i64_money_encoding() {
+    let mut buf = Vec::new();
+    (-1234_i64).encode(oid::MONEY, &mut buf).unwrap();
+    assert_eq!(&buf[0..4], &8_i32.to_be_bytes());
+    assert_eq!(&buf[4..12], &(-1234_i64).to_be_bytes());
+}
+
+#[test]
+fn i64_money_text_is_rejected() {
+    i64::from_text(oid::MONEY, b"$12.34").unwrap_err();
+    i64::from_text(oid::MONEY, b"1234").unwrap_err();
+}
+
+#[test]
+fn money_rejects_other_integers() {
+    i32::from_binary(oid::MONEY, &1234_i64.to_be_bytes()).unwrap_err();
+    u64::from_binary(oid::MONEY, &1234_i64.to_be_bytes()).unwrap_err();
+    let mut buf = Vec::new();
+    1234_i32.encode(oid::MONEY, &mut buf).unwrap_err();
+}

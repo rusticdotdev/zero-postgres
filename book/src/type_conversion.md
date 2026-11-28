@@ -11,7 +11,7 @@
 | `f32`, `f64`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `float4` (`REAL`) | `f32`, `f64` |
 | `f32`, `f64`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `float8` (`DOUBLE PRECISION`) | `f64` |
 | `f32`, `f64`, `rust_decimal::Decimal` | `numeric` (`DECIMAL`) | `f32`, `f64`, `&str`, `String`, `rust_decimal::Decimal` |
-|  | `money` |  |
+| `i64` | `money`<br>⚠️ [Avoid `money`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_money) | same as query parameter |
 
 ## String
 
@@ -19,7 +19,7 @@
 |---|---|---|
 | `str`, `String` | `text` | `&str`, `String` |
 | `str`, `String` | `varchar` (`CHARACTER VARYING`) | `&str`, `String` |
-| `str`, `String` | `bpchar` (`CHARACTER`) | `&str`, `String` |
+| `str`, `String` | `bpchar` (`CHARACTER`)<br>⚠️ [Avoid `char(n)`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_char.28n.29) | `&str`, `String` |
 | `str`, `String` | `name` | `&str`, `String` |
 | `i8`, `u8` | `char` | same as query parameter |
 | `[u8]`, `Vec<u8>` | `bytea` | `&[u8]`, `Vec<u8>` |
@@ -32,8 +32,8 @@
 |---|---|---|
 | `jiff::civil::Date`, `time::Date` | `date` | same as query parameter |
 | `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | same as query parameter |
-|  | `timetz` (`TIME WITH TIME ZONE`) |  |
-| `jiff::civil::DateTime`, `jiff::Timestamp`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
+|  | `timetz` (`TIME WITH TIME ZONE`)<br>⚠️ [Avoid `timetz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timetz) |  |
+| `jiff::civil::DateTime`, `jiff::Timestamp`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
 | `std::time::SystemTime`, `jiff::civil::DateTime`, `jiff::Timestamp`, `jiff::ZonedDateTime`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
 | `Interval`, `std::time::Duration`, `jiff::Span`, `jiff::SignedDuration`, `time::SignedDuration` | `interval` | same as query parameter |
 

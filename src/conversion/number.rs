@@ -20,6 +20,9 @@ macro_rules! wire_type {
     (INT8) => {
         i64
     };
+    (MONEY) => {
+        i64
+    };
     (FLOAT4) => {
         f32
     };
@@ -151,6 +154,7 @@ macro_rules! impl_integer {
         natural: $natural:ident,
         smaller_types: [$($smaller_types:ident),*],
         exact_types: [$($exact_types:ident),*],
+        binary_only_exact_types: [$($binary_only_exact_types:ident),*],
         larger_types: [$($larger_types:ident),*],
         similar_types: [$($similar_types:ident),*],
         larger_float_types: [$($larger_float_types:ident),*],
@@ -161,6 +165,13 @@ macro_rules! impl_integer {
             fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
                 $(if oid == oid::$byte_types {
                     return Ok(Self::from_be_bytes([char_from_text(bytes)?]));
+                })*
+                $(if oid == oid::$binary_only_exact_types {
+                    return Err(Error::Decode(format!(
+                        "cannot decode {} in text format as {}",
+                        stringify!($binary_only_exact_types),
+                        stringify!($rust)
+                    )));
                 })*
                 match oid {
                     $(| oid::$smaller_types)* $(| oid::$exact_types)* $(| oid::$larger_types)* $(| oid::$similar_types)* => {}
@@ -183,6 +194,7 @@ macro_rules! impl_integer {
                 match oid {
                     $(oid::$smaller_types => Ok(Self::from(read_wire!($smaller_types, bytes))),)*
                     $(oid::$exact_types => Ok(read_wire!($exact_types, bytes)),)*
+                    $(oid::$binary_only_exact_types => Ok(read_wire!($binary_only_exact_types, bytes)),)*
                     $(oid::$larger_types => read_integer_checked!($rust, $larger_types, bytes),)*
                     $(oid::$similar_types => read_integer_checked!($rust, $similar_types, bytes),)*
                     $(oid::$byte_types => {
@@ -211,6 +223,7 @@ macro_rules! impl_integer {
                 match target_oid {
                     $(oid::$smaller_types => write_integer_checked!($rust, $smaller_types, (*self), buf),)*
                     $(oid::$exact_types => write_wire!($exact_types, *self, buf),)*
+                    $(oid::$binary_only_exact_types => write_wire!($binary_only_exact_types, *self, buf),)*
                     $(oid::$larger_types => write_wire!($larger_types, (*self).into(), buf),)*
                     $(oid::$similar_types => write_integer_checked!($rust, $similar_types, (*self), buf),)*
                     $(oid::$larger_float_types => write_wire!($larger_float_types, (*self).into(), buf),)*
@@ -232,6 +245,7 @@ impl_integer! {
     natural: INT2,
     smaller_types: [],
     exact_types: [],
+    binary_only_exact_types: [],
     larger_types: [INT2, INT4, INT8],
     similar_types: [],
     larger_float_types: [FLOAT4, FLOAT8],
@@ -244,6 +258,7 @@ impl_integer! {
     natural: INT2,
     smaller_types: [],
     exact_types: [INT2],
+    binary_only_exact_types: [],
     larger_types: [INT4, INT8],
     similar_types: [],
     larger_float_types: [FLOAT4, FLOAT8],
@@ -256,6 +271,7 @@ impl_integer! {
     natural: INT4,
     smaller_types: [INT2],
     exact_types: [INT4],
+    binary_only_exact_types: [],
     larger_types: [INT8],
     similar_types: [],
     larger_float_types: [FLOAT8],
@@ -268,6 +284,7 @@ impl_integer! {
     natural: INT8,
     smaller_types: [INT2, INT4],
     exact_types: [INT8],
+    binary_only_exact_types: [MONEY],
     larger_types: [],
     similar_types: [],
     larger_float_types: [],
@@ -280,6 +297,7 @@ impl_integer! {
     natural: INT2,
     smaller_types: [],
     exact_types: [],
+    binary_only_exact_types: [],
     larger_types: [INT2, INT4, INT8],
     similar_types: [],
     larger_float_types: [FLOAT4, FLOAT8],
@@ -292,6 +310,7 @@ impl_integer! {
     natural: INT4,
     smaller_types: [],
     exact_types: [],
+    binary_only_exact_types: [],
     larger_types: [INT4, INT8],
     similar_types: [INT2],
     larger_float_types: [FLOAT4, FLOAT8],
@@ -304,6 +323,7 @@ impl_integer! {
     natural: INT8,
     smaller_types: [],
     exact_types: [],
+    binary_only_exact_types: [],
     larger_types: [INT8],
     similar_types: [INT2, INT4],
     larger_float_types: [FLOAT8],
@@ -316,6 +336,7 @@ impl_integer! {
     natural: INT8,
     smaller_types: [],
     exact_types: [],
+    binary_only_exact_types: [],
     larger_types: [],
     similar_types: [INT2, INT4, INT8],
     larger_float_types: [],
