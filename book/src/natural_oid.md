@@ -21,12 +21,8 @@ TODO: explain what natural oid is.
 | `[u8]` | `bytea` | `17` |
 | `Vec<u8>` | `bytea` | `17` |
 | `Interval` | `interval` | `1186` |
-| `[u8; 6]` | `macaddr` | `829` |
-| `[u8; 8]` | `macaddr8` | `774` |
-| `(std::net::IpAddr, u8)` | `inet` | `869` |
 | `&T` | Same as `T` | |
-| `Option<T>` (`Some`) | Same as `T` | |
-| `Option<T>` (`None`) | | `0` |
+| `Option<T>` | Same as `T` | |
 | `(T0, T1, ..)` **(TODO)** | `record` | `2249` |
 | `[T]` **(TODO)** | `typarray` of `T` | |
 | `Vec<T>` **(TODO)** | `typarray` of `T` | |
@@ -34,7 +30,7 @@ TODO: explain what natural oid is.
 
 ### Range
 
-`PgRange<T>`, `Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>`
+`PgRange<T>`, std range types (except `RangeFull`)
 
 | Natural type of `T` | PG name (typname) | oid |
 |---|---|---|
@@ -78,3 +74,10 @@ TODO: explain what natural oid is.
 | Rust | PG name (typname) | oid |
 |---|---|---|
 | `rust_decimal::Decimal` | `numeric` | `1700` |
+
+### `with-bitvec` (`bitvec` crate)
+
+| Rust | PG name (typname) | oid |
+|---|---|---|
+| `bitvec::slice::BitSlice<u8, Msb0>` | `varbit` | `1562` |
+| `bitvec::vec::BitVec<u8, Msb0>` | `varbit` | `1562` |

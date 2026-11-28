@@ -2,9 +2,9 @@
 
 ## Number
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `bool` | `bool` (`BOOLEAN`) | same as input |
+| `bool` | `bool` (`BOOLEAN`) | same as query parameter |
 | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `int2` (`SMALLINT`) | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64` |
 | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `int4` (`INTEGER`) | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64` |
 | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `int8` (`BIGINT`) | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64` |
@@ -15,50 +15,50 @@
 
 ## String
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
 | `str`, `String` | `text` | `&str`, `String` |
 | `str`, `String` | `varchar` (`CHARACTER VARYING`) | `&str`, `String` |
 | `str`, `String` | `bpchar` (`CHARACTER`) | `&str`, `String` |
 | `str`, `String` | `name` | `&str`, `String` |
-| `i8`, `u8` | `char` | same as input |
+| `i8`, `u8` | `char` | same as query parameter |
 | `[u8]`, `Vec<u8>` | `bytea` | `&[u8]`, `Vec<u8>` |
+| `(&[u8], u32)`, `(Vec<u8>, u32)`, `bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` | `bit` | `(&[u8], u32)`, `(Vec<u8>, u32)`, `&bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` |
+| `(&[u8], u32)`, `(Vec<u8>, u32)`, `bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` | `varbit` (`BIT VARYING`) | `(&[u8], u32)`, `(Vec<u8>, u32)`, `&bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` |
 
 ## Date, Time
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `jiff::civil::Date`, `time::Date` | `date` | same as input |
-| `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | same as input |
+| `jiff::civil::Date`, `time::Date` | `date` | same as query parameter |
+| `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | same as query parameter |
 |  | `timetz` (`TIME WITH TIME ZONE`) |  |
 | `jiff::civil::DateTime`, `jiff::Timestamp`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
-| `std::time::SystemTime`, `jiff::civil::DateTime`, `jiff::Timestamp`, `jiff::ZonedDateTime`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as input |
-| `Interval`, `std::time::Duration`, `jiff::Span`, `jiff::SignedDuration`, `time::SignedDuration` | `interval` | same as input |
+| `std::time::SystemTime`, `jiff::civil::DateTime`, `jiff::Timestamp`, `jiff::ZonedDateTime`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
+| `Interval`, `std::time::Duration`, `jiff::Span`, `jiff::SignedDuration`, `time::SignedDuration` | `interval` | same as query parameter |
 
 ## UUID, JSON, XML
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `uuid::Uuid` | `uuid` | same as input |
+| `uuid::Uuid` | `uuid` | same as query parameter |
 | `str`, `String` | `json` | `&str`, `String` |
 | `str`, `String` | `jsonb` | `&str`, `String` |
 | `str`, `String` | `jsonpath` | `&str`, `String` |
 |  | `xml` |  |
 
-## Network, Bit String
+## Network
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `(std::net::IpAddr, u8)` | `inet` | same as input |
-| `(std::net::IpAddr, u8)` | `cidr` | same as input |
-| `[u8; 6]` | `macaddr` | same as input |
-| `[u8; 8]` | `macaddr8` | same as input |
-|  | `bit` |  |
-|  | `varbit` (`BIT VARYING`) |  |
+| `(std::net::IpAddr, u8)` | `inet` | same as query parameter |
+| `(std::net::IpAddr, u8)` | `cidr` | same as query parameter |
+| `[u8; 6]` | `macaddr` | same as query parameter |
+| `[u8; 8]` | `macaddr8` | same as query parameter |
 
 ## Geometric
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
 |  | `point` |  |
 |  | `line` |  |
@@ -70,7 +70,7 @@
 
 ## Text Search
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
 |  | `tsvector` |  |
 |  | `tsquery` |  |
@@ -78,16 +78,17 @@
 
 ## Range, Multirange
 
-`T` is a Rust type listed for the element type: `int4` for `int4range`, `int8` for `int8range`, `timestamp` for `tsrange`, `timestamptz` for `tstzrange`, `date` for `daterange`.
+Note that `std::ops::RangeFull` is not supported because it lackas the type T.
+It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `PgRange<T>`, `Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>` | `int4range` | same as input |
-| `PgRange<T>`, `Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>` | `int8range` | same as input |
+| `PgRange<T>`, std range types (except `RangeFull`) | `int4range` | same as query parameter |
+| `PgRange<T>`, std range types (except `RangeFull`) | `int8range` | same as query parameter |
 |  | `numrange` |  |
-| `PgRange<T>`, `Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>` | `tsrange` | same as input |
-| `PgRange<T>`, `Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>` | `tstzrange` | same as input |
-| `PgRange<T>`, `Range<T>`, `RangeInclusive<T>`, `RangeFrom<T>`, `RangeTo<T>`, `RangeToInclusive<T>` | `daterange` | same as input |
+| `PgRange<T>`, std range types (except `RangeFull`) | `tsrange` | same as query parameter |
+| `PgRange<T>`, std range types (except `RangeFull`) | `tstzrange` | same as query parameter |
+| `PgRange<T>`, std range types (except `RangeFull`) | `daterange` | same as query parameter |
 |  | `int4multirange` |  |
 |  | `int8multirange` |  |
 |  | `nummultirange` |  |
@@ -97,7 +98,7 @@
 
 ## Array
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
 |  | `_xml` |  |
 |  | `_json` |  |
@@ -186,7 +187,7 @@
 
 ## System
 
-| Rust (Input) | PostgreSQL | Rust (Output) |
+| Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
 |  | `oid` |  |
 |  | `oid8` |  |
