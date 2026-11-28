@@ -21,6 +21,15 @@ pub enum PgRange<T> {
     NonEmpty { lower: Bound<T>, upper: Bound<T> },
 }
 
+impl<T> PgRange<T> {
+    pub const fn full() -> Self {
+        Self::NonEmpty {
+            lower: Bound::Unbounded,
+            upper: Bound::Unbounded,
+        }
+    }
+}
+
 #[expect(clippy::panic)]
 const fn range_oid_for_element(element_oid: Oid) -> Oid {
     match element_oid {

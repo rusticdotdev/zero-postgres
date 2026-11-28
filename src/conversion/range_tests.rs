@@ -213,6 +213,17 @@ fn pg_range_encode() {
 }
 
 #[test]
+fn pg_range_full() {
+    assert_eq!(
+        PgRange::<i32>::full(),
+        non_empty(Bound::Unbounded, Bound::Unbounded)
+    );
+    let buf = encoded(PgRange::<i32>::full(), oid::INT4RANGE);
+    assert_eq!(buf[..4], 1_i32.to_be_bytes());
+    assert_eq!(buf[4..], [FLAG_LOWER_UNBOUNDED | FLAG_UPPER_UNBOUNDED]);
+}
+
+#[test]
 fn pg_range_encode_invalid() {
     let mut buf = Vec::new();
     non_empty(Bound::Excluded(5_i32), Bound::Excluded(1))
