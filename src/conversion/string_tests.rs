@@ -117,3 +117,47 @@ fn jsonpath_encode() {
         "$.a"
     );
 }
+
+#[test]
+fn numeric_encode() {
+    let mut buf = Vec::new();
+    "-12.50".encode(oid::NUMERIC, &mut buf).unwrap();
+    assert_eq!(buf, [0, 0, 0, 6, b'-', b'1', b'2', b'.', b'5', b'0']);
+
+    let mut owned = Vec::new();
+    String::from("-12.50")
+        .encode(oid::NUMERIC, &mut owned)
+        .unwrap();
+    assert_eq!(owned, buf);
+    assert_eq!(
+        <&str>::from_text(oid::NUMERIC, &buf[4..]).unwrap(),
+        "-12.50"
+    );
+}
+
+#[test]
+fn xml_decode() {
+    let xml = "<a>\u{e9}</a>".as_bytes();
+    assert_eq!(<&str>::from_text(oid::XML, xml).unwrap().as_bytes(), xml);
+    assert_eq!(<&str>::from_binary(oid::XML, xml).unwrap().as_bytes(), xml);
+    assert_eq!(String::from_text(oid::XML, xml).unwrap().as_bytes(), xml);
+    assert_eq!(String::from_binary(oid::XML, xml).unwrap().as_bytes(), xml);
+    <&str>::from_binary(oid::XML, &[b'<', 0xE9, b'>']).unwrap_err();
+}
+
+#[test]
+fn xml_encode() {
+    let mut buf = Vec::new();
+    "<a/>".encode(oid::XML, &mut buf).unwrap();
+    assert_eq!(buf, [0, 0, 0, 4, b'<', b'a', b'/', b'>']);
+
+    let mut owned = Vec::new();
+    String::from("<a/>").encode(oid::XML, &mut owned).unwrap();
+    assert_eq!(owned, buf);
+}
+
+#[test]
+fn xml_parameter_uses_text_format() {
+    use crate::protocol::types::{FormatCode, preferred_format};
+    assert!(matches!(preferred_format(oid::XML), FormatCode::Text));
+}

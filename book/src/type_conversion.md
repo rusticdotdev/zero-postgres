@@ -4,57 +4,57 @@
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `bool` | `bool` (`BOOLEAN`) | same as query parameter |
-| `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `int2` (`SMALLINT`) | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64` |
-| `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `int4` (`INTEGER`) | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64` |
-| `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `int8` (`BIGINT`) | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64` |
-| `f32`, `f64`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `float4` (`REAL`) | `f32`, `f64` |
-| `f32`, `f64`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64` | `float8` (`DOUBLE PRECISION`) | `f64` |
-| `f32`, `f64`, `rust_decimal::Decimal` | `numeric` (`DECIMAL`) | `f32`, `f64`, `&str`, `String`, `rust_decimal::Decimal` |
-| `i64` | `money`<br>⚠️ [Avoid `money`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_money) | same as query parameter |
+| `bool` | `bool` (`BOOLEAN`) | `bool` |
+| `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `int2` (`SMALLINT`) | `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64`,<br>`f32`, `f64` |
+| `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `int4` (`INTEGER`) | `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64`,<br>`f32`, `f64` |
+| `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `int8` (`BIGINT`) | `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64`,<br>`f32`, `f64` |
+| `f32`, `f64`,<br>`i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `float4` (`REAL`) | `f32`, `f64` |
+| `f32`, `f64`,<br>`i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `float8` (`DOUBLE PRECISION`) | `f64` |
+| `f32`, `f64`,<br>`&str`, `String`,<br>`rust_decimal::Decimal` | `numeric` (`DECIMAL`) | same as query parameter |
+| `i64` | `money`<br>⚠️ [Avoid `money`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_money) | `i64` |
 
 ## String
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `str`, `String` | `text` | `&str`, `String` |
-| `str`, `String` | `varchar` (`CHARACTER VARYING`) | `&str`, `String` |
-| `str`, `String` | `bpchar` (`CHARACTER`)<br>⚠️ [Avoid `char(n)`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_char.28n.29) | `&str`, `String` |
-| `str`, `String` | `name` | `&str`, `String` |
-| `i8`, `u8` | `char` | same as query parameter |
-| `[u8]`, `Vec<u8>` | `bytea` | `&[u8]`, `Vec<u8>` |
-| `(&[u8], u32)`, `(Vec<u8>, u32)`, `bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` | `bit` | `(&[u8], u32)`, `(Vec<u8>, u32)`, `&bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` |
-| `(&[u8], u32)`, `(Vec<u8>, u32)`, `bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` | `varbit` (`BIT VARYING`) | `(&[u8], u32)`, `(Vec<u8>, u32)`, `&bitvec::slice::BitSlice<u8, Msb0>`, `bitvec::vec::BitVec<u8, Msb0>` |
+| `&str`, `String` | `text` | `&str`, `String` |
+| `&str`, `String` | `varchar` (`CHARACTER VARYING`) | `&str`, `String` |
+| `&str`, `String` | `bpchar` (`CHARACTER`)<br>⚠️ [Avoid `char(n)`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_char.28n.29) | `&str`, `String` |
+| `&str`, `String` | `name` | `&str`, `String` |
+| `i8`, `u8` | `char` | `i8`, `u8` |
+| `&[u8]`, `Vec<u8>` | `bytea` | `&[u8]`, `Vec<u8>` |
+| `(&[u8], u32)`,<br>`(Vec<u8>, u32)`,<br>`&bitvec::slice::BitSlice<u8, Msb0>`,<br>`bitvec::vec::BitVec<u8, Msb0>` | `bit` | same as query parameter |
+| `(&[u8], u32)`,<br>`(Vec<u8>, u32)`,<br>`&bitvec::slice::BitSlice<u8, Msb0>`,<br>`bitvec::vec::BitVec<u8, Msb0>` | `varbit` (`BIT VARYING`) | same as query parameter |
 
 ## Date, Time
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `jiff::civil::Date`, `time::Date` | `date` | same as query parameter |
-| `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | same as query parameter |
+| `jiff::civil::Date`, `time::Date` | `date` | `jiff::civil::Date`, `time::Date` |
+| `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | `jiff::civil::Time`, `time::Time` |
 |  | `timetz` (`TIME WITH TIME ZONE`)<br>⚠️ [Avoid `timetz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timetz) |  |
-| `jiff::civil::DateTime`, `jiff::Timestamp`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
-| `std::time::SystemTime`, `jiff::civil::DateTime`, `jiff::Timestamp`, `jiff::ZonedDateTime`, `time::PrimitiveDateTime`, `time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
-| `Interval`, `std::time::Duration`, `jiff::Span`, `jiff::SignedDuration`, `time::SignedDuration` | `interval` | same as query parameter |
+| `jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
+| `std::time::SystemTime`,<br>`jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`jiff::ZonedDateTime`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
+| `Interval`,<br>`std::time::Duration`,<br>`jiff::Span`,<br>`jiff::SignedDuration`,<br>`time::SignedDuration` | `interval` | same as query parameter |
 
 ## UUID, JSON, XML
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `uuid::Uuid` | `uuid` | same as query parameter |
-| `str`, `String` | `json` | `&str`, `String` |
-| `str`, `String` | `jsonb` | `&str`, `String` |
-| `str`, `String` | `jsonpath` | `&str`, `String` |
-|  | `xml` |  |
+| `uuid::Uuid` | `uuid` | `uuid::Uuid` |
+| `&str`, `String` | `json` | `&str`, `String` |
+| `&str`, `String` | `jsonb` | `&str`, `String` |
+| `&str`, `String` | `jsonpath` | `&str`, `String` |
+| `&str`, `String` | `xml` | `&str`, `String` |
 
 ## Network
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `(std::net::IpAddr, u8)` | `inet` | same as query parameter |
-| `(std::net::IpAddr, u8)` | `cidr` | same as query parameter |
-| `[u8; 6]` | `macaddr` | same as query parameter |
-| `[u8; 8]` | `macaddr8` | same as query parameter |
+| `(std::net::IpAddr, u8)` | `inet` | `(std::net::IpAddr, u8)` |
+| `(std::net::IpAddr, u8)` | `cidr` | `(std::net::IpAddr, u8)` |
+| `[u8; 6]` | `macaddr` | `[u8; 6]` |
+| `[u8; 8]` | `macaddr8` | `[u8; 8]` |
 
 ## Geometric
 
@@ -78,17 +78,17 @@
 
 ## Range, Multirange
 
-Note that `std::ops::RangeFull` is not supported because it lackas the type T.
+Note that `std::ops::RangeFull` is not supported because it lacks the type T.
 It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-| `PgRange<T>`, std range types (except `RangeFull`) | `int4range` | same as query parameter |
-| `PgRange<T>`, std range types (except `RangeFull`) | `int8range` | same as query parameter |
+| `PgRange<T>`, std range types (except `RangeFull`) | `int4range` | `PgRange<T>`, std range types (except `RangeFull`) |
+| `PgRange<T>`, std range types (except `RangeFull`) | `int8range` | `PgRange<T>`, std range types (except `RangeFull`) |
 |  | `numrange` |  |
-| `PgRange<T>`, std range types (except `RangeFull`) | `tsrange` | same as query parameter |
-| `PgRange<T>`, std range types (except `RangeFull`) | `tstzrange` | same as query parameter |
-| `PgRange<T>`, std range types (except `RangeFull`) | `daterange` | same as query parameter |
+| `PgRange<T>`, std range types (except `RangeFull`) | `tsrange` | `PgRange<T>`, std range types (except `RangeFull`) |
+| `PgRange<T>`, std range types (except `RangeFull`) | `tstzrange` | `PgRange<T>`, std range types (except `RangeFull`) |
+| `PgRange<T>`, std range types (except `RangeFull`) | `daterange` | `PgRange<T>`, std range types (except `RangeFull`) |
 |  | `int4multirange` |  |
 |  | `int8multirange` |  |
 |  | `nummultirange` |  |

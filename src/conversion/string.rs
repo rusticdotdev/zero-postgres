@@ -25,6 +25,7 @@ impl<'a> FromWireValue<'a> for &'a str {
                 | oid::JSONB
                 | oid::JSONPATH
                 | oid::NUMERIC
+                | oid::XML
         ) {
             return Err(Error::Decode(format!("cannot decode oid {} as str", oid)));
         }
@@ -49,7 +50,7 @@ impl<'a> FromWireValue<'a> for &'a str {
         // Note: NUMERIC binary format is NOT UTF-8, so we don't accept it here
         if !matches!(
             oid,
-            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON
+            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML
         ) {
             return Err(Error::Decode(format!("cannot decode oid {} as str", oid)));
         }
@@ -71,6 +72,7 @@ impl FromWireValue<'_> for String {
                 | oid::JSONB
                 | oid::JSONPATH
                 | oid::NUMERIC
+                | oid::XML
         ) {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as String",
@@ -99,7 +101,7 @@ impl FromWireValue<'_> for String {
         // Note: NUMERIC binary format is NOT UTF-8, so we don't accept it here
         if !matches!(
             oid,
-            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON
+            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML
         ) {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as String",
@@ -117,7 +119,13 @@ impl ToWireValue for str {
 
     fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
         match target_oid {
-            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON => {
+            oid::TEXT
+            | oid::VARCHAR
+            | oid::BPCHAR
+            | oid::NAME
+            | oid::JSON
+            | oid::NUMERIC
+            | oid::XML => {
                 let bytes = self.as_bytes();
                 buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
                 buf.extend_from_slice(bytes);

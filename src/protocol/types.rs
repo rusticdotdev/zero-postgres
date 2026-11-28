@@ -38,7 +38,7 @@ impl From<u16> for FormatCode {
 /// is complex and text is equally efficient.
 pub fn preferred_format(oid: Oid) -> FormatCode {
     match oid {
-        oid::NUMERIC => FormatCode::Text,
+        oid::NUMERIC | oid::XML => FormatCode::Text,
         _ => FormatCode::Binary,
     }
 }

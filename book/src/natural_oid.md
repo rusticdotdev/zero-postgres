@@ -16,9 +16,9 @@ TODO: explain what natural oid is.
 | `u64` | `int8` | `20` |
 | `f32` | `float4` | `700` |
 | `f64` | `float8` | `701` |
-| `str` | `text` | `25` |
+| `&str` | `text` | `25` |
 | `String` | `text` | `25` |
-| `[u8]` | `bytea` | `17` |
+| `&[u8]` | `bytea` | `17` |
 | `Vec<u8>` | `bytea` | `17` |
 | `Interval` | `interval` | `1186` |
 | `&T` | Same as `T` | |
@@ -79,5 +79,5 @@ TODO: explain what natural oid is.
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
-| `bitvec::slice::BitSlice<u8, Msb0>` | `varbit` | `1562` |
+| `&bitvec::slice::BitSlice<u8, Msb0>` | `varbit` | `1562` |
 | `bitvec::vec::BitVec<u8, Msb0>` | `varbit` | `1562` |
