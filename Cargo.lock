@@ -2992,6 +2992,7 @@ dependencies = [
  "rustls-platform-verifier",
  "sha2",
  "simdutf8",
+ "smallvec",
  "socket2",
  "thiserror",
  "time",
