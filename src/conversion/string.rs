@@ -13,22 +13,7 @@ const JSONB_VERSION: u8 = 1;
 const JSONPATH_VERSION: u8 = 1;
 
 impl<'a> FromWireValue<'a> for &'a str {
-    fn from_text(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
-        // NUMERIC uses text format, so it can be decoded as str in text mode
-        if !matches!(
-            oid,
-            oid::TEXT
-                | oid::VARCHAR
-                | oid::BPCHAR
-                | oid::NAME
-                | oid::JSON
-                | oid::JSONB
-                | oid::JSONPATH
-                | oid::NUMERIC
-                | oid::XML
-        ) {
-            return Err(Error::Decode(format!("cannot decode oid {} as str", oid)));
-        }
+    fn from_text(_oid: Oid, bytes: &'a [u8]) -> Result<Self> {
         simdutf8::compat::from_utf8(bytes)
             .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
     }
@@ -60,25 +45,7 @@ impl<'a> FromWireValue<'a> for &'a str {
 }
 
 impl FromWireValue<'_> for String {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
-        // NUMERIC uses text format, so it can be decoded as String in text mode
-        if !matches!(
-            oid,
-            oid::TEXT
-                | oid::VARCHAR
-                | oid::BPCHAR
-                | oid::NAME
-                | oid::JSON
-                | oid::JSONB
-                | oid::JSONPATH
-                | oid::NUMERIC
-                | oid::XML
-        ) {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as String",
-                oid
-            )));
-        }
+    fn from_text(_oid: Oid, bytes: &[u8]) -> Result<Self> {
         simdutf8::compat::from_utf8(bytes)
             .map(|s| s.to_owned())
             .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
