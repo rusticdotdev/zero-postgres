@@ -906,3 +906,113 @@ fn money_rejects_other_integers() {
     let mut buf = Vec::new();
     1234_i32.encode(oid::MONEY, &mut buf).unwrap_err();
 }
+
+const REG_OIDS: [Oid; 12] = [
+    oid::REGPROC,
+    oid::REGPROCEDURE,
+    oid::REGOPER,
+    oid::REGOPERATOR,
+    oid::REGCLASS,
+    oid::REGTYPE,
+    oid::REGROLE,
+    oid::REGNAMESPACE,
+    oid::REGCONFIG,
+    oid::REGDICTIONARY,
+    oid::REGCOLLATION,
+    oid::REGDATABASE,
+];
+
+#[test]
+fn u32_oid_binary_and_text() {
+    assert_eq!(
+        u32::from_binary(oid::OID, &u32::MAX.to_be_bytes()).unwrap(),
+        u32::MAX
+    );
+    assert_eq!(u32::from_text(oid::OID, b"4294967295").unwrap(), u32::MAX);
+    u32::from_binary(oid::OID, &[0, 0, 1]).unwrap_err();
+    u32::from_text(oid::OID, b"-1").unwrap_err();
+}
+
+#[test]
+fn u32_reg_binary() {
+    for reg_oid in REG_OIDS {
+        assert_eq!(
+            u32::from_binary(reg_oid, &u32::MAX.to_be_bytes()).unwrap(),
+            u32::MAX
+        );
+        u32::from_binary(reg_oid, &1_u64.to_be_bytes()).unwrap_err();
+    }
+}
+
+#[test]
+fn u32_reg_text_is_rejected() {
+    for reg_oid in REG_OIDS {
+        u32::from_text(reg_oid, b"users").unwrap_err();
+        u32::from_text(reg_oid, b"16384").unwrap_err();
+    }
+}
+
+#[test]
+fn u32_oid_and_reg_encoding() {
+    for target_oid in REG_OIDS.into_iter().chain([oid::OID]) {
+        let mut buf = Vec::new();
+        u32::MAX.encode(target_oid, &mut buf).unwrap();
+        assert_eq!(&buf[0..4], &4_i32.to_be_bytes());
+        assert_eq!(&buf[4..8], &u32::MAX.to_be_bytes());
+    }
+}
+
+#[test]
+fn oid_and_reg_reject_other_integers() {
+    for target_oid in REG_OIDS.into_iter().chain([oid::OID]) {
+        i32::from_binary(target_oid, &1_u32.to_be_bytes()).unwrap_err();
+        u64::from_binary(target_oid, &1_u32.to_be_bytes()).unwrap_err();
+        let mut buf = Vec::new();
+        1_i64.encode(target_oid, &mut buf).unwrap_err();
+    }
+}
+
+#[test]
+fn u32_xid_and_cid() {
+    for target_oid in [oid::XID, oid::CID] {
+        assert_eq!(
+            u32::from_binary(target_oid, &u32::MAX.to_be_bytes()).unwrap(),
+            u32::MAX
+        );
+        assert_eq!(u32::from_text(target_oid, b"4294967295").unwrap(), u32::MAX);
+        u32::from_binary(target_oid, &1_u64.to_be_bytes()).unwrap_err();
+        i32::from_binary(target_oid, &1_u32.to_be_bytes()).unwrap_err();
+        u64::from_binary(target_oid, &1_u32.to_be_bytes()).unwrap_err();
+
+        let mut buf = Vec::new();
+        u32::MAX.encode(target_oid, &mut buf).unwrap();
+        assert_eq!(&buf[0..4], &4_i32.to_be_bytes());
+        assert_eq!(&buf[4..8], &u32::MAX.to_be_bytes());
+    }
+}
+
+#[test]
+fn u64_xid8_oid8_and_pg_lsn() {
+    for target_oid in [oid::XID8, oid::OID8, oid::PG_LSN] {
+        assert_eq!(
+            u64::from_binary(target_oid, &u64::MAX.to_be_bytes()).unwrap(),
+            u64::MAX
+        );
+        u64::from_binary(target_oid, &1_u32.to_be_bytes()).unwrap_err();
+        i64::from_binary(target_oid, &1_u64.to_be_bytes()).unwrap_err();
+        u32::from_binary(target_oid, &1_u64.to_be_bytes()).unwrap_err();
+
+        let mut buf = Vec::new();
+        u64::MAX.encode(target_oid, &mut buf).unwrap();
+        assert_eq!(&buf[0..4], &8_i32.to_be_bytes());
+        assert_eq!(&buf[4..12], &u64::MAX.to_be_bytes());
+    }
+    for target_oid in [oid::XID8, oid::OID8] {
+        assert_eq!(
+            u64::from_text(target_oid, b"18446744073709551615").unwrap(),
+            u64::MAX
+        );
+    }
+    u64::from_text(oid::PG_LSN, b"16/B374D848").unwrap_err();
+    u64::from_text(oid::PG_LSN, b"16").unwrap_err();
+}

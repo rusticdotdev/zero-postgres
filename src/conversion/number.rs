@@ -29,6 +29,60 @@ macro_rules! wire_type {
     (FLOAT8) => {
         f64
     };
+    (OID) => {
+        u32
+    };
+    (REGPROC) => {
+        u32
+    };
+    (REGPROCEDURE) => {
+        u32
+    };
+    (REGOPER) => {
+        u32
+    };
+    (REGOPERATOR) => {
+        u32
+    };
+    (REGCLASS) => {
+        u32
+    };
+    (REGTYPE) => {
+        u32
+    };
+    (REGROLE) => {
+        u32
+    };
+    (REGNAMESPACE) => {
+        u32
+    };
+    (REGCONFIG) => {
+        u32
+    };
+    (REGDICTIONARY) => {
+        u32
+    };
+    (REGCOLLATION) => {
+        u32
+    };
+    (REGDATABASE) => {
+        u32
+    };
+    (XID) => {
+        u32
+    };
+    (CID) => {
+        u32
+    };
+    (XID8) => {
+        u64
+    };
+    (OID8) => {
+        u64
+    };
+    (PG_LSN) => {
+        u64
+    };
 }
 
 macro_rules! read_wire {
@@ -322,8 +376,11 @@ impl_integer! {
     rust: u32,
     natural: INT8,
     smaller_types: [],
-    exact_types: [],
-    binary_only_exact_types: [],
+    exact_types: [OID, XID, CID],
+    binary_only_exact_types: [
+        REGPROC, REGPROCEDURE, REGOPER, REGOPERATOR, REGCLASS, REGTYPE,
+        REGROLE, REGNAMESPACE, REGCONFIG, REGDICTIONARY, REGCOLLATION, REGDATABASE
+    ],
     larger_types: [INT8],
     similar_types: [INT2, INT4],
     larger_float_types: [FLOAT8],
@@ -335,8 +392,8 @@ impl_integer! {
     rust: u64,
     natural: INT8,
     smaller_types: [],
-    exact_types: [],
-    binary_only_exact_types: [],
+    exact_types: [XID8, OID8],
+    binary_only_exact_types: [PG_LSN],
     larger_types: [],
     similar_types: [INT2, INT4, INT8],
     larger_float_types: [],
