@@ -240,7 +240,7 @@ It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 |  | `cstring` |  |
 |  | `any` |  |
 |  | `anyarray` |  |
-|  | `void` |  |
+| `()` | `void` | `()` |
 |  | `trigger` |  |
 |  | `language_handler` |  |
 |  | `internal` |  |

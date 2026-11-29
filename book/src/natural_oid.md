@@ -21,6 +21,7 @@ TODO: explain what natural oid is.
 | `&[u8]` | `bytea` | `17` |
 | `Vec<u8>` | `bytea` | `17` |
 | `Interval` | `interval` | `1186` |
+| `()` | `void` | `2278` |
 | `&T` | Same as `T` | |
 | `Option<T>` | Same as `T` | |
 | `(T0, T1, ..)` **(TODO)** | `record` | `2249` |

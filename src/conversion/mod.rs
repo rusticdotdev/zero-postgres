@@ -15,6 +15,7 @@ pub mod ref_row;
 mod row;
 mod std_time;
 mod string;
+mod unit;
 
 pub use array::PgArray;
 pub use numeric_util::numeric_to_string;
