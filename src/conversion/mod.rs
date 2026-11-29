@@ -26,10 +26,10 @@ pub use std_time::Interval;
 mod bigdecimal;
 #[cfg(feature = "with-bitvec")]
 mod bitvec;
-#[cfg(feature = "with-rust-decimal")]
-mod decimal;
 #[cfg(feature = "with-jiff")]
 mod jiff;
+#[cfg(feature = "with-rust-decimal")]
+mod rust_decimal;
 #[cfg(feature = "with-time")]
 mod time;
 #[cfg(feature = "with-uuid")]
