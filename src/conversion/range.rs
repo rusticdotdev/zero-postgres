@@ -55,7 +55,7 @@ const fn element_oid_of_range(range_oid: Oid) -> Option<Oid> {
 
 // ─── Encoding ────────────────────────────────────────────────────────────────
 
-fn fill_length_prefix(buf: &mut [u8], length_position: usize) {
+pub(super) fn fill_length_prefix(buf: &mut [u8], length_position: usize) {
     let length = buf.len() - length_position - 4;
     if let Some(length_bytes) = buf.get_mut(length_position..length_position + 4) {
         length_bytes.copy_from_slice(&(length as i32).to_be_bytes());

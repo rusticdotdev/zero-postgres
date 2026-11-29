@@ -311,4 +311,40 @@ pub mod oid {
     pub const ANYCOMPATIBLERANGE: Oid = 5080;
     /// registered database
     pub const REGDATABASE: Oid = 8326;
+
+    pub const XML_ARRAY: Oid = 143;
+    pub const JSON_ARRAY: Oid = 199;
+    pub const CIDR_ARRAY: Oid = 651;
+    pub const MACADDR8_ARRAY: Oid = 775;
+    pub const MONEY_ARRAY: Oid = 791;
+    pub const BOOL_ARRAY: Oid = 1000;
+    pub const BYTEA_ARRAY: Oid = 1001;
+    pub const CHAR_ARRAY: Oid = 1002;
+    pub const NAME_ARRAY: Oid = 1003;
+    pub const INT2_ARRAY: Oid = 1005;
+    pub const INT4_ARRAY: Oid = 1007;
+    pub const TEXT_ARRAY: Oid = 1009;
+    pub const BPCHAR_ARRAY: Oid = 1014;
+    pub const VARCHAR_ARRAY: Oid = 1015;
+    pub const INT8_ARRAY: Oid = 1016;
+    pub const FLOAT4_ARRAY: Oid = 1021;
+    pub const FLOAT8_ARRAY: Oid = 1022;
+    pub const MACADDR_ARRAY: Oid = 1040;
+    pub const INET_ARRAY: Oid = 1041;
+    pub const TIMESTAMP_ARRAY: Oid = 1115;
+    pub const DATE_ARRAY: Oid = 1182;
+    pub const TIME_ARRAY: Oid = 1183;
+    pub const TIMESTAMPTZ_ARRAY: Oid = 1185;
+    pub const INTERVAL_ARRAY: Oid = 1187;
+    pub const NUMERIC_ARRAY: Oid = 1231;
+    pub const BIT_ARRAY: Oid = 1561;
+    pub const VARBIT_ARRAY: Oid = 1563;
+    pub const UUID_ARRAY: Oid = 2951;
+    pub const JSONB_ARRAY: Oid = 3807;
+    pub const INT4RANGE_ARRAY: Oid = 3905;
+    pub const TSRANGE_ARRAY: Oid = 3909;
+    pub const TSTZRANGE_ARRAY: Oid = 3911;
+    pub const DATERANGE_ARRAY: Oid = 3913;
+    pub const INT8RANGE_ARRAY: Oid = 3927;
+    pub const JSONPATH_ARRAY: Oid = 4073;
 }

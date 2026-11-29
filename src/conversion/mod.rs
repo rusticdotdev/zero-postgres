@@ -3,6 +3,7 @@
 //! This module provides traits and implementations for converting between
 //! Rust types and PostgreSQL wire format values.
 
+mod array;
 mod bit_string;
 mod bool;
 mod bytes;
@@ -15,6 +16,7 @@ mod row;
 mod std_time;
 mod string;
 
+pub use array::PgArray;
 pub use numeric_util::numeric_to_string;
 pub use range::PgRange;
 pub use std_time::Interval;
