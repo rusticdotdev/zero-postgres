@@ -26,6 +26,8 @@ pub use std_time::Interval;
 mod bigdecimal;
 #[cfg(feature = "with-bitvec")]
 mod bitvec;
+#[cfg(feature = "with-fraction")]
+mod fraction;
 #[cfg(feature = "with-jiff")]
 mod jiff;
 #[cfg(feature = "with-rust-decimal")]

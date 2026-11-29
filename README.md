@@ -28,6 +28,7 @@ Runtimes:
 - `with-uuid` - Support [uuid](https://crates.io/crates/uuid) types
 - `with-rust-decimal` - Support [rust_decimal](https://crates.io/crates/rust_decimal) types
 - `with-bigdecimal` - Support [bigdecimal](https://crates.io/crates/bigdecimal) types
+- `with-fraction` - Support [fraction](https://crates.io/crates/fraction) types
 - `with-bitvec` - Support [bitvec](https://crates.io/crates/bitvec) types
 - TODO: more decimal types
 

@@ -111,6 +111,14 @@ TODO: explain what natural oid is.
 |---|---|---|
 | `bigdecimal::BigDecimal` | `numeric` | `1700` |
 
+### `with-fraction` (`fraction` crate)
+
+| Rust | PG name (typname) | oid |
+|---|---|---|
+| `fraction::Fraction` | `numeric` | `1700` |
+| `fraction::BigFraction` | `numeric` | `1700` |
+| `fraction::DynaFraction<T>` | `numeric` | `1700` |
+
 ### `with-bitvec` (`bitvec` crate)
 
 | Rust | PG name (typname) | oid |

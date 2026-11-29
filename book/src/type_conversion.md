@@ -10,7 +10,7 @@
 | `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `int8` (`BIGINT`) | `i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64`,<br>`f32`, `f64` |
 | `f32`, `f64`,<br>`i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `float4` (`REAL`) | `f32`, `f64` |
 | `f32`, `f64`,<br>`i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `float8` (`DOUBLE PRECISION`) | `f64` |
-| `f32`, `f64`,<br>`&str`, `String`,<br>`rust_decimal::Decimal`,<br>`bigdecimal::BigDecimal` | `numeric` (`DECIMAL`) | same as query parameter |
+| `f32`, `f64`,<br>`&str`, `String`,<br>`rust_decimal::Decimal`,<br>`bigdecimal::BigDecimal`,<br>`fraction::Fraction`,<br>`fraction::BigFraction`,<br>`fraction::DynaFraction<T>` | `numeric` (`DECIMAL`) | same as query parameter |
 | `i64` | `money`<br>⚠️ [Avoid `money`; prefer `numeric`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_money) | `i64` |
 
 ## String
