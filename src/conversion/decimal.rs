@@ -14,9 +14,17 @@ use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue};
 
+const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
 const NUMERIC_NAN: u16 = 0xC000;
+const NUMERIC_PINF: u16 = 0xD000;
+const NUMERIC_NINF: u16 = 0xF000;
 const NBASE: i128 = 10000;
+const DEC_DIGITS: i32 = 4;
+
+fn out_of_range() -> Error {
+    Error::Decode("NUMERIC value cannot be represented as Decimal without precision loss".into())
+}
 
 impl FromWireValue<'_> for Decimal {
     fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
@@ -49,81 +57,92 @@ impl FromWireValue<'_> for Decimal {
             .split_first_chunk::<8>()
             .ok_or_else(|| Error::Decode(format!("invalid NUMERIC length: {}", bytes.len())))?;
 
-        let ndigits = i16::from_be_bytes([header[0], header[1]]) as usize;
+        let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
         let weight = i16::from_be_bytes([header[2], header[3]]);
         let sign = u16::from_be_bytes([header[4], header[5]]);
         let dscale = u16::from_be_bytes([header[6], header[7]]);
 
-        if sign == NUMERIC_NAN {
-            return Err(Error::Decode("NaN cannot be represented as Decimal".into()));
-        }
+        let negative = match sign {
+            NUMERIC_POS => false,
+            NUMERIC_NEG => true,
+            NUMERIC_NAN => {
+                return Err(Error::Decode("NaN cannot be represented as Decimal".into()));
+            }
+            NUMERIC_PINF => {
+                return Err(Error::Decode(
+                    "Infinity cannot be represented as Decimal".into(),
+                ));
+            }
+            NUMERIC_NINF => {
+                return Err(Error::Decode(
+                    "-Infinity cannot be represented as Decimal".into(),
+                ));
+            }
+            _ => {
+                return Err(Error::Decode(format!(
+                    "invalid NUMERIC sign: {:#06x}",
+                    sign
+                )));
+            }
+        };
 
-        if ndigits == 0 {
+        let (digits, _) = digit_bytes
+            .get(..ndigits * 2)
+            .ok_or_else(|| {
+                Error::Decode(format!(
+                    "invalid NUMERIC length: {} (expected {})",
+                    bytes.len(),
+                    8 + ndigits * 2
+                ))
+            })?
+            .as_chunks::<2>();
+
+        let Some((last_digit, leading_digits)) = digits.split_last() else {
             return Ok(Decimal::ZERO);
-        }
+        };
 
-        if digit_bytes.len() < ndigits * 2 {
-            return Err(Error::Decode(format!(
-                "invalid NUMERIC length: {} (expected {})",
-                bytes.len(),
-                8 + ndigits * 2
-            )));
-        }
-
-        // Read base-10000 digits
-        let mut digits = Vec::with_capacity(ndigits);
-        let mut remaining = digit_bytes;
-        for _ in 0..ndigits {
-            let (pair, rest) = remaining
-                .split_first_chunk::<2>()
-                .ok_or_else(|| Error::Decode("truncated NUMERIC digit".into()))?;
-            remaining = rest;
-            digits.push(u16::from_be_bytes(*pair));
-        }
-
-        // Convert from base-10000 to decimal
-        // value = sum(digits[i] * 10000^(weight - i)) for i in 0..ndigits
         let mut value: i128 = 0;
-        for &digit in &digits {
-            value = value * NBASE + (digit as i128);
+        for digit in leading_digits {
+            value = value
+                .checked_mul(NBASE)
+                .and_then(|value| value.checked_add(i128::from(u16::from_be_bytes(*digit))))
+                .ok_or_else(out_of_range)?;
         }
 
-        // Calculate the actual scale
-        // weight is the power of 10000 for the first digit
-        // Each digit represents 4 decimal places
-        // The total value without scaling is: value * 10000^(weight - ndigits + 1)
-        let exponent = (weight as i32 - ndigits as i32 + 1) * 4;
+        let exponent = (i32::from(weight) - (ndigits as i32 - 1)) * DEC_DIGITS;
+        let mut scale = exponent.min(0).unsigned_abs();
+        let mut last_digit = i128::from(u16::from_be_bytes(*last_digit));
+        let mut last_digit_base = NBASE;
 
-        // Apply sign
-        if sign == NUMERIC_NEG {
+        let trailing_zeros = match scale.saturating_sub(u32::from(dscale)) {
+            0 => 1,
+            1 => 10,
+            2 => 100,
+            _ => 1000,
+        };
+        if last_digit % trailing_zeros == 0 {
+            last_digit /= trailing_zeros;
+            last_digit_base /= trailing_zeros;
+            scale -= trailing_zeros.ilog10();
+        }
+
+        value = value
+            .checked_mul(last_digit_base)
+            .and_then(|value| value.checked_add(last_digit))
+            .ok_or_else(out_of_range)?;
+
+        if exponent > 0 {
+            value = 10_i128
+                .checked_pow(exponent.unsigned_abs())
+                .and_then(|power| value.checked_mul(power))
+                .ok_or_else(out_of_range)?;
+        }
+
+        if negative {
             value = -value;
         }
 
-        // Create decimal with proper scale
-        // If exponent is negative, we need to divide (increase scale)
-        // If exponent is positive, we need to multiply (decrease scale)
-        let mut decimal = Decimal::from_i128_with_scale(value, 0);
-
-        if exponent > 0 {
-            // Multiply by 10^exponent
-            for _ in 0..exponent {
-                decimal = decimal
-                    .checked_mul(Decimal::TEN)
-                    .ok_or_else(|| Error::Decode("decimal overflow".into()))?;
-            }
-        } else if exponent < 0 {
-            // Divide by 10^(-exponent), which is same as setting scale
-            decimal
-                .set_scale((-exponent) as u32)
-                .map_err(|e| Error::Decode(format!("decimal scale error: {}", e)))?;
-        }
-
-        // Normalize to the display scale from PostgreSQL
-        if dscale > 0 {
-            decimal = decimal.round_dp(dscale as u32);
-        }
-
-        Ok(decimal)
+        Decimal::try_from_i128_with_scale(value, scale).map_err(|_error| out_of_range())
     }
 }
 
