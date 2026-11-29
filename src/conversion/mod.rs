@@ -22,6 +22,8 @@ pub use numeric_util::numeric_to_string;
 pub use range::PgRange;
 pub use std_time::Interval;
 
+#[cfg(feature = "with-bigdecimal")]
+mod bigdecimal;
 #[cfg(feature = "with-bitvec")]
 mod bitvec;
 #[cfg(feature = "with-rust-decimal")]

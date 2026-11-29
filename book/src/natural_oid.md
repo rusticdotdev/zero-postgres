@@ -105,6 +105,12 @@ TODO: explain what natural oid is.
 |---|---|---|
 | `rust_decimal::Decimal` | `numeric` | `1700` |
 
+### `with-bigdecimal` (`bigdecimal` crate)
+
+| Rust | PG name (typname) | oid |
+|---|---|---|
+| `bigdecimal::BigDecimal` | `numeric` | `1700` |
+
 ### `with-bitvec` (`bitvec` crate)
 
 | Rust | PG name (typname) | oid |
