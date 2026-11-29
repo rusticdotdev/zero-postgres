@@ -98,8 +98,6 @@ It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 
 ## Array
 
-`T` is any Rust type listed for the element type.
-
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
 | `PgArray<T>` | `_xml` | `PgArray<T>` |
@@ -191,25 +189,25 @@ It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-|  | `oid` |  |
-|  | `oid8` |  |
-|  | `regproc` |  |
-|  | `regprocedure` |  |
-|  | `regoper` |  |
-|  | `regoperator` |  |
-|  | `regclass` |  |
-|  | `regtype` |  |
-|  | `regrole` |  |
-|  | `regnamespace` |  |
-|  | `regconfig` |  |
-|  | `regdictionary` |  |
-|  | `regcollation` |  |
-|  | `regdatabase` |  |
-|  | `xid` |  |
-|  | `xid8` |  |
-|  | `cid` |  |
+| `u32` | `oid` | `u32` |
+| `u64` | `oid8` | `u64` |
+| `u32` | `regproc` | `u32` |
+| `u32` | `regprocedure` | `u32` |
+| `u32` | `regoper` | `u32` |
+| `u32` | `regoperator` | `u32` |
+| `u32` | `regclass` | `u32` |
+| `u32` | `regtype` | `u32` |
+| `u32` | `regrole` | `u32` |
+| `u32` | `regnamespace` | `u32` |
+| `u32` | `regconfig` | `u32` |
+| `u32` | `regdictionary` | `u32` |
+| `u32` | `regcollation` | `u32` |
+| `u32` | `regdatabase` | `u32` |
+| `u32` | `xid` | `u32` |
+| `u64` | `xid8` | `u64` |
+| `u32` | `cid` | `u32` |
 |  | `tid` |  |
-|  | `pg_lsn` |  |
+| `u64` | `pg_lsn` | `u64` |
 |  | `txid_snapshot` |  |
 |  | `pg_snapshot` |  |
 |  | `int2vector` |  |
