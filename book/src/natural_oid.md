@@ -41,6 +41,35 @@ TODO: explain what natural oid is.
 | `timestamptz` | `tstzrange` | `3910` |
 | other | compile error | |
 
+### Array
+
+`PgArray<T>`
+
+| Natural type of `T` | PG name (typname) | oid |
+|---|---|---|
+| `bool` | `_bool` | `1000` |
+| `int2` | `_int2` | `1005` |
+| `int4` | `_int4` | `1007` |
+| `int8` | `_int8` | `1016` |
+| `float4` | `_float4` | `1021` |
+| `float8` | `_float8` | `1022` |
+| `text` | `_text` | `1009` |
+| `bytea` | `_bytea` | `1001` |
+| `date` | `_date` | `1182` |
+| `time` | `_time` | `1183` |
+| `timestamp` | `_timestamp` | `1115` |
+| `timestamptz` | `_timestamptz` | `1185` |
+| `interval` | `_interval` | `1187` |
+| `numeric` | `_numeric` | `1231` |
+| `varbit` | `_varbit` | `1563` |
+| `uuid` | `_uuid` | `2951` |
+| `int4range` | `_int4range` | `3905` |
+| `int8range` | `_int8range` | `3927` |
+| `daterange` | `_daterange` | `3913` |
+| `tsrange` | `_tsrange` | `3909` |
+| `tstzrange` | `_tstzrange` | `3911` |
+| other | compile error | |
+
 ### `with-jiff` (`jiff` crate)
 
 | Rust | PG name (typname) | oid |

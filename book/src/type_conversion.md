@@ -11,7 +11,7 @@
 | `f32`, `f64`,<br>`i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `float4` (`REAL`) | `f32`, `f64` |
 | `f32`, `f64`,<br>`i8`, `i16`, `i32`, `i64`,<br>`u8`, `u16`, `u32`, `u64` | `float8` (`DOUBLE PRECISION`) | `f64` |
 | `f32`, `f64`,<br>`&str`, `String`,<br>`rust_decimal::Decimal` | `numeric` (`DECIMAL`) | same as query parameter |
-| `i64` | `money`<br>⚠️ [Avoid `money`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_money) | `i64` |
+| `i64` | `money`<br>⚠️ [Avoid `money`; prefer `numeric`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_money) | `i64` |
 
 ## String
 
@@ -19,7 +19,7 @@
 |---|---|---|
 | `&str`, `String` | `text` | `&str`, `String` |
 | `&str`, `String` | `varchar` (`CHARACTER VARYING`) | `&str`, `String` |
-| `&str`, `String` | `bpchar` (`CHARACTER`)<br>⚠️ [Avoid `char(n)`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_char.28n.29) | `&str`, `String` |
+| `&str`, `String` | `bpchar` (`CHARACTER`)<br>⚠️ [Avoid `char(n)`; prefer `text`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_char.28n.29) | `&str`, `String` |
 | `&str`, `String` | `name` | `&str`, `String` |
 | `i8`, `u8` | `char` | `i8`, `u8` |
 | `&[u8]`, `Vec<u8>` | `bytea` | `&[u8]`, `Vec<u8>` |
@@ -32,8 +32,8 @@
 |---|---|---|
 | `jiff::civil::Date`, `time::Date` | `date` | `jiff::civil::Date`, `time::Date` |
 | `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | `jiff::civil::Time`, `time::Time` |
-|  | `timetz` (`TIME WITH TIME ZONE`)<br>⚠️ [Avoid `timetz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timetz) |  |
-| `jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
+|  | `timetz` (`TIME WITH TIME ZONE`)<br>⚠️ [Avoid `timetz`; prefer `timestamptz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timetz) |  |
+| `jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`; prefer `timestamptz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
 | `std::time::SystemTime`,<br>`jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`jiff::ZonedDateTime`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
 | `Interval`,<br>`std::time::Duration`,<br>`jiff::Span`,<br>`jiff::SignedDuration`,<br>`time::SignedDuration` | `interval` | same as query parameter |
 
@@ -98,57 +98,59 @@ It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 
 ## Array
 
+`T` is any Rust type listed for the element type.
+
 | Rust (Query Parameter) | PostgreSQL | Rust (Query Result) |
 |---|---|---|
-|  | `_xml` |  |
-|  | `_json` |  |
+| `PgArray<T>` | `_xml` | `PgArray<T>` |
+| `PgArray<T>` | `_json` | `PgArray<T>` |
 |  | `_pg_type` |  |
 |  | `_pg_attribute` |  |
 |  | `_xid8` |  |
 |  | `_pg_proc` |  |
 |  | `_pg_class` |  |
 |  | `_line` |  |
-|  | `_cidr` |  |
+| `PgArray<T>` | `_cidr` | `PgArray<T>` |
 |  | `_circle` |  |
-|  | `_macaddr8` |  |
-|  | `_money` |  |
-|  | `_bool` |  |
-|  | `_bytea` |  |
-|  | `_char` |  |
-|  | `_name` |  |
-|  | `_int2` |  |
+| `PgArray<T>` | `_macaddr8` | `PgArray<T>` |
+| `PgArray<T>` | `_money` | `PgArray<T>` |
+| `PgArray<T>` | `_bool` | `PgArray<T>` |
+| `PgArray<T>` | `_bytea` | `PgArray<T>` |
+| `PgArray<T>` | `_char` | `PgArray<T>` |
+| `PgArray<T>` | `_name` | `PgArray<T>` |
+| `PgArray<T>` | `_int2` | `PgArray<T>` |
 |  | `_int2vector` |  |
-|  | `_int4` |  |
+| `PgArray<T>` | `_int4` | `PgArray<T>` |
 |  | `_regproc` |  |
-|  | `_text` |  |
+| `PgArray<T>` | `_text` | `PgArray<T>` |
 |  | `_tid` |  |
 |  | `_xid` |  |
 |  | `_cid` |  |
 |  | `_oidvector` |  |
-|  | `_bpchar` |  |
-|  | `_varchar` |  |
-|  | `_int8` |  |
+| `PgArray<T>` | `_bpchar` | `PgArray<T>` |
+| `PgArray<T>` | `_varchar` | `PgArray<T>` |
+| `PgArray<T>` | `_int8` | `PgArray<T>` |
 |  | `_point` |  |
 |  | `_lseg` |  |
 |  | `_path` |  |
 |  | `_box` |  |
-|  | `_float4` |  |
-|  | `_float8` |  |
+| `PgArray<T>` | `_float4` | `PgArray<T>` |
+| `PgArray<T>` | `_float8` | `PgArray<T>` |
 |  | `_polygon` |  |
 |  | `_oid` |  |
 |  | `_aclitem` |  |
-|  | `_macaddr` |  |
-|  | `_inet` |  |
-|  | `_timestamp` |  |
-|  | `_date` |  |
-|  | `_time` |  |
-|  | `_timestamptz` |  |
-|  | `_interval` |  |
-|  | `_numeric` |  |
+| `PgArray<T>` | `_macaddr` | `PgArray<T>` |
+| `PgArray<T>` | `_inet` | `PgArray<T>` |
+| `PgArray<T>` | `_timestamp` | `PgArray<T>` |
+| `PgArray<T>` | `_date` | `PgArray<T>` |
+| `PgArray<T>` | `_time` | `PgArray<T>` |
+| `PgArray<T>` | `_timestamptz` | `PgArray<T>` |
+| `PgArray<T>` | `_interval` | `PgArray<T>` |
+|  | `_numeric` | `PgArray<T>` |
 |  | `_cstring` |  |
 |  | `_timetz` |  |
-|  | `_bit` |  |
-|  | `_varbit` |  |
+| `PgArray<T>` | `_bit` | `PgArray<T>` |
+| `PgArray<T>` | `_varbit` | `PgArray<T>` |
 |  | `_refcursor` |  |
 |  | `_regprocedure` |  |
 |  | `_regoper` |  |
@@ -157,21 +159,21 @@ It could be a full range of int4 or date. Instead, use `PgRange::<T>::full()`.
 |  | `_regtype` |  |
 |  | `_record` |  |
 |  | `_txid_snapshot` |  |
-|  | `_uuid` |  |
+| `PgArray<T>` | `_uuid` | `PgArray<T>` |
 |  | `_pg_lsn` |  |
 |  | `_tsvector` |  |
 |  | `_gtsvector` |  |
 |  | `_tsquery` |  |
 |  | `_regconfig` |  |
 |  | `_regdictionary` |  |
-|  | `_jsonb` |  |
-|  | `_int4range` |  |
+| `PgArray<T>` | `_jsonb` | `PgArray<T>` |
+| `PgArray<T>` | `_int4range` | `PgArray<T>` |
 |  | `_numrange` |  |
-|  | `_tsrange` |  |
-|  | `_tstzrange` |  |
-|  | `_daterange` |  |
-|  | `_int8range` |  |
-|  | `_jsonpath` |  |
+| `PgArray<T>` | `_tsrange` | `PgArray<T>` |
+| `PgArray<T>` | `_tstzrange` | `PgArray<T>` |
+| `PgArray<T>` | `_daterange` | `PgArray<T>` |
+| `PgArray<T>` | `_int8range` | `PgArray<T>` |
+| `PgArray<T>` | `_jsonpath` | `PgArray<T>` |
 |  | `_regnamespace` |  |
 |  | `_regrole` |  |
 |  | `_regcollation` |  |
