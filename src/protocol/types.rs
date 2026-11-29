@@ -181,6 +181,7 @@ pub mod oid {
     pub const TIMESTAMPTZ: Oid = 1184;
     /// time interval, format 'number units ...'
     pub const INTERVAL: Oid = 1186;
+    pub const PG_DATABASE: Oid = 1248;
     /// time of day with time zone
     pub const TIMETZ: Oid = 1266;
     /// fixed-length bit string
@@ -191,6 +192,7 @@ pub mod oid {
     pub const NUMERIC: Oid = 1700;
     /// reference to cursor (portal name)
     pub const REFCURSOR: Oid = 1790;
+    pub const PG_PARAMETER_ACL: Oid = 2173;
     /// registered procedure (with args)
     pub const REGPROCEDURE: Oid = 2202;
     /// registered operator
@@ -223,6 +225,8 @@ pub mod oid {
     pub const ANYELEMENT: Oid = 2283;
     /// pseudo-type representing a polymorphic base type that is not an array
     pub const ANYNONARRAY: Oid = 2776;
+    pub const PG_AUTHID: Oid = 2842;
+    pub const PG_AUTH_MEMBERS: Oid = 2843;
     /// UUID
     pub const UUID: Oid = 2950;
     /// transaction snapshot
@@ -267,6 +271,7 @@ pub mod oid {
     pub const DATERANGE: Oid = 3912;
     /// range of bigints
     pub const INT8RANGE: Oid = 3926;
+    pub const PG_SHSECLABEL: Oid = 4066;
     /// JSON path
     pub const JSONPATH: Oid = 4072;
     /// registered namespace
@@ -309,12 +314,21 @@ pub mod oid {
     pub const ANYCOMPATIBLENONARRAY: Oid = 5079;
     /// pseudo-type representing a range over a polymorphic common type
     pub const ANYCOMPATIBLERANGE: Oid = 5080;
+    pub const PG_SUBSCRIPTION: Oid = 6101;
+    pub const OID8: Oid = 6437;
     /// registered database
-    pub const REGDATABASE: Oid = 8326;
+    pub const REGDATABASE: Oid = 6490;
 
     pub const XML_ARRAY: Oid = 143;
     pub const JSON_ARRAY: Oid = 199;
+    pub const PG_TYPE_ARRAY: Oid = 210;
+    pub const PG_ATTRIBUTE_ARRAY: Oid = 270;
+    pub const XID8_ARRAY: Oid = 271;
+    pub const PG_PROC_ARRAY: Oid = 272;
+    pub const PG_CLASS_ARRAY: Oid = 273;
+    pub const LINE_ARRAY: Oid = 629;
     pub const CIDR_ARRAY: Oid = 651;
+    pub const CIRCLE_ARRAY: Oid = 719;
     pub const MACADDR8_ARRAY: Oid = 775;
     pub const MONEY_ARRAY: Oid = 791;
     pub const BOOL_ARRAY: Oid = 1000;
@@ -322,13 +336,26 @@ pub mod oid {
     pub const CHAR_ARRAY: Oid = 1002;
     pub const NAME_ARRAY: Oid = 1003;
     pub const INT2_ARRAY: Oid = 1005;
+    pub const INT2VECTOR_ARRAY: Oid = 1006;
     pub const INT4_ARRAY: Oid = 1007;
+    pub const REGPROC_ARRAY: Oid = 1008;
     pub const TEXT_ARRAY: Oid = 1009;
+    pub const TID_ARRAY: Oid = 1010;
+    pub const XID_ARRAY: Oid = 1011;
+    pub const CID_ARRAY: Oid = 1012;
+    pub const OIDVECTOR_ARRAY: Oid = 1013;
     pub const BPCHAR_ARRAY: Oid = 1014;
     pub const VARCHAR_ARRAY: Oid = 1015;
     pub const INT8_ARRAY: Oid = 1016;
+    pub const POINT_ARRAY: Oid = 1017;
+    pub const LSEG_ARRAY: Oid = 1018;
+    pub const PATH_ARRAY: Oid = 1019;
+    pub const BOX_ARRAY: Oid = 1020;
     pub const FLOAT4_ARRAY: Oid = 1021;
     pub const FLOAT8_ARRAY: Oid = 1022;
+    pub const POLYGON_ARRAY: Oid = 1027;
+    pub const OID_ARRAY: Oid = 1028;
+    pub const ACLITEM_ARRAY: Oid = 1034;
     pub const MACADDR_ARRAY: Oid = 1040;
     pub const INET_ARRAY: Oid = 1041;
     pub const TIMESTAMP_ARRAY: Oid = 1115;
@@ -337,14 +364,42 @@ pub mod oid {
     pub const TIMESTAMPTZ_ARRAY: Oid = 1185;
     pub const INTERVAL_ARRAY: Oid = 1187;
     pub const NUMERIC_ARRAY: Oid = 1231;
+    pub const CSTRING_ARRAY: Oid = 1263;
+    pub const TIMETZ_ARRAY: Oid = 1270;
     pub const BIT_ARRAY: Oid = 1561;
     pub const VARBIT_ARRAY: Oid = 1563;
+    pub const REFCURSOR_ARRAY: Oid = 2201;
+    pub const REGPROCEDURE_ARRAY: Oid = 2207;
+    pub const REGOPER_ARRAY: Oid = 2208;
+    pub const REGOPERATOR_ARRAY: Oid = 2209;
+    pub const REGCLASS_ARRAY: Oid = 2210;
+    pub const REGTYPE_ARRAY: Oid = 2211;
+    pub const TXID_SNAPSHOT_ARRAY: Oid = 2949;
     pub const UUID_ARRAY: Oid = 2951;
+    pub const PG_LSN_ARRAY: Oid = 3221;
+    pub const TSVECTOR_ARRAY: Oid = 3643;
+    pub const GTSVECTOR_ARRAY: Oid = 3644;
+    pub const TSQUERY_ARRAY: Oid = 3645;
+    pub const REGCONFIG_ARRAY: Oid = 3735;
+    pub const REGDICTIONARY_ARRAY: Oid = 3770;
     pub const JSONB_ARRAY: Oid = 3807;
     pub const INT4RANGE_ARRAY: Oid = 3905;
+    pub const NUMRANGE_ARRAY: Oid = 3907;
     pub const TSRANGE_ARRAY: Oid = 3909;
     pub const TSTZRANGE_ARRAY: Oid = 3911;
     pub const DATERANGE_ARRAY: Oid = 3913;
     pub const INT8RANGE_ARRAY: Oid = 3927;
     pub const JSONPATH_ARRAY: Oid = 4073;
+    pub const REGNAMESPACE_ARRAY: Oid = 4090;
+    pub const REGROLE_ARRAY: Oid = 4097;
+    pub const REGCOLLATION_ARRAY: Oid = 4192;
+    pub const PG_SNAPSHOT_ARRAY: Oid = 5039;
+    pub const INT4MULTIRANGE_ARRAY: Oid = 6150;
+    pub const NUMMULTIRANGE_ARRAY: Oid = 6151;
+    pub const TSMULTIRANGE_ARRAY: Oid = 6152;
+    pub const TSTZMULTIRANGE_ARRAY: Oid = 6153;
+    pub const DATEMULTIRANGE_ARRAY: Oid = 6155;
+    pub const INT8MULTIRANGE_ARRAY: Oid = 6157;
+    pub const OID8_ARRAY: Oid = 6442;
+    pub const REGDATABASE_ARRAY: Oid = 6491;
 }
