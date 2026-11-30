@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
 use super::bytes::HEX_LOOKUP;
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 // A tag byte for inet and cidr
 const IPV4_TAG: u8 = 2;
@@ -41,7 +41,7 @@ fn mac_address_from_text<const N: usize>(text: &[u8]) -> Result<[u8; N]> {
 macro_rules! impl_mac_address {
     ($oid:ident, $length:literal) => {
         impl FromWireValue<'_> for [u8; $length] {
-            fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+            fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
                 if oid != oid::$oid {
                     return Err(Error::Decode(format!(
                         "cannot decode oid {} as [u8; {}]",
@@ -51,7 +51,7 @@ macro_rules! impl_mac_address {
                 mac_address_from_text(bytes)
             }
 
-            fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+            fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
                 if oid != oid::$oid {
                     return Err(Error::Decode(format!(
                         "cannot decode oid {} as [u8; {}]",
@@ -65,9 +65,16 @@ macro_rules! impl_mac_address {
         }
 
         impl ToWireValue for [u8; $length] {
-            const NATURAL_OID: Oid = 0;
+            fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+                None
+            }
 
-            fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+            fn encode(
+                &self,
+                target_oid: Oid,
+                buf: &mut Vec<u8>,
+                _types: &TypeRegistry,
+            ) -> Result<()> {
                 match target_oid {
                     oid::$oid => {
                         buf.extend_from_slice(&($length as i32).to_be_bytes());
@@ -159,7 +166,7 @@ fn inet_from_binary(bytes: &[u8]) -> Result<(IpAddr, u8)> {
 }
 
 impl FromWireValue<'_> for (IpAddr, u8) {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         match oid {
             oid::INET | oid::CIDR => inet_from_text(bytes),
             _ => Err(Error::Decode(format!(
@@ -169,7 +176,7 @@ impl FromWireValue<'_> for (IpAddr, u8) {
         }
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         match oid {
             oid::INET | oid::CIDR => inet_from_binary(bytes),
             _ => Err(Error::Decode(format!(
@@ -181,9 +188,11 @@ impl FromWireValue<'_> for (IpAddr, u8) {
 }
 
 impl ToWireValue for (IpAddr, u8) {
-    const NATURAL_OID: Oid = 0;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        None
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         let (address, prefix_length) = *self;
         if !matches!(target_oid, oid::INET | oid::CIDR) {
             return Err(Error::Encode(format!(

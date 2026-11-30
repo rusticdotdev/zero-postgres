@@ -2,7 +2,9 @@ use super::*;
 
 fn encoded<V: ToWireValue>(value: &V, target_oid: Oid) -> Vec<u8> {
     let mut buf = Vec::new();
-    value.encode(target_oid, &mut buf).unwrap();
+    value
+        .encode(target_oid, &mut buf, &TypeRegistry::default())
+        .unwrap();
     buf
 }
 
@@ -36,16 +38,34 @@ fn new_rejects_inconsistent_dimensions() {
 
 #[test]
 fn natural_oid_is_the_array_of_the_element_natural_oid() {
-    assert_eq!(PgArray::<i16>::NATURAL_OID, oid::INT2_ARRAY);
-    assert_eq!(PgArray::<i32>::NATURAL_OID, oid::INT4_ARRAY);
-    assert_eq!(PgArray::<Option<i64>>::NATURAL_OID, oid::INT8_ARRAY);
-    assert_eq!(PgArray::<&str>::NATURAL_OID, oid::TEXT_ARRAY);
-    assert_eq!(PgArray::<Vec<u8>>::NATURAL_OID, oid::BYTEA_ARRAY);
     assert_eq!(
-        PgArray::<core::ops::Range<i32>>::NATURAL_OID,
-        oid::INT4RANGE_ARRAY
+        PgArray::<i16>::natural_oid(&TypeRegistry::default()),
+        Some(oid::INT2_ARRAY)
     );
-    assert_eq!(PgArray::<[u8; 6]>::NATURAL_OID, 0);
+    assert_eq!(
+        PgArray::<i32>::natural_oid(&TypeRegistry::default()),
+        Some(oid::INT4_ARRAY)
+    );
+    assert_eq!(
+        PgArray::<Option<i64>>::natural_oid(&TypeRegistry::default()),
+        Some(oid::INT8_ARRAY)
+    );
+    assert_eq!(
+        PgArray::<&str>::natural_oid(&TypeRegistry::default()),
+        Some(oid::TEXT_ARRAY)
+    );
+    assert_eq!(
+        PgArray::<Vec<u8>>::natural_oid(&TypeRegistry::default()),
+        Some(oid::BYTEA_ARRAY)
+    );
+    assert_eq!(
+        PgArray::<core::ops::Range<i32>>::natural_oid(&TypeRegistry::default()),
+        Some(oid::INT4RANGE_ARRAY)
+    );
+    assert_eq!(
+        PgArray::<[u8; 6]>::natural_oid(&TypeRegistry::default()),
+        None
+    );
 }
 
 #[test]
@@ -87,11 +107,19 @@ fn encode_uses_the_element_type_of_the_target() {
 fn encode_failure_leaves_the_buffer_untouched() {
     let mut buf = vec![9];
     let array = PgArray::new(&[2], &[1], vec![1_i32, 70_000]).unwrap();
-    array.encode(oid::INT2_ARRAY, &mut buf).unwrap_err();
-    array.encode(oid::INT4, &mut buf).unwrap_err();
-    array.encode(oid::BOOL_ARRAY, &mut buf).unwrap_err();
+    array
+        .encode(oid::INT2_ARRAY, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    array
+        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    array
+        .encode(oid::BOOL_ARRAY, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
     let numeric = PgArray::new(&[1], &[1], vec![1.5_f64]).unwrap();
-    numeric.encode(oid::NUMERIC_ARRAY, &mut buf).unwrap_err();
+    numeric
+        .encode(oid::NUMERIC_ARRAY, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
     assert_eq!(buf, vec![9]);
 }
 
@@ -104,30 +132,42 @@ fn binary_round_trip() {
     ];
     for array in arrays {
         let buf = encoded(&array, oid::INT4_ARRAY);
-        let decoded = PgArray::<Option<i32>>::from_binary(oid::INT4_ARRAY, &buf[4..]).unwrap();
+        let decoded = PgArray::<Option<i32>>::from_binary(
+            oid::INT4_ARRAY,
+            &buf[4..],
+            &TypeRegistry::default(),
+        )
+        .unwrap();
         assert_eq!(decoded, array);
     }
 
     let text = PgArray::new(&[2], &[1], vec!["a", "bc"]).unwrap();
     let buf = encoded(&text, oid::TEXT_ARRAY);
-    let borrowed = PgArray::<&str>::from_binary(oid::TEXT_ARRAY, &buf[4..]).unwrap();
+    let borrowed =
+        PgArray::<&str>::from_binary(oid::TEXT_ARRAY, &buf[4..], &TypeRegistry::default()).unwrap();
     assert_eq!(borrowed, text);
 }
 
 #[test]
 fn from_binary_rejects_malformed_arrays() {
     let null_element = words(&[1, 1, 23, 1, 1, -1]);
-    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &null_element).unwrap_err();
+    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &null_element, &TypeRegistry::default())
+        .unwrap_err();
 
     let valid = words(&[1, 0, 23, 1, 1, 4, 7]);
-    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &valid).unwrap();
-    PgArray::<i32>::from_binary(oid::INT4, &valid).unwrap_err();
-    PgArray::<i32>::from_binary(oid::INT8_ARRAY, &valid).unwrap_err();
-    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &valid[..valid.len() - 1]).unwrap_err();
+    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &valid, &TypeRegistry::default()).unwrap();
+    PgArray::<i32>::from_binary(oid::INT4, &valid, &TypeRegistry::default()).unwrap_err();
+    PgArray::<i32>::from_binary(oid::INT8_ARRAY, &valid, &TypeRegistry::default()).unwrap_err();
+    PgArray::<i32>::from_binary(
+        oid::INT4_ARRAY,
+        &valid[..valid.len() - 1],
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
 
     let mut trailing = valid.clone();
     trailing.push(0);
-    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &trailing).unwrap_err();
+    PgArray::<i32>::from_binary(oid::INT4_ARRAY, &trailing, &TypeRegistry::default()).unwrap_err();
 
     for malformed in [
         words(&[7, 0, 23]),
@@ -138,51 +178,73 @@ fn from_binary_rejects_malformed_arrays() {
         words(&[1, 0, 23, 1, 1, -2]),
         words(&[1, 0, 23, 1, 1, 8, 7]),
     ] {
-        PgArray::<i32>::from_binary(oid::INT4_ARRAY, &malformed).unwrap_err();
+        PgArray::<i32>::from_binary(oid::INT4_ARRAY, &malformed, &TypeRegistry::default())
+            .unwrap_err();
     }
 }
 
 #[test]
 fn from_text_decodes_dimensions_and_bounds() {
-    let one_dimension = PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,2,3}").unwrap();
+    let one_dimension =
+        PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,2,3}", &TypeRegistry::default()).unwrap();
     assert_eq!(
         one_dimension,
         PgArray::new(&[3], &[1], vec![1, 2, 3]).unwrap()
     );
 
-    let two_dimensions = PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{{1,2,3},{4,5,6}}").unwrap();
+    let two_dimensions = PgArray::<i32>::from_text(
+        oid::INT4_ARRAY,
+        b"{{1,2,3},{4,5,6}}",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
     assert_eq!(
         two_dimensions,
         PgArray::new(&[2, 3], &[1, 1], vec![1, 2, 3, 4, 5, 6]).unwrap()
     );
 
-    let with_bounds =
-        PgArray::<i32>::from_text(oid::INT4_ARRAY, b"[1:2][-1:1]={{1,2,3},{4,5,6}}").unwrap();
+    let with_bounds = PgArray::<i32>::from_text(
+        oid::INT4_ARRAY,
+        b"[1:2][-1:1]={{1,2,3},{4,5,6}}",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
     assert_eq!(
         with_bounds,
         PgArray::new(&[2, 3], &[1, -1], vec![1, 2, 3, 4, 5, 6]).unwrap()
     );
 
-    let three_dimensions =
-        PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{{{1},{2}},{{3},{4}}}").unwrap();
+    let three_dimensions = PgArray::<i32>::from_text(
+        oid::INT4_ARRAY,
+        b"{{{1},{2}},{{3},{4}}}",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
     assert_eq!(
         three_dimensions,
         PgArray::new(&[2, 2, 1], &[1, 1, 1], vec![1, 2, 3, 4]).unwrap()
     );
 
-    let empty = PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{}").unwrap();
+    let empty =
+        PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{}", &TypeRegistry::default()).unwrap();
     assert_eq!(empty, PgArray::new(&[], &[], Vec::new()).unwrap());
 }
 
 #[test]
 fn from_text_decodes_null_and_quoted_elements() {
-    let array = PgArray::<Option<i32>>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}").unwrap();
-    assert_eq!(array.elements(), &[Some(1), None, Some(3)]);
-    PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}").unwrap_err();
-
-    let text =
-        PgArray::<Option<&str>>::from_text(oid::TEXT_ARRAY, br#"{"a,b",NULL,"NULL","","{x}",c}"#)
+    let array =
+        PgArray::<Option<i32>>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}", &TypeRegistry::default())
             .unwrap();
+    assert_eq!(array.elements(), &[Some(1), None, Some(3)]);
+    PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}", &TypeRegistry::default())
+        .unwrap_err();
+
+    let text = PgArray::<Option<&str>>::from_text(
+        oid::TEXT_ARRAY,
+        br#"{"a,b",NULL,"NULL","","{x}",c}"#,
+        &TypeRegistry::default(),
+    )
+    .unwrap();
     assert_eq!(
         text.elements(),
         &[
@@ -195,7 +257,8 @@ fn from_text_decodes_null_and_quoted_elements() {
         ]
     );
 
-    PgArray::<&str>::from_text(oid::TEXT_ARRAY, br#"{"x\"y"}"#).unwrap_err();
+    PgArray::<&str>::from_text(oid::TEXT_ARRAY, br#"{"x\"y"}"#, &TypeRegistry::default())
+        .unwrap_err();
 }
 
 #[test]
@@ -213,7 +276,88 @@ fn from_text_rejects_malformed_arrays() {
         b"{\"1}",
         b"{{{{{{{1}}}}}}}",
     ] {
-        PgArray::<i32>::from_text(oid::INT4_ARRAY, malformed).unwrap_err();
+        PgArray::<i32>::from_text(oid::INT4_ARRAY, malformed, &TypeRegistry::default())
+            .unwrap_err();
     }
-    PgArray::<i32>::from_text(oid::INT4, b"{1}").unwrap_err();
+    PgArray::<i32>::from_text(oid::INT4, b"{1}", &TypeRegistry::default()).unwrap_err();
+}
+
+const MOOD: Oid = 20084;
+const MOOD_ARRAY: Oid = 20085;
+
+fn mood_types() -> TypeRegistry {
+    [
+        (MOOD, "mood", PgTypeKind::Enum),
+        (MOOD_ARRAY, "_mood", PgTypeKind::Array { element: MOOD }),
+    ]
+    .into_iter()
+    .map(|(oid, name, kind)| crate::type_registry::PgType {
+        oid,
+        schema: "public".into(),
+        name: name.into(),
+        kind,
+        same_wire_format_as: None,
+    })
+    .collect()
+}
+
+fn mood_array_bytes() -> Vec<u8> {
+    let mut bytes = words(&[1, 1, MOOD as i32, 3, 1, 3]);
+    bytes.extend_from_slice(b"sad");
+    bytes.extend_from_slice(&words(&[-1, 5]));
+    bytes.extend_from_slice(b"happy");
+    bytes
+}
+
+#[test]
+fn registered_array_of_enum_decodes() {
+    let types = mood_types();
+    let bytes = mood_array_bytes();
+    let array = PgArray::<Option<&str>>::from_binary(MOOD_ARRAY, &bytes, &types).unwrap();
+    assert_eq!(array.shape(), &[3]);
+    assert_eq!(array.elements(), &[Some("sad"), None, Some("happy")]);
+
+    let from_text = PgArray::<String>::from_text(MOOD_ARRAY, b"{sad,happy}", &types).unwrap();
+    assert_eq!(from_text.elements(), &["sad", "happy"]);
+}
+
+#[test]
+fn registered_array_of_enum_encodes() {
+    let types = mood_types();
+    let array = PgArray::new(&[3], &[1], vec![Some("sad"), None, Some("happy")]).unwrap();
+    let mut buf = Vec::new();
+    array.encode(MOOD_ARRAY, &mut buf, &types).unwrap();
+
+    let body = mood_array_bytes();
+    let mut expected = words(&[body.len() as i32]);
+    expected.extend_from_slice(&body);
+    assert_eq!(buf, expected);
+}
+
+#[test]
+fn unregistered_array_oid_is_rejected() {
+    let bytes = mood_array_bytes();
+    PgArray::<&str>::from_binary(MOOD_ARRAY, &bytes, &TypeRegistry::default()).unwrap_err();
+    PgArray::<&str>::from_text(MOOD_ARRAY, b"{sad}", &TypeRegistry::default()).unwrap_err();
+    PgArray::<&str>::from_binary(MOOD, &bytes, &mood_types()).unwrap_err();
+
+    let array = PgArray::new(&[1], &[1], vec!["sad"]).unwrap();
+    let mut buf = Vec::new();
+    array
+        .encode(MOOD_ARRAY, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn array_without_a_built_in_array_type_has_no_natural_oid() {
+    assert_eq!(
+        PgArray::<PgArray<i32>>::natural_oid(&TypeRegistry::default()),
+        None
+    );
+    assert_eq!(PgArray::<()>::natural_oid(&TypeRegistry::default()), None);
+    assert_eq!(
+        PgArray::<(Vec<u8>, u32)>::natural_oid(&TypeRegistry::default()),
+        None
+    );
 }

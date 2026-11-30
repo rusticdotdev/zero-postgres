@@ -1,6 +1,6 @@
 //! Extended query protocol state machine.
 
-use crate::conversion::ToParams;
+use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
@@ -136,6 +136,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         statement_name: &str,
         param_oids: &[Oid],
         params: &P,
+        types: &TypeRegistry,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
         write_bind(
@@ -144,6 +145,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             statement_name,
             params,
             param_oids,
+            types,
         )?;
         write_describe_portal(&mut buffer_set.write_buffer, "")?;
         write_execute(&mut buffer_set.write_buffer, "", 0)?;
@@ -171,11 +173,19 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         buffer_set: &mut BufferSet,
         sql: &str,
         params: &P,
+        types: &TypeRegistry,
     ) -> Result<Self> {
-        let param_oids = params.natural_oids();
+        let param_oids = params.natural_oids(types)?;
         buffer_set.write_buffer.clear();
         write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
-        write_bind(&mut buffer_set.write_buffer, "", "", params, &param_oids)?;
+        write_bind(
+            &mut buffer_set.write_buffer,
+            "",
+            "",
+            params,
+            &param_oids,
+            types,
+        )?;
         write_describe_portal(&mut buffer_set.write_buffer, "")?;
         write_execute(&mut buffer_set.write_buffer, "", 0)?;
         write_sync(&mut buffer_set.write_buffer);
@@ -306,7 +316,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         }
     }
 
-    fn handle_rows(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_rows(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         let payload = &buffer_set.read_buffer;
 
@@ -327,7 +337,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
-                self.handler.row(cols, row)?;
+                self.handler.row(cols, row, types)?;
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
@@ -390,7 +400,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 }
 
 impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == State::Initial {
             // Determine initial waiting state based on operation
@@ -425,7 +435,7 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
             State::WaitingDescribe => self.handle_describe(buffer_set),
             State::WaitingRowDesc => self.handle_row_desc(buffer_set),
             State::WaitingBind => self.handle_bind(buffer_set),
-            State::ProcessingRows => self.handle_rows(buffer_set),
+            State::ProcessingRows => self.handle_rows(buffer_set, types),
             State::WaitingReady => self.handle_ready(buffer_set),
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected state {:?}",
@@ -476,6 +486,7 @@ impl BindStateMachine {
         statement_name: &str,
         param_oids: &[Oid],
         params: &P,
+        types: &TypeRegistry,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
         write_bind(
@@ -484,6 +495,7 @@ impl BindStateMachine {
             statement_name,
             params,
             param_oids,
+            types,
         )?;
         write_flush(&mut buffer_set.write_buffer);
 
@@ -506,8 +518,9 @@ impl BindStateMachine {
         portal_name: &str,
         sql: &str,
         params: &P,
+        types: &TypeRegistry,
     ) -> Result<Self> {
-        let param_oids = params.natural_oids();
+        let param_oids = params.natural_oids(types)?;
         buffer_set.write_buffer.clear();
         write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
         write_bind(
@@ -516,6 +529,7 @@ impl BindStateMachine {
             "",
             params,
             &param_oids,
+            types,
         )?;
         write_flush(&mut buffer_set.write_buffer);
 

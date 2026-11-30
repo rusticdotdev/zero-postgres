@@ -9,6 +9,8 @@ title = "zero-postgres Documentation"
 edition = "2024"
 
 [output.html]
+default-theme = "rust"
+preferred-dark-theme = "rust"
 git-repository-url = "https://github.com/elbaro/zero-postgres"
 git-repository-icon = "fab-github"
 site-url = "/zero-postgres/"

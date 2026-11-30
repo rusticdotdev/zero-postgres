@@ -15,6 +15,7 @@ pub use extended::ExtendedQueryStateMachine;
 pub use simple_query::SimpleQueryStateMachine;
 
 use crate::buffer_set::BufferSet;
+use crate::conversion::TypeRegistry;
 use crate::error::Result;
 use crate::protocol::types::TransactionStatus;
 
@@ -29,7 +30,7 @@ pub trait StateMachine {
     ///
     /// When `Action::Write` is returned, the driver should write
     /// `buffer_set.write_buffer` to the socket.
-    fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action>;
+    fn step(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action>;
 
     /// Get the transaction status from the final ReadyForQuery.
     fn transaction_status(&self) -> TransactionStatus;

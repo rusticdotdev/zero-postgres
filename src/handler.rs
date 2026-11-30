@@ -1,6 +1,6 @@
 //! Handlers define what to do with received column definition and row packets.
 
-use crate::conversion::FromRow;
+use crate::conversion::{FromRow, TypeRegistry};
 use crate::error::Result;
 use crate::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 use crate::state::action::AsyncMessage;
@@ -25,7 +25,12 @@ pub trait SimpleHandler {
     }
 
     /// Called for each data row.
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()>;
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()>;
 
     /// Called when a result set ends.
     fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<()> {
@@ -48,7 +53,12 @@ pub trait ExtendedHandler {
     }
 
     /// Called for each data row.
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()>;
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()>;
 
     /// Called when a result set ends.
     fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<()> {
@@ -76,7 +86,12 @@ impl DropHandler {
 }
 
 impl SimpleHandler for DropHandler {
-    fn row(&mut self, _cols: RowDescription<'_>, _row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -87,7 +102,12 @@ impl SimpleHandler for DropHandler {
 }
 
 impl ExtendedHandler for DropHandler {
-    fn row(&mut self, _cols: RowDescription<'_>, _row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -141,16 +161,26 @@ impl<T> CollectHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> SimpleHandler for CollectHandler<T> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
-        let typed_row = T::from_row_text(cols.fields(), row)?;
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()> {
+        let typed_row = T::from_row_text(cols.fields(), row, types)?;
         self.rows.push(typed_row);
         Ok(())
     }
 }
 
 impl<T: for<'a> FromRow<'a>> ExtendedHandler for CollectHandler<T> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
-        let typed_row = T::from_row_binary(cols.fields(), row)?;
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()> {
+        let typed_row = T::from_row_binary(cols.fields(), row, types)?;
         self.rows.push(typed_row);
         Ok(())
     }
@@ -180,9 +210,14 @@ impl<T> FirstRowHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> SimpleHandler for FirstRowHandler<T> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()> {
         if self.row.is_none() {
-            let typed_row = T::from_row_text(cols.fields(), row)?;
+            let typed_row = T::from_row_text(cols.fields(), row, types)?;
             self.row = Some(typed_row);
         }
         Ok(())
@@ -190,9 +225,14 @@ impl<T: for<'a> FromRow<'a>> SimpleHandler for FirstRowHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> ExtendedHandler for FirstRowHandler<T> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()> {
         if self.row.is_none() {
-            let typed_row = T::from_row_binary(cols.fields(), row)?;
+            let typed_row = T::from_row_binary(cols.fields(), row, types)?;
             self.row = Some(typed_row);
         }
         Ok(())
@@ -219,15 +259,25 @@ where
 }
 
 impl<T: for<'a> FromRow<'a>, F: FnMut(T) -> Result<()>> SimpleHandler for ForEachHandler<T, F> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
-        let typed_row = T::from_row_text(cols.fields(), row)?;
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()> {
+        let typed_row = T::from_row_text(cols.fields(), row, types)?;
         (self.f)(typed_row)
     }
 }
 
 impl<T: for<'a> FromRow<'a>, F: FnMut(T) -> Result<()>> ExtendedHandler for ForEachHandler<T, F> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
-        let typed_row = T::from_row_binary(cols.fields(), row)?;
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        types: &TypeRegistry,
+    ) -> Result<()> {
+        let typed_row = T::from_row_binary(cols.fields(), row, types)?;
         (self.f)(typed_row)
     }
 }
@@ -262,7 +312,12 @@ where
     Row: for<'a> crate::conversion::ref_row::RefFromRow<'a>,
     F: for<'a> FnMut(&'a Row) -> Result<()>,
 {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         let parsed = Row::ref_from_row_binary(cols.fields(), row)?;
         (self.f)(parsed)
     }

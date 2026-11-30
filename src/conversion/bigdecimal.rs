@@ -8,7 +8,7 @@ use bigdecimal::num_bigint::{BigInt, Sign};
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
@@ -23,7 +23,7 @@ fn not_representable(value: &str) -> Error {
 }
 
 impl FromWireValue<'_> for BigDecimal {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::NUMERIC {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as BigDecimal",
@@ -41,7 +41,7 @@ impl FromWireValue<'_> for BigDecimal {
             .map_err(|e| Error::Decode(format!("invalid decimal: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::NUMERIC {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as BigDecimal",
@@ -120,9 +120,11 @@ impl FromWireValue<'_> for BigDecimal {
 }
 
 impl ToWireValue for BigDecimal {
-    const NATURAL_OID: Oid = oid::NUMERIC;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::NUMERIC)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::NUMERIC => {
                 let text = self.to_string();
@@ -130,7 +132,7 @@ impl ToWireValue for BigDecimal {
                 buf.extend_from_slice(text.as_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::NUMERIC, target_oid)),
         }
     }
 }

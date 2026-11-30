@@ -7,7 +7,7 @@ use fraction::{BigUint, GenericFraction, Integer, One, Sign, Zero};
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
@@ -46,7 +46,7 @@ impl<T> FromWireValue<'_> for GenericFraction<T>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::NUMERIC {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as fraction",
@@ -81,7 +81,7 @@ where
         reduced_fraction(sign, numerator, power_of_ten(scale))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::NUMERIC {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as fraction",
@@ -145,11 +145,13 @@ impl<T> ToWireValue for GenericFraction<T>
 where
     T: Clone + Integer + Into<BigUint>,
 {
-    const NATURAL_OID: Oid = oid::NUMERIC;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::NUMERIC)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         if target_oid != oid::NUMERIC {
-            return Err(Error::type_mismatch(Self::NATURAL_OID, target_oid));
+            return Err(Error::type_mismatch(oid::NUMERIC, target_oid));
         }
 
         let text = match self {

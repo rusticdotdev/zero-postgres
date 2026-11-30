@@ -89,7 +89,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             #name_str => {
                 let __val: #ty = match __value {
                     None => ::zero_postgres::conversion::FromWireValue::from_null()?,
-                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes)?,
+                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types)?,
                 };
                 #name.write(__val);
                 #flag = true;
@@ -103,7 +103,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             #name_str => {
                 let __val: #ty = match __value {
                     None => ::zero_postgres::conversion::FromWireValue::from_null()?,
-                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes)?,
+                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types)?,
                 };
                 #name.write(__val);
                 #flag = true;
@@ -189,6 +189,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             fn from_row_text(
                 __cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
+                __types: &::zero_postgres::conversion::TypeRegistry,
             ) -> ::zero_postgres::Result<Self> {
                 #(#uninit_decls_text)*
                 #(#set_flag_decls_text)*
@@ -214,6 +215,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             fn from_row_binary(
                 __cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
+                __types: &::zero_postgres::conversion::TypeRegistry,
             ) -> ::zero_postgres::Result<Self> {
                 #(#uninit_decls_binary)*
                 #(#set_flag_decls_binary)*

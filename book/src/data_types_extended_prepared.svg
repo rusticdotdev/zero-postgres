@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1081.2 188" width="1081.2" height="188" style="display:block;max-width:100%;height:auto;margin:8px 0">
+<rect width="1081.2" height="188" rx="8" fill="#1f2430"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14">
+<text x="24" y="40" textLength="722.4" lengthAdjust="spacing" xml:space="preserve" style="white-space:pre"><tspan fill="#c678dd">let</tspan><tspan fill="#c8ccd4"> stmt = conn.prepare(</tspan><tspan fill="#98c379">"SELECT id, name FROM users WHERE age &gt; $1 AND active = $2"</tspan><tspan fill="#c8ccd4">)?;</tspan></text>
+<text x="24" y="124" textLength="579.6" lengthAdjust="spacing" xml:space="preserve" style="white-space:pre"><tspan fill="#c678dd">let</tspan><tspan fill="#c8ccd4"> rows: </tspan><tspan fill="#56b6c2">Vec</tspan><tspan fill="#c8ccd4">&lt;(</tspan><tspan fill="#56b6c2">i32</tspan><tspan fill="#c8ccd4">, </tspan><tspan fill="#56b6c2">String</tspan><tspan fill="#c8ccd4">)&gt; = conn.exec_collect(&amp;stmt, (</tspan><tspan fill="#e5c07b">18</tspan><tspan fill="#c8ccd4">, </tspan><tspan fill="#e5c07b">true</tspan><tspan fill="#c8ccd4">))?;</tspan></text>
+</g>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" text-anchor="middle" stroke-linecap="round" style="user-select:none">
+<line x1="561.6" y1="47" x2="578.4" y2="47" stroke="#4da3ff" stroke-width="2"/>
+<line x1="570" y1="47" x2="570" y2="69" stroke="#4da3ff" stroke-width="1.5"/>
+<text x="570" y="84" fill="#4da3ff">int4 (PG)</text>
+<line x1="696" y1="47" x2="712.8" y2="47" stroke="#4da3ff" stroke-width="2"/>
+<line x1="704.4" y1="47" x2="704.4" y2="69" stroke="#4da3ff" stroke-width="1.5"/>
+<text x="704.4" y="84" fill="#4da3ff">bool (PG)</text>
+<line x1="141.6" y1="131" x2="250.8" y2="131" stroke="#ff7b54" stroke-width="2"/>
+<line x1="196.2" y1="131" x2="196.2" y2="153" stroke="#ff7b54" stroke-width="1.5"/>
+<text x="196.2" y="168" fill="#ff7b54">Query Response (Rust)</text>
+<line x1="494.4" y1="131" x2="578.4" y2="131" stroke="#ff7b54" stroke-width="2"/>
+<line x1="536.4" y1="131" x2="536.4" y2="153" stroke="#ff7b54" stroke-width="1.5"/>
+<text x="536.4" y="168" fill="#ff7b54">Query Parameters (Rust)</text>
+</g>
+</svg>

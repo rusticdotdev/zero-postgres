@@ -1,4 +1,4 @@
-# Type Conversion
+# Conversion Table
 
 ## Number
 

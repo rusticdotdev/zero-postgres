@@ -1,10 +1,10 @@
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 impl FromWireValue<'_> for bool {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::BOOL {
             return Err(Error::Decode(format!("cannot decode oid {} as bool", oid)));
         }
@@ -18,7 +18,7 @@ impl FromWireValue<'_> for bool {
         }
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::BOOL {
             return Err(Error::Decode(format!("cannot decode oid {} as bool", oid)));
         }
@@ -33,16 +33,18 @@ impl FromWireValue<'_> for bool {
 }
 
 impl ToWireValue for bool {
-    const NATURAL_OID: Oid = oid::BOOL;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::BOOL)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::BOOL => {
                 buf.extend_from_slice(&1_i32.to_be_bytes());
                 buf.push(if *self { 1 } else { 0 });
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::BOOL, target_oid)),
         }
     }
 }
@@ -53,15 +55,15 @@ mod tests {
 
     #[test]
     fn bool_text() {
-        assert!(bool::from_text(oid::BOOL, b"t").unwrap());
-        assert!(bool::from_text(oid::BOOL, b"true").unwrap());
-        assert!(!bool::from_text(oid::BOOL, b"f").unwrap());
-        assert!(!bool::from_text(oid::BOOL, b"false").unwrap());
+        assert!(bool::from_text(oid::BOOL, b"t", &TypeRegistry::default()).unwrap());
+        assert!(bool::from_text(oid::BOOL, b"true", &TypeRegistry::default()).unwrap());
+        assert!(!bool::from_text(oid::BOOL, b"f", &TypeRegistry::default()).unwrap());
+        assert!(!bool::from_text(oid::BOOL, b"false", &TypeRegistry::default()).unwrap());
     }
 
     #[test]
     fn bool_binary() {
-        assert!(bool::from_binary(oid::BOOL, &[1]).unwrap());
-        assert!(!bool::from_binary(oid::BOOL, &[0]).unwrap());
+        assert!(bool::from_binary(oid::BOOL, &[1], &TypeRegistry::default()).unwrap());
+        assert!(!bool::from_binary(oid::BOOL, &[0], &TypeRegistry::default()).unwrap());
     }
 }

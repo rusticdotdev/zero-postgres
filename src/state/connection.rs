@@ -22,7 +22,6 @@ use crate::protocol::frontend::{
 use crate::protocol::types::TransactionStatus;
 use crate::reported_parameters::ReportedParameters;
 
-use super::StateMachine;
 use super::action::{Action, AsyncMessage};
 use crate::buffer_set::BufferSet;
 
@@ -646,8 +645,8 @@ impl<'a> ConnectionStateMachine<'a> {
     }
 }
 
-impl StateMachine for ConnectionStateMachine<'_> {
-    fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+impl ConnectionStateMachine<'_> {
+    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         // Handle states that don't need to read buffer_set
         match self.state {
             State::Initial => return self.handle_initial(buffer_set),
@@ -708,7 +707,7 @@ impl StateMachine for ConnectionStateMachine<'_> {
         }
     }
 
-    fn transaction_status(&self) -> TransactionStatus {
+    pub fn transaction_status(&self) -> TransactionStatus {
         self.transaction_status
     }
 }

@@ -1,6 +1,6 @@
 //! Extended query protocol messages.
 
-use crate::conversion::ToParams;
+use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::Result;
 use crate::protocol::codec::MessageBuilder;
 use crate::protocol::types::{FormatCode, Oid, preferred_format};
@@ -40,6 +40,7 @@ pub fn write_bind<P: ToParams>(
     statement_name: &str,
     params: &P,
     target_oids: &[Oid],
+    types: &TypeRegistry,
 ) -> Result<()> {
     super::reject_nul_byte(portal, "portal name")?;
     super::reject_nul_byte(statement_name, "statement name")?;
@@ -71,7 +72,7 @@ pub fn write_bind<P: ToParams>(
 
     // Parameter values (count + length-prefixed data)
     msg.write_i16(param_count as i16);
-    params.encode(target_oids, msg.buf())?;
+    params.encode(target_oids, msg.buf(), types)?;
 
     // Result format codes: 1 code that applies to all columns (binary)
     msg.write_i16(1);
@@ -218,10 +219,10 @@ mod tests {
     fn writers_reject_nul_byte_in_names() {
         let cases: [(&str, fn(&mut Vec<u8>) -> Result<()>); 7] = [
             ("NUL byte in portal name", |buf| {
-                write_bind(buf, "por\0tal", "stmt1", &(), &[])
+                write_bind(buf, "por\0tal", "stmt1", &(), &[], &TypeRegistry::default())
             }),
             ("NUL byte in statement name", |buf| {
-                write_bind(buf, "portal", "st\0mt1", &(), &[])
+                write_bind(buf, "portal", "st\0mt1", &(), &[], &TypeRegistry::default())
             }),
             ("NUL byte in portal name", |buf| {
                 write_execute(buf, "por\0tal", 0)

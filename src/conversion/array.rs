@@ -6,9 +6,10 @@ use arrayvec::ArrayVec;
 
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
+use crate::type_registry::PgTypeKind;
 
 use super::range::fill_length_prefix;
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry, type_mismatch_of};
 
 const MAX_DIMENSIONS: usize = 6;
 
@@ -83,11 +84,10 @@ impl<T> PgArray<T> {
 
 macro_rules! array_oids {
     ($($element:ident => $array:ident,)+) => {
-        const fn array_oid_for_element(element_oid: Oid) -> Oid {
+        const fn array_oid_for_element(element_oid: Oid) -> Option<Oid> {
             match element_oid {
-                0 => 0,
-                $(oid::$element => oid::$array,)+
-                _ => panic!("no supported PostgreSQL array type for this element type"),
+                $(oid::$element => Some(oid::$array),)+
+                _ => None,
             }
         }
 
@@ -138,12 +138,22 @@ array_oids! {
     JSONPATH => JSONPATH_ARRAY,
 }
 
+#[cold]
+#[inline(never)]
+fn element_oid_of_registered_array(array_oid: Oid, types: &TypeRegistry) -> Option<Oid> {
+    match types.get(array_oid)?.kind {
+        PgTypeKind::Array { element } => Some(element),
+        _ => None,
+    }
+}
+
 // ─── Encoding ────────────────────────────────────────────────────────────────
 
 fn encode_header_and_elements<T: ToWireValue>(
     array: &PgArray<T>,
     element_oid: Oid,
     buf: &mut Vec<u8>,
+    types: &TypeRegistry,
 ) -> Result<()> {
     if element_oid == oid::NUMERIC {
         return Err(Error::Encode(
@@ -161,7 +171,7 @@ fn encode_header_and_elements<T: ToWireValue>(
     let mut has_null = false;
     for element in &array.elements {
         let element_position = buf.len();
-        element.encode(element_oid, buf)?;
+        element.encode(element_oid, buf, types)?;
         has_null |= buf
             .get(element_position..)
             .is_some_and(|encoded| encoded.starts_with(&(-1_i32).to_be_bytes()));
@@ -173,15 +183,19 @@ fn encode_header_and_elements<T: ToWireValue>(
 }
 
 impl<T: ToWireValue> ToWireValue for PgArray<T> {
-    const NATURAL_OID: Oid = array_oid_for_element(T::NATURAL_OID);
+    fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
+        array_oid_for_element(T::natural_oid(types)?)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
-        let Some(element_oid) = element_oid_of_array(target_oid) else {
-            return Err(Error::type_mismatch(Self::NATURAL_OID, target_oid));
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+        let Some(element_oid) = element_oid_of_array(target_oid)
+            .or_else(|| element_oid_of_registered_array(target_oid, types))
+        else {
+            return Err(type_mismatch_of::<Self>(target_oid, types));
         };
         let length_position = buf.len();
         buf.extend_from_slice(&0_i32.to_be_bytes());
-        if let Err(error) = encode_header_and_elements(self, element_oid, buf) {
+        if let Err(error) = encode_header_and_elements(self, element_oid, buf, types) {
             buf.truncate(length_position);
             return Err(error);
         }
@@ -200,8 +214,13 @@ fn take_4_bytes(unread: &mut &[u8]) -> Result<[u8; 4]> {
     Ok(*taken)
 }
 
-fn array_from_binary<'a, T: FromWireValue<'a>>(oid: Oid, bytes: &'a [u8]) -> Result<PgArray<T>> {
+fn array_from_binary<'a, T: FromWireValue<'a>>(
+    oid: Oid,
+    bytes: &'a [u8],
+    types: &TypeRegistry,
+) -> Result<PgArray<T>> {
     let expected_element_oid = element_oid_of_array(oid)
+        .or_else(|| element_oid_of_registered_array(oid, types))
         .ok_or_else(|| Error::Decode(format!("cannot decode oid {} as array", oid)))?;
     let mut unread = bytes;
     let ndim = usize::try_from(i32::from_be_bytes(take_4_bytes(&mut unread)?))
@@ -244,7 +263,7 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(oid: Oid, bytes: &'a [u8]) -> Res
                 .and_then(|length| unread.split_at_checked(length))
                 .ok_or_else(|| Error::Decode("array element is truncated".into()))?;
             unread = rest;
-            T::from_binary(element_oid, value)?
+            T::from_binary(element_oid, value, types)?
         };
         elements.push(element);
     }
@@ -291,6 +310,7 @@ fn take_start_indices_from_text(unread: &mut &[u8]) -> Result<([i32; MAX_DIMENSI
 fn take_element_from_text<'a, T: FromWireValue<'a>>(
     element_oid: Oid,
     unread: &mut &'a [u8],
+    types: &TypeRegistry,
 ) -> Result<T> {
     if let Some(quoted) = unread.strip_prefix(b"\"") {
         let (value, rest) = memchr::memchr(b'"', quoted)
@@ -302,7 +322,7 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
             ));
         }
         *unread = rest.get(1..).unwrap_or_default();
-        return T::from_text(element_oid, value);
+        return T::from_text(element_oid, value, types);
     }
     let (value, rest) =
         unread.split_at(memchr::memchr2(b',', b'}', unread).unwrap_or(unread.len()));
@@ -310,12 +330,17 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
     if value.eq_ignore_ascii_case(b"NULL") {
         T::from_null()
     } else {
-        T::from_text(element_oid, value)
+        T::from_text(element_oid, value, types)
     }
 }
 
-fn array_from_text<'a, T: FromWireValue<'a>>(oid: Oid, text: &'a [u8]) -> Result<PgArray<T>> {
+fn array_from_text<'a, T: FromWireValue<'a>>(
+    oid: Oid,
+    text: &'a [u8],
+    types: &TypeRegistry,
+) -> Result<PgArray<T>> {
     let element_oid = element_oid_of_array(oid)
+        .or_else(|| element_oid_of_registered_array(oid, types))
         .ok_or_else(|| Error::Decode(format!("cannot decode oid {} as array", oid)))?;
     let mut unread = text;
     let (mut start_indices, start_index_count) = take_start_indices_from_text(&mut unread)?;
@@ -365,7 +390,7 @@ fn array_from_text<'a, T: FromWireValue<'a>>(oid: Oid, text: &'a [u8]) -> Result
                     .and_then(|element_depth| item_counts.get_mut(element_depth))
                     .ok_or_else(|| Error::Decode("array has no opening {".into()))?;
                 *item_count += 1;
-                elements.push(take_element_from_text(element_oid, &mut unread)?);
+                elements.push(take_element_from_text(element_oid, &mut unread, types)?);
             }
             None => return Err(Error::Decode("array has no closing }".into())),
         }
@@ -405,11 +430,11 @@ fn array_from_text<'a, T: FromWireValue<'a>>(oid: Oid, text: &'a [u8]) -> Result
 }
 
 impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgArray<T> {
-    fn from_text(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
-        array_from_text(oid, bytes)
+    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+        array_from_text(oid, bytes, types)
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
-        array_from_binary(oid, bytes)
+    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+        array_from_binary(oid, bytes, types)
     }
 }
