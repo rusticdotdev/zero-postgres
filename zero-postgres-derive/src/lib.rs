@@ -1,6 +1,10 @@
 use proc_macro::TokenStream;
+use proc_macro2::Literal;
 use quote::{quote, quote_spanned};
-use syn::{Data, DeriveInput, Fields, Meta, parse_macro_input, spanned::Spanned};
+use syn::{
+    Data, DeriveInput, Fields, LitBool, LitStr, Meta, ext::IdentExt, parse_macro_input,
+    spanned::Spanned,
+};
 
 /// Derive macro for `FromRow` trait.
 ///
@@ -361,4 +365,265 @@ pub fn derive_ref_from_row(input: TokenStream) -> TokenStream {
     };
 
     TokenStream::from(expanded)
+}
+
+#[derive(Clone, Copy)]
+enum LabelCase {
+    Lower,
+    Upper,
+    Pascal,
+    Camel,
+    Snake,
+    ScreamingSnake,
+    Kebab,
+    ScreamingKebab,
+}
+
+impl LabelCase {
+    fn parse(value: &LitStr) -> syn::Result<Self> {
+        match value.value().as_str() {
+            "lowercase" => Ok(Self::Lower),
+            "UPPERCASE" => Ok(Self::Upper),
+            "PascalCase" => Ok(Self::Pascal),
+            "camelCase" => Ok(Self::Camel),
+            "snake_case" => Ok(Self::Snake),
+            "SCREAMING_SNAKE_CASE" => Ok(Self::ScreamingSnake),
+            "kebab-case" => Ok(Self::Kebab),
+            "SCREAMING-KEBAB-CASE" => Ok(Self::ScreamingKebab),
+            _ => Err(syn::Error::new(
+                value.span(),
+                "unknown case; expected one of \"lowercase\", \"UPPERCASE\", \"PascalCase\", \"camelCase\", \"snake_case\", \"SCREAMING_SNAKE_CASE\", \"kebab-case\", \"SCREAMING-KEBAB-CASE\"",
+            )),
+        }
+    }
+
+    fn apply(self, pascal_case: &str) -> String {
+        match self {
+            Self::Lower => pascal_case.to_lowercase(),
+            Self::Upper => pascal_case.to_uppercase(),
+            Self::Pascal => pascal_case.to_owned(),
+            Self::Camel => {
+                let mut chars = pascal_case.chars();
+                match chars.next() {
+                    Some(first) => first.to_lowercase().chain(chars).collect(),
+                    None => String::new(),
+                }
+            }
+            Self::Snake => lowercase_words_joined_by(pascal_case, '_'),
+            Self::ScreamingSnake => lowercase_words_joined_by(pascal_case, '_').to_uppercase(),
+            Self::Kebab => lowercase_words_joined_by(pascal_case, '-'),
+            Self::ScreamingKebab => lowercase_words_joined_by(pascal_case, '-').to_uppercase(),
+        }
+    }
+}
+
+fn lowercase_words_joined_by(pascal_case: &str, separator: char) -> String {
+    let mut joined = String::with_capacity(pascal_case.len() + 4);
+    for (index, character) in pascal_case.char_indices() {
+        if index > 0 && character.is_uppercase() {
+            joined.push(separator);
+        }
+        joined.extend(character.to_lowercase());
+    }
+    joined
+}
+
+struct PgEnumAttributes {
+    name: Option<LitStr>,
+    case: Option<LabelCase>,
+    strict: Option<bool>,
+}
+
+impl PgEnumAttributes {
+    fn parse(input: &DeriveInput) -> syn::Result<Self> {
+        let mut attributes = Self {
+            name: None,
+            case: None,
+            strict: None,
+        };
+        for attr in &input.attrs {
+            if !attr.path().is_ident("pg_enum") {
+                continue;
+            }
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("name") {
+                    if attributes.name.is_some() {
+                        return Err(meta.error("duplicate `name`"));
+                    }
+                    attributes.name = Some(meta.value()?.parse()?);
+                    Ok(())
+                } else if meta.path.is_ident("case") {
+                    if attributes.case.is_some() {
+                        return Err(meta.error("duplicate `case`"));
+                    }
+                    let value: LitStr = meta.value()?.parse()?;
+                    attributes.case = Some(LabelCase::parse(&value)?);
+                    Ok(())
+                } else if meta.path.is_ident("strict") {
+                    if attributes.strict.is_some() {
+                        return Err(meta.error("duplicate `strict`"));
+                    }
+                    let value: LitBool = meta.value()?.parse()?;
+                    attributes.strict = Some(value.value);
+                    Ok(())
+                } else {
+                    Err(meta
+                        .error("unknown pg_enum attribute; expected `name`, `case` or `strict`"))
+                }
+            })?;
+        }
+        Ok(attributes)
+    }
+}
+
+fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
+    let ident = &input.ident;
+    let Data::Enum(data) = &input.data else {
+        return Err(syn::Error::new(ident.span(), "PgEnum only supports enums"));
+    };
+    if data.variants.is_empty() {
+        return Err(syn::Error::new(
+            ident.span(),
+            "PgEnum requires at least one variant",
+        ));
+    }
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new(
+            input.generics.span(),
+            "PgEnum does not support generic enums",
+        ));
+    }
+
+    let attributes = PgEnumAttributes::parse(input)?;
+    let rust_name = ident.unraw().to_string();
+    let pg_type_name = match &attributes.name {
+        Some(name) => name.value(),
+        None => LabelCase::Snake.apply(&rust_name),
+    };
+
+    let mut variant_idents = Vec::with_capacity(data.variants.len());
+    let mut labels: Vec<String> = Vec::with_capacity(data.variants.len());
+    for variant in &data.variants {
+        if !matches!(variant.fields, Fields::Unit) {
+            return Err(syn::Error::new(
+                variant.span(),
+                "PgEnum only supports unit variants",
+            ));
+        }
+        let variant_name = variant.ident.unraw().to_string();
+        let label = match attributes.case {
+            Some(case) => case.apply(&variant_name),
+            None => variant_name,
+        };
+        if labels.contains(&label) {
+            return Err(syn::Error::new(
+                variant.span(),
+                format!("duplicate enum label \"{}\"", label),
+            ));
+        }
+        variant_idents.push(&variant.ident);
+        labels.push(label);
+    }
+
+    let label_patterns = labels
+        .iter()
+        .map(|label| Literal::byte_string(label.as_bytes()));
+    let length_prefixed_labels = labels.iter().map(|label| {
+        let mut length_prefixed = (label.len() as i32).to_be_bytes().to_vec();
+        length_prefixed.extend_from_slice(label.as_bytes());
+        Literal::byte_string(&length_prefixed)
+    });
+
+    let decode_oid_check = if attributes.strict == Some(false) {
+        quote! {}
+    } else {
+        quote! {
+            if !__types.is_named(__oid, #pg_type_name) {
+                return ::core::result::Result::Err(::zero_postgres::Error::Decode(
+                    ::std::format!(
+                        "cannot decode oid {} as {}: the TypeRegistry does not have this oid as PostgreSQL type \"{}\"",
+                        __oid, #rust_name, #pg_type_name,
+                    ),
+                ));
+            }
+        }
+    };
+    let encode_oid_check = if attributes.strict == Some(false) {
+        quote! {}
+    } else {
+        quote! {
+            if !__types.is_named(__target_oid, #pg_type_name) {
+                return ::core::result::Result::Err(::zero_postgres::Error::Encode(
+                    ::std::format!(
+                        "cannot encode {} as oid {}: the TypeRegistry does not have this oid as PostgreSQL type \"{}\"",
+                        #rust_name, __target_oid, #pg_type_name,
+                    ),
+                ));
+            }
+        }
+    };
+
+    Ok(quote! {
+        impl ::zero_postgres::conversion::FromWireValue<'_> for #ident {
+            fn from_text(
+                __oid: ::zero_postgres::protocol::types::Oid,
+                __bytes: &[u8],
+                __types: &::zero_postgres::conversion::TypeRegistry,
+            ) -> ::zero_postgres::Result<Self> {
+                <Self as ::zero_postgres::conversion::FromWireValue<'_>>::from_binary(
+                    __oid, __bytes, __types,
+                )
+            }
+
+            fn from_binary(
+                __oid: ::zero_postgres::protocol::types::Oid,
+                __bytes: &[u8],
+                __types: &::zero_postgres::conversion::TypeRegistry,
+            ) -> ::zero_postgres::Result<Self> {
+                #decode_oid_check
+                match __bytes {
+                    #(#label_patterns => ::core::result::Result::Ok(Self::#variant_idents),)*
+                    _ => ::core::result::Result::Err(::zero_postgres::Error::Decode(
+                        ::std::format!(
+                            "unknown label {:?} of PostgreSQL enum \"{}\" for {}",
+                            ::std::string::String::from_utf8_lossy(__bytes),
+                            #pg_type_name,
+                            #rust_name,
+                        ),
+                    )),
+                }
+            }
+        }
+
+        impl ::zero_postgres::conversion::ToWireValue for #ident {
+            fn natural_oid(
+                __types: &::zero_postgres::conversion::TypeRegistry,
+            ) -> ::core::option::Option<::zero_postgres::protocol::types::Oid> {
+                __types.oid_by_name(#pg_type_name)
+            }
+
+            fn encode(
+                &self,
+                __target_oid: ::zero_postgres::protocol::types::Oid,
+                __buf: &mut ::std::vec::Vec<u8>,
+                __types: &::zero_postgres::conversion::TypeRegistry,
+            ) -> ::zero_postgres::Result<()> {
+                #encode_oid_check
+                let __length_prefixed_label: &[u8] = match self {
+                    #(Self::#variant_idents => #length_prefixed_labels,)*
+                };
+                __buf.extend_from_slice(__length_prefixed_label);
+                ::core::result::Result::Ok(())
+            }
+        }
+    })
+}
+
+#[proc_macro_derive(PgEnum, attributes(pg_enum))]
+pub fn derive_pg_enum(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match expand_pg_enum(&input) {
+        Ok(expanded) => expanded.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
 }
