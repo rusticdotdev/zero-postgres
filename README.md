@@ -21,7 +21,7 @@ Runtimes:
 - `compio` - Asynchronous API using compio (experimental)
 - `compio-tls` - TLS support for compio (experimental)
 
-[External type supports](https://rusticdotdev.github.io/zero-postgres/type_conversion.html#feature-gated-types):
+[External type supports](https://rusticdotdev.github.io/zero-postgres/conversion_table.html#feature-gated-types):
 
 - `with-jiff` - Support [jiff](https://crates.io/crates/jiff) types
 - `with-time` - Support [time](https://crates.io/crates/time) types

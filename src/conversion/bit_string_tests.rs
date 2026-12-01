@@ -4,7 +4,9 @@ const ELEVEN_BITS_BINARY: [u8; 6] = [0, 0, 0, 11, 0xB3, 0xA0];
 
 fn encoded<V: ToWireValue>(value: V, target_oid: Oid) -> Vec<u8> {
     let mut buf = Vec::new();
-    value.encode(target_oid, &mut buf).unwrap();
+    value
+        .encode(target_oid, &mut buf, &TypeRegistry::default())
+        .unwrap();
     buf
 }
 
@@ -28,7 +30,7 @@ fn bit_string_encode_empty() {
 fn bit_string_encode_appends() {
     let mut buf = vec![0xFF];
     (vec![0x80_u8], 1_u32)
-        .encode(oid::VARBIT, &mut buf)
+        .encode(oid::VARBIT, &mut buf, &TypeRegistry::default())
         .unwrap();
     assert_eq!(buf, [0xFF, 0, 0, 0, 5, 0, 0, 0, 1, 0x80]);
 }
@@ -43,7 +45,7 @@ fn bit_string_encode_byte_length_mismatch() {
         (&[][..], 1),
     ] {
         (bytes, bit_length)
-            .encode(oid::VARBIT, &mut buf)
+            .encode(oid::VARBIT, &mut buf, &TypeRegistry::default())
             .unwrap_err();
         assert!(buf.is_empty());
     }
@@ -53,7 +55,7 @@ fn bit_string_encode_byte_length_mismatch() {
 fn bit_string_encode_oid_mismatch() {
     let mut buf = Vec::new();
     (&[0x80_u8][..], 1_u32)
-        .encode(oid::BYTEA, &mut buf)
+        .encode(oid::BYTEA, &mut buf, &TypeRegistry::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -61,29 +63,38 @@ fn bit_string_encode_oid_mismatch() {
 #[test]
 fn bit_string_encode_unspecified_oid() {
     let mut buf = Vec::new();
-    (&[0x80_u8][..], 1_u32).encode(0, &mut buf).unwrap_err();
-    (vec![0x80_u8], 1_u32).encode(0, &mut buf).unwrap_err();
+    (&[0x80_u8][..], 1_u32)
+        .encode(0, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    (vec![0x80_u8], 1_u32)
+        .encode(0, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
     assert!(buf.is_empty());
 }
 
 #[test]
 fn bit_string_natural_oid() {
-    assert_eq!(<(&[u8], u32)>::NATURAL_OID, 0);
-    assert_eq!(<(Vec<u8>, u32)>::NATURAL_OID, 0);
+    assert_eq!(<(&[u8], u32)>::natural_oid(&TypeRegistry::default()), None);
+    assert_eq!(
+        <(Vec<u8>, u32)>::natural_oid(&TypeRegistry::default()),
+        None
+    );
 }
 
 #[test]
 fn bit_string_binary() {
     assert_eq!(
-        <(&[u8], u32)>::from_binary(oid::VARBIT, &ELEVEN_BITS_BINARY).unwrap(),
+        <(&[u8], u32)>::from_binary(oid::VARBIT, &ELEVEN_BITS_BINARY, &TypeRegistry::default())
+            .unwrap(),
         (&[0xB3_u8, 0xA0][..], 11)
     );
     assert_eq!(
-        <(Vec<u8>, u32)>::from_binary(oid::BIT, &ELEVEN_BITS_BINARY).unwrap(),
+        <(Vec<u8>, u32)>::from_binary(oid::BIT, &ELEVEN_BITS_BINARY, &TypeRegistry::default())
+            .unwrap(),
         (vec![0xB3, 0xA0], 11)
     );
     assert_eq!(
-        <(&[u8], u32)>::from_binary(oid::VARBIT, &[0, 0, 0, 0]).unwrap(),
+        <(&[u8], u32)>::from_binary(oid::VARBIT, &[0, 0, 0, 0], &TypeRegistry::default()).unwrap(),
         (&[][..], 0)
     );
 }
@@ -98,39 +109,41 @@ fn bit_string_binary_invalid() {
         &[0xFF, 0xFF, 0xFF, 0xFF],
         &[0x7F, 0xFF, 0xFF, 0xF9],
     ] {
-        <(&[u8], u32)>::from_binary(oid::VARBIT, bytes).unwrap_err();
-        <(Vec<u8>, u32)>::from_binary(oid::VARBIT, bytes).unwrap_err();
+        <(&[u8], u32)>::from_binary(oid::VARBIT, bytes, &TypeRegistry::default()).unwrap_err();
+        <(Vec<u8>, u32)>::from_binary(oid::VARBIT, bytes, &TypeRegistry::default()).unwrap_err();
     }
-    <(&[u8], u32)>::from_binary(oid::BYTEA, &ELEVEN_BITS_BINARY).unwrap_err();
-    <(Vec<u8>, u32)>::from_binary(oid::BYTEA, &ELEVEN_BITS_BINARY).unwrap_err();
+    <(&[u8], u32)>::from_binary(oid::BYTEA, &ELEVEN_BITS_BINARY, &TypeRegistry::default())
+        .unwrap_err();
+    <(Vec<u8>, u32)>::from_binary(oid::BYTEA, &ELEVEN_BITS_BINARY, &TypeRegistry::default())
+        .unwrap_err();
 }
 
 #[test]
 fn bit_string_text() {
     assert_eq!(
-        <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"10110011101").unwrap(),
+        <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"10110011101", &TypeRegistry::default()).unwrap(),
         (vec![0xB3, 0xA0], 11)
     );
     assert_eq!(
-        <(Vec<u8>, u32)>::from_text(oid::BIT, b"11111111").unwrap(),
+        <(Vec<u8>, u32)>::from_text(oid::BIT, b"11111111", &TypeRegistry::default()).unwrap(),
         (vec![0xFF], 8)
     );
     assert_eq!(
-        <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"").unwrap(),
+        <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"", &TypeRegistry::default()).unwrap(),
         (vec![], 0)
     );
 }
 
 #[test]
 fn bit_string_text_invalid() {
-    <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"1012").unwrap_err();
-    <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"x1F").unwrap_err();
-    <(Vec<u8>, u32)>::from_text(oid::TEXT, b"101").unwrap_err();
+    <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"1012", &TypeRegistry::default()).unwrap_err();
+    <(Vec<u8>, u32)>::from_text(oid::VARBIT, b"x1F", &TypeRegistry::default()).unwrap_err();
+    <(Vec<u8>, u32)>::from_text(oid::TEXT, b"101", &TypeRegistry::default()).unwrap_err();
 }
 
 #[test]
 fn bit_string_text_cannot_borrow() {
-    <(&[u8], u32)>::from_text(oid::VARBIT, b"101").unwrap_err();
+    <(&[u8], u32)>::from_text(oid::VARBIT, b"101", &TypeRegistry::default()).unwrap_err();
 }
 
 #[test]
@@ -138,7 +151,7 @@ fn bit_string_roundtrip() {
     let value = (vec![0xDE_u8, 0xAD, 0xC0], 18_u32);
     let buf = encoded(&value, oid::VARBIT);
     assert_eq!(
-        <(Vec<u8>, u32)>::from_binary(oid::VARBIT, &buf[4..]).unwrap(),
+        <(Vec<u8>, u32)>::from_binary(oid::VARBIT, &buf[4..], &TypeRegistry::default()).unwrap(),
         value
     );
 }

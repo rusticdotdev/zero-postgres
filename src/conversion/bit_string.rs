@@ -5,7 +5,7 @@ mod tests;
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const MAX_BIT_LENGTH: usize = i32::MAX as usize - 7;
 
@@ -32,9 +32,11 @@ pub(super) fn encode_length_prefix_and_bit_length(
 }
 
 impl ToWireValue for (&[u8], u32) {
-    const NATURAL_OID: Oid = 0;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        None
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         if !matches!(target_oid, oid::BIT | oid::VARBIT) {
             return Err(Error::Encode(format!(
                 "cannot encode (bytes, bit length) as oid {}; the target must be bit or varbit",
@@ -58,10 +60,12 @@ impl ToWireValue for (&[u8], u32) {
 }
 
 impl ToWireValue for (Vec<u8>, u32) {
-    const NATURAL_OID: Oid = 0;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        None
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
-        (self.0.as_slice(), self.1).encode(target_oid, buf)
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+        (self.0.as_slice(), self.1).encode(target_oid, buf, types)
     }
 }
 
@@ -118,26 +122,26 @@ fn bit_string_from_text(text: &[u8]) -> Result<(Vec<u8>, u32)> {
 }
 
 impl<'a> FromWireValue<'a> for (&'a [u8], u32) {
-    fn from_text(oid: Oid, _bytes: &'a [u8]) -> Result<Self> {
+    fn from_text(oid: Oid, _bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
         check_bit_string_oid(oid)?;
         Err(Error::Decode(
             "cannot borrow bit string in text format as bytes; decode as (Vec<u8>, u32)".into(),
         ))
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
         check_bit_string_oid(oid)?;
         bit_string_from_binary(bytes)
     }
 }
 
 impl FromWireValue<'_> for (Vec<u8>, u32) {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         check_bit_string_oid(oid)?;
         bit_string_from_text(bytes)
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         check_bit_string_oid(oid)?;
         let (bit_bytes, bit_length) = bit_string_from_binary(bytes)?;
         Ok((bit_bytes.to_vec(), bit_length))

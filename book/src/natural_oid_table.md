@@ -1,7 +1,4 @@
-# Natural OID
-
-TODO: explain what natural oid is.
-
+# Natural OID Table
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
@@ -29,7 +26,7 @@ TODO: explain what natural oid is.
 | `Vec<T>` **(TODO)** | `typarray` of `T` | |
 | `[T; N]` **(TODO)** | `typarray` of `T` | |
 
-### Range
+## Range
 
 `PgRange<T>`, std range types (except `RangeFull`)
 
@@ -42,7 +39,7 @@ TODO: explain what natural oid is.
 | `timestamptz` | `tstzrange` | `3910` |
 | other | compile error | |
 
-### Array
+## Array
 
 `PgArray<T>`
 
@@ -71,7 +68,7 @@ TODO: explain what natural oid is.
 | `tstzrange` | `_tstzrange` | `3911` |
 | other | compile error | |
 
-### `with-jiff` (`jiff` crate)
+## `with-jiff` (`jiff` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
@@ -83,7 +80,7 @@ TODO: explain what natural oid is.
 | `jiff::Span` | `interval` | `1186` |
 | `jiff::SignedDuration` | `interval` | `1186` |
 
-### `with-time` (`time` crate)
+## `with-time` (`time` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
@@ -93,25 +90,25 @@ TODO: explain what natural oid is.
 | `time::OffsetDateTime` | `timestamptz` | `1184` |
 | `time::SignedDuration` | `interval` | `1186` |
 
-### `with-uuid` (`uuid` crate)
+## `with-uuid` (`uuid` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
 | `uuid::Uuid` | `uuid` | `2950` |
 
-### `with-rust-decimal` (`rust_decimal` crate)
+## `with-rust-decimal` (`rust_decimal` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
 | `rust_decimal::Decimal` | `numeric` | `1700` |
 
-### `with-bigdecimal` (`bigdecimal` crate)
+## `with-bigdecimal` (`bigdecimal` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
 | `bigdecimal::BigDecimal` | `numeric` | `1700` |
 
-### `with-fraction` (`fraction` crate)
+## `with-fraction` (`fraction` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|
@@ -119,7 +116,7 @@ TODO: explain what natural oid is.
 | `fraction::BigFraction` | `numeric` | `1700` |
 | `fraction::DynaFraction<T>` | `numeric` | `1700` |
 
-### `with-bitvec` (`bitvec` crate)
+## `with-bitvec` (`bitvec` crate)
 
 | Rust | PG name (typname) | oid |
 |---|---|---|

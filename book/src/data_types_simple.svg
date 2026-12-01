@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1081.2 104" width="1081.2" height="104" style="display:block;max-width:100%;height:auto;margin:8px 0">
+<rect width="1081.2" height="104" rx="8" fill="#1f2430"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14">
+<text x="24" y="40" textLength="957.6" lengthAdjust="spacing" xml:space="preserve" style="white-space:pre"><tspan fill="#c678dd">let</tspan><tspan fill="#c8ccd4"> rows: </tspan><tspan fill="#56b6c2">Vec</tspan><tspan fill="#c8ccd4">&lt;(</tspan><tspan fill="#56b6c2">i32</tspan><tspan fill="#c8ccd4">, </tspan><tspan fill="#56b6c2">String</tspan><tspan fill="#c8ccd4">)&gt; = conn.query_collect(</tspan><tspan fill="#98c379">"SELECT id, name FROM users WHERE age &gt; 18 AND active = true"</tspan><tspan fill="#c8ccd4">)?;</tspan></text>
+</g>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" text-anchor="middle" stroke-linecap="round" style="user-select:none">
+<line x1="141.6" y1="47" x2="250.8" y2="47" stroke="#ff7b54" stroke-width="2"/>
+<line x1="196.2" y1="47" x2="196.2" y2="69" stroke="#ff7b54" stroke-width="1.5"/>
+<text x="196.2" y="84" fill="#ff7b54">Query Response (Rust)</text>
+</g>
+</svg>

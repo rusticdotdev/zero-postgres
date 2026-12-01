@@ -12,7 +12,7 @@ use rust_decimal::Decimal;
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
@@ -27,7 +27,7 @@ fn out_of_range() -> Error {
 }
 
 impl FromWireValue<'_> for Decimal {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::NUMERIC {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as Decimal",
@@ -45,7 +45,7 @@ impl FromWireValue<'_> for Decimal {
         Decimal::from_str_exact(s).map_err(|e| Error::Decode(format!("invalid decimal: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::NUMERIC {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as Decimal",
@@ -147,9 +147,11 @@ impl FromWireValue<'_> for Decimal {
 }
 
 impl ToWireValue for Decimal {
-    const NATURAL_OID: Oid = oid::NUMERIC;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::NUMERIC)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::NUMERIC => {
                 let text = self.to_string();
@@ -157,7 +159,7 @@ impl ToWireValue for Decimal {
                 buf.extend_from_slice(text.as_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::NUMERIC, target_oid)),
         }
     }
 }
@@ -169,19 +171,19 @@ mod tests {
 
     #[test]
     fn decimal_text_decode() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"123.45").unwrap();
+        let dec = Decimal::from_text(oid::NUMERIC, b"123.45", &TypeRegistry::default()).unwrap();
         assert_eq!(dec, Decimal::from_str("123.45").unwrap());
     }
 
     #[test]
     fn decimal_text_negative() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"-999.999").unwrap();
+        let dec = Decimal::from_text(oid::NUMERIC, b"-999.999", &TypeRegistry::default()).unwrap();
         assert_eq!(dec, Decimal::from_str("-999.999").unwrap());
     }
 
     #[test]
     fn decimal_zero() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"0").unwrap();
+        let dec = Decimal::from_text(oid::NUMERIC, b"0", &TypeRegistry::default()).unwrap();
         assert_eq!(dec, Decimal::ZERO);
     }
 
@@ -190,7 +192,13 @@ mod tests {
         // encode() now produces text format for NUMERIC
         let original = Decimal::from_str("12345.6789").unwrap();
         let mut buf = Vec::new();
-        original.encode(Decimal::NATURAL_OID, &mut buf).unwrap();
+        original
+            .encode(
+                Decimal::natural_oid(&TypeRegistry::default()).unwrap(),
+                &mut buf,
+                &TypeRegistry::default(),
+            )
+            .unwrap();
         // Skip 4-byte length prefix
         let text = std::str::from_utf8(&buf[4..]).unwrap();
         assert_eq!(text, "12345.6789");
@@ -200,7 +208,13 @@ mod tests {
     fn decimal_encode_zero() {
         let original = Decimal::ZERO;
         let mut buf = Vec::new();
-        original.encode(Decimal::NATURAL_OID, &mut buf).unwrap();
+        original
+            .encode(
+                Decimal::natural_oid(&TypeRegistry::default()).unwrap(),
+                &mut buf,
+                &TypeRegistry::default(),
+            )
+            .unwrap();
         let text = std::str::from_utf8(&buf[4..]).unwrap();
         assert_eq!(text, "0");
     }
@@ -209,14 +223,20 @@ mod tests {
     fn decimal_encode_negative() {
         let original = Decimal::from_str("-123.456").unwrap();
         let mut buf = Vec::new();
-        original.encode(Decimal::NATURAL_OID, &mut buf).unwrap();
+        original
+            .encode(
+                Decimal::natural_oid(&TypeRegistry::default()).unwrap(),
+                &mut buf,
+                &TypeRegistry::default(),
+            )
+            .unwrap();
         let text = std::str::from_utf8(&buf[4..]).unwrap();
         assert_eq!(text, "-123.456");
     }
 
     #[test]
     fn decimal_nan_text() {
-        let result = Decimal::from_text(oid::NUMERIC, b"NaN");
+        let result = Decimal::from_text(oid::NUMERIC, b"NaN", &TypeRegistry::default());
         result.unwrap_err();
     }
 }

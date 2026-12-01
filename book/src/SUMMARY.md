@@ -6,8 +6,10 @@
 
 - [Connection](conn.md)
 - [Query](query.md)
-- [Type Conversion](type_conversion.md)
-  - [Natural OID](natural_oid.md)
+- [Data Types](data_types.md)
+  - [Conversion Table](conversion_table.md)
+  - [Natural OID Table](natural_oid_table.md)
+  - [Custom Types](custom_types.md)
 - [Transaction](tx.md)
 - [Pool](pool.md)
 

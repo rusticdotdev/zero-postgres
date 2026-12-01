@@ -7,10 +7,10 @@ mod tests;
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 impl<'a> FromWireValue<'a> for &'a [u8] {
-    fn from_text(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::BYTEA {
             return Err(Error::Decode(format!("cannot decode oid {} as bytes", oid)));
         }
@@ -23,7 +23,7 @@ impl<'a> FromWireValue<'a> for &'a [u8] {
         }
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::BYTEA {
             return Err(Error::Decode(format!("cannot decode oid {} as bytes", oid)));
         }
@@ -32,7 +32,7 @@ impl<'a> FromWireValue<'a> for &'a [u8] {
 }
 
 impl FromWireValue<'_> for Vec<u8> {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::BYTEA {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as Vec<u8>",
@@ -46,7 +46,7 @@ impl FromWireValue<'_> for Vec<u8> {
         }
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::BYTEA {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as Vec<u8>",
@@ -58,25 +58,29 @@ impl FromWireValue<'_> for Vec<u8> {
 }
 
 impl ToWireValue for [u8] {
-    const NATURAL_OID: Oid = oid::BYTEA;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::BYTEA)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::BYTEA => {
                 buf.extend_from_slice(&(self.len() as i32).to_be_bytes());
                 buf.extend_from_slice(self);
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::BYTEA, target_oid)),
         }
     }
 }
 
 impl ToWireValue for Vec<u8> {
-    const NATURAL_OID: Oid = oid::BYTEA;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::BYTEA)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
-        self.as_slice().encode(target_oid, buf)
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+        self.as_slice().encode(target_oid, buf, types)
     }
 }
 

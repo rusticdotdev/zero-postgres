@@ -13,7 +13,12 @@ fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
 }
 
 fn decoded(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> BigDecimal {
-    BigDecimal::from_binary(oid::NUMERIC, &numeric(weight, sign, dscale, digits)).unwrap()
+    BigDecimal::from_binary(
+        oid::NUMERIC,
+        &numeric(weight, sign, dscale, digits),
+        &TypeRegistry::default(),
+    )
+    .unwrap()
 }
 
 fn unscaled_and_scale(decimal: &BigDecimal) -> (String, i64) {
@@ -23,34 +28,38 @@ fn unscaled_and_scale(decimal: &BigDecimal) -> (String, i64) {
 
 fn encoded_text(decimal: &BigDecimal) -> String {
     let mut buf = Vec::new();
-    decimal.encode(oid::NUMERIC, &mut buf).unwrap();
+    decimal
+        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .unwrap();
     assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
     String::from_utf8(buf[4..].to_vec()).unwrap()
 }
 
 #[test]
 fn text_decode() {
-    let decimal = BigDecimal::from_text(oid::NUMERIC, b"-123.450").unwrap();
+    let decimal =
+        BigDecimal::from_text(oid::NUMERIC, b"-123.450", &TypeRegistry::default()).unwrap();
     assert_eq!(unscaled_and_scale(&decimal), ("-123450".to_string(), 3));
 }
 
 #[test]
 fn text_decode_beyond_rust_decimal_range() {
     let text = "123456789012345678901234567890123456789012345678901234567890.0123456789";
-    let decimal = BigDecimal::from_text(oid::NUMERIC, text.as_bytes()).unwrap();
+    let decimal =
+        BigDecimal::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap();
     assert_eq!(decimal.to_plain_string(), text);
 }
 
 #[test]
 fn text_decode_special_values() {
     for text in ["NaN", "Infinity", "-Infinity"] {
-        BigDecimal::from_text(oid::NUMERIC, text.as_bytes()).unwrap_err();
+        BigDecimal::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap_err();
     }
 }
 
 #[test]
 fn text_decode_wrong_oid() {
-    BigDecimal::from_text(oid::INT4, b"1").unwrap_err();
+    BigDecimal::from_text(oid::INT4, b"1", &TypeRegistry::default()).unwrap_err();
 }
 
 #[test]
@@ -113,23 +122,48 @@ fn binary_decode_matches_text_decode() {
         10,
         &[1234, 5678, 9012, 3456, 7890, 123, 4567, 8900],
     );
-    let text = BigDecimal::from_text(oid::NUMERIC, b"12345678901234567890.0123456789").unwrap();
+    let text = BigDecimal::from_text(
+        oid::NUMERIC,
+        b"12345678901234567890.0123456789",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
     assert_eq!(unscaled_and_scale(&binary), unscaled_and_scale(&text));
 }
 
 #[test]
 fn binary_decode_special_values() {
     for sign in [NUMERIC_NAN, NUMERIC_PINF, NUMERIC_NINF, 0x8000] {
-        BigDecimal::from_binary(oid::NUMERIC, &numeric(0, sign, 0, &[])).unwrap_err();
+        BigDecimal::from_binary(
+            oid::NUMERIC,
+            &numeric(0, sign, 0, &[]),
+            &TypeRegistry::default(),
+        )
+        .unwrap_err();
     }
 }
 
 #[test]
 fn binary_decode_invalid_input() {
-    BigDecimal::from_binary(oid::NUMERIC, &[0; 7]).unwrap_err();
-    BigDecimal::from_binary(oid::NUMERIC, &numeric(0, NUMERIC_POS, 0, &[1])[..9]).unwrap_err();
-    BigDecimal::from_binary(oid::NUMERIC, &numeric(0, NUMERIC_POS, 0, &[10000])).unwrap_err();
-    BigDecimal::from_binary(oid::INT4, &numeric(0, NUMERIC_POS, 0, &[1])).unwrap_err();
+    BigDecimal::from_binary(oid::NUMERIC, &[0; 7], &TypeRegistry::default()).unwrap_err();
+    BigDecimal::from_binary(
+        oid::NUMERIC,
+        &numeric(0, NUMERIC_POS, 0, &[1])[..9],
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    BigDecimal::from_binary(
+        oid::NUMERIC,
+        &numeric(0, NUMERIC_POS, 0, &[10000]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    BigDecimal::from_binary(
+        oid::INT4,
+        &numeric(0, NUMERIC_POS, 0, &[1]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
 }
 
 #[test]
@@ -142,10 +176,15 @@ fn encode() {
 #[test]
 fn encode_wrong_oid() {
     let mut buf = Vec::new();
-    BigDecimal::from(1).encode(oid::INT4, &mut buf).unwrap_err();
+    BigDecimal::from(1)
+        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
 }
 
 #[test]
 fn natural_oid() {
-    assert_eq!(BigDecimal::NATURAL_OID, oid::NUMERIC);
+    assert_eq!(
+        BigDecimal::natural_oid(&TypeRegistry::default()),
+        Some(oid::NUMERIC)
+    );
 }

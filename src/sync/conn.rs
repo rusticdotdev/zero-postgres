@@ -3,9 +3,10 @@
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 
 use crate::buffer_pool::PooledBufferSet;
-use crate::conversion::ToParams;
+use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
 use crate::handler::{
     AsyncMessageHandler, DropHandler, ExtendedHandler, FirstRowHandler, SimpleHandler,
@@ -21,6 +22,7 @@ use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGT
 use crate::state::extended::{BindStateMachine, ExtendedQueryStateMachine, PreparedStatement};
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::statement::{IntoStatement, StatementRef};
+use crate::type_registry::CatalogPgType;
 
 use super::stream::Stream;
 use super::unnamed_portal::UnnamedPortal;
@@ -35,6 +37,7 @@ pub struct Conn {
     pub(crate) is_broken: bool,
     name_counter: u64,
     async_message_handler: Option<Box<dyn AsyncMessageHandler>>,
+    pub(crate) type_registry: Arc<TypeRegistry>,
 }
 
 impl Conn {
@@ -144,6 +147,7 @@ impl Conn {
             is_broken: false,
             name_counter: 0,
             async_message_handler: None,
+            type_registry: Arc::clone(&options.type_registry),
         };
 
         // Upgrade to Unix socket if connected via TCP to loopback
@@ -249,15 +253,20 @@ impl Conn {
     ) -> Result<()> {
         // Create bind state machine for named portal
         let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => {
-                BindStateMachine::bind_sql(&mut self.buffer_set, portal_name, sql, params)?
-            }
+            StatementRef::Sql(sql) => BindStateMachine::bind_sql(
+                &mut self.buffer_set,
+                portal_name,
+                sql,
+                params,
+                &self.type_registry,
+            )?,
             StatementRef::Prepared(stmt) => BindStateMachine::bind_prepared(
                 &mut self.buffer_set,
                 portal_name,
                 &stmt.wire_name(),
                 &stmt.param_oids,
                 params,
+                &self.type_registry,
             )?,
         };
 
@@ -291,6 +300,19 @@ impl Conn {
         }
 
         Ok(())
+    }
+
+    pub fn set_type_registry(&mut self, type_registry: Arc<TypeRegistry>) {
+        self.type_registry = type_registry;
+    }
+
+    pub fn type_registry(&self) -> &TypeRegistry {
+        &self.type_registry
+    }
+
+    pub fn load_type_registry(&mut self) -> Result<TypeRegistry> {
+        let catalog_types: Vec<CatalogPgType> = self.exec_collect(TypeRegistry::LOAD_SQL, ())?;
+        Ok(TypeRegistry::from_catalog(catalog_types))
     }
 
     /// Set the async message handler.
@@ -371,7 +393,7 @@ impl Conn {
         let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
         let conn: &mut Self = &mut guard;
         loop {
-            let action = state_machine.step(&mut conn.buffer_set)?;
+            let action = state_machine.step(&mut conn.buffer_set, &conn.type_registry)?;
 
             match action {
                 Action::WriteAndReadByte => {
@@ -658,15 +680,20 @@ impl Conn {
         handler: &mut H,
     ) -> Result<()> {
         let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => {
-                ExtendedQueryStateMachine::execute_sql(handler, &mut self.buffer_set, sql, params)?
-            }
+            StatementRef::Sql(sql) => ExtendedQueryStateMachine::execute_sql(
+                handler,
+                &mut self.buffer_set,
+                sql,
+                params,
+                &self.type_registry,
+            )?,
             StatementRef::Prepared(stmt) => ExtendedQueryStateMachine::execute(
                 handler,
                 &mut self.buffer_set,
                 &stmt.wire_name(),
                 &stmt.param_oids,
                 params,
+                &self.type_registry,
             )?,
         };
 
@@ -889,11 +916,15 @@ impl Conn {
         let stmt_ref = statement.statement_ref();
 
         let (param_oids, stmt_name) = match stmt_ref {
-            StatementRef::Sql(_) => (params_list[0].natural_oids(), String::new()),
+            StatementRef::Sql(_) => (
+                params_list[0].natural_oids(&self.type_registry)?,
+                String::new(),
+            ),
             StatementRef::Prepared(stmt) => (stmt.param_oids.clone(), stmt.wire_name()),
         };
 
         for chunk in params_list.chunks(chunk_size) {
+            let types = &self.type_registry;
             self.buffer_set.write_buffer.clear();
 
             // For raw SQL, send Parse each chunk (reuses unnamed statement)
@@ -914,6 +945,7 @@ impl Conn {
                     effective_stmt_name,
                     params,
                     &param_oids,
+                    types,
                 )?;
                 write_execute(&mut self.buffer_set.write_buffer, "", 0)?;
             }
@@ -1117,7 +1149,7 @@ impl Conn {
         use crate::protocol::backend::{BindComplete, ErrorResponse, RawMessage, msg_type};
         use crate::protocol::frontend::{write_bind, write_flush};
 
-        let param_oids = params.natural_oids();
+        let param_oids = params.natural_oids(&self.type_registry)?;
         self.buffer_set.write_buffer.clear();
         write_bind(
             &mut self.buffer_set.write_buffer,
@@ -1125,6 +1157,7 @@ impl Conn {
             statement_name,
             params,
             &param_oids,
+            &self.type_registry,
         )?;
         write_flush(&mut self.buffer_set.write_buffer);
 
@@ -1232,7 +1265,7 @@ impl Conn {
                 msg_type::DATA_ROW => {
                     let cols = RowDescription::parse(&column_buffer)?;
                     let row = DataRow::parse(&conn.buffer_set.read_buffer)?;
-                    handler.row(cols, row)?;
+                    handler.row(cols, row, &conn.type_registry)?;
                 }
                 msg_type::COMMAND_COMPLETE => {
                     let complete = CommandComplete::parse(&conn.buffer_set.read_buffer)?;
@@ -1399,15 +1432,20 @@ impl Conn {
     {
         // Create bind state machine for unnamed portal
         let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => {
-                BindStateMachine::bind_sql(&mut self.buffer_set, "", sql, params)?
-            }
+            StatementRef::Sql(sql) => BindStateMachine::bind_sql(
+                &mut self.buffer_set,
+                "",
+                sql,
+                params,
+                &self.type_registry,
+            )?,
             StatementRef::Prepared(stmt) => BindStateMachine::bind_prepared(
                 &mut self.buffer_set,
                 "",
                 &stmt.wire_name(),
                 &stmt.param_oids,
                 params,
+                &self.type_registry,
             )?,
         };
 

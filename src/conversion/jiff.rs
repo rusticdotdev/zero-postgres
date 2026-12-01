@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const PG_EPOCH: Date = jiff::civil::date(2000, 1, 1);
 
@@ -27,7 +27,7 @@ const USECS_PER_SEC: i64 = 1_000_000;
 const USECS_PER_DAY: i64 = 86_400_000_000;
 
 impl FromWireValue<'_> for Date {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::DATE {
             return Err(Error::Decode(format!("cannot decode oid {} as Date", oid)));
         }
@@ -36,7 +36,7 @@ impl FromWireValue<'_> for Date {
         Date::strptime("%Y-%m-%d", s).map_err(|e| Error::Decode(format!("invalid date: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::DATE {
             return Err(Error::Decode(format!("cannot decode oid {} as Date", oid)));
         }
@@ -52,9 +52,11 @@ impl FromWireValue<'_> for Date {
 }
 
 impl ToWireValue for Date {
-    const NATURAL_OID: Oid = oid::DATE;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::DATE)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::DATE => {
                 let pg_days = (self.duration_since(PG_EPOCH).as_hours() / 24) as i32;
@@ -62,13 +64,13 @@ impl ToWireValue for Date {
                 buf.extend_from_slice(&pg_days.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::DATE, target_oid)),
         }
     }
 }
 
 impl FromWireValue<'_> for Time {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::TIME {
             return Err(Error::Decode(format!("cannot decode oid {} as Time", oid)));
         }
@@ -77,7 +79,7 @@ impl FromWireValue<'_> for Time {
         Time::strptime("%H:%M:%S%.f", s).map_err(|e| Error::Decode(format!("invalid time: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::TIME {
             return Err(Error::Decode(format!("cannot decode oid {} as Time", oid)));
         }
@@ -92,9 +94,11 @@ impl FromWireValue<'_> for Time {
 }
 
 impl ToWireValue for Time {
-    const NATURAL_OID: Oid = oid::TIME;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TIME)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::TIME => {
                 if self.subsec_nanosecond() % 1000 != 0 {
@@ -105,13 +109,13 @@ impl ToWireValue for Time {
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::TIME, target_oid)),
         }
     }
 }
 
 impl FromWireValue<'_> for DateTime {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if !matches!(oid, oid::TIMESTAMP | oid::TIMESTAMPTZ) {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as DateTime",
@@ -129,7 +133,7 @@ impl FromWireValue<'_> for DateTime {
             .map_err(|e| Error::Decode(format!("invalid timestamp: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if !matches!(oid, oid::TIMESTAMP | oid::TIMESTAMPTZ) {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as DateTime",
@@ -147,9 +151,11 @@ impl FromWireValue<'_> for DateTime {
 }
 
 impl ToWireValue for DateTime {
-    const NATURAL_OID: Oid = oid::TIMESTAMP;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TIMESTAMP)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::TIMESTAMP | oid::TIMESTAMPTZ => {
                 if self.subsec_nanosecond() % 1000 != 0 {
@@ -162,13 +168,13 @@ impl ToWireValue for DateTime {
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::TIMESTAMP, target_oid)),
         }
     }
 }
 
 impl FromWireValue<'_> for Timestamp {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::TIMESTAMPTZ {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as Timestamp",
@@ -181,7 +187,7 @@ impl FromWireValue<'_> for Timestamp {
             .map_err(|e| Error::Decode(format!("invalid timestamptz: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::TIMESTAMPTZ {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as Timestamp",
@@ -199,9 +205,11 @@ impl FromWireValue<'_> for Timestamp {
 }
 
 impl ToWireValue for Timestamp {
-    const NATURAL_OID: Oid = oid::TIMESTAMPTZ;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TIMESTAMPTZ)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::TIMESTAMP | oid::TIMESTAMPTZ => {
                 if self.subsec_nanosecond() % 1000 != 0 {
@@ -214,38 +222,41 @@ impl ToWireValue for Timestamp {
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::TIMESTAMPTZ, target_oid)),
         }
     }
 }
 
 impl FromWireValue<'_> for ZonedDateTime {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
         if oid != oid::TIMESTAMPTZ {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as ZonedDateTime",
                 oid
             )));
         }
-        Timestamp::from_text(oid, bytes).map(|timestamp| timestamp.to_zoned_datetime(TimeZone::UTC))
+        Timestamp::from_text(oid, bytes, types)
+            .map(|timestamp| timestamp.to_zoned_datetime(TimeZone::UTC))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
         if oid != oid::TIMESTAMPTZ {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as ZonedDateTime",
                 oid
             )));
         }
-        Timestamp::from_binary(oid, bytes)
+        Timestamp::from_binary(oid, bytes, types)
             .map(|timestamp| timestamp.to_zoned_datetime(TimeZone::UTC))
     }
 }
 
 impl ToWireValue for ZonedDateTime {
-    const NATURAL_OID: Oid = oid::TIMESTAMPTZ;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TIMESTAMPTZ)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::TIMESTAMPTZ => {
                 let timestamp = self.timestamp();
@@ -259,7 +270,7 @@ impl ToWireValue for ZonedDateTime {
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::TIMESTAMPTZ, target_oid)),
         }
     }
 }
@@ -289,25 +300,27 @@ fn span_from_interval(interval: Interval) -> Result<Span> {
 }
 
 impl FromWireValue<'_> for Span {
-    fn from_text(oid: Oid, _bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::INTERVAL {
             return Err(Error::Decode(format!("cannot decode oid {} as Span", oid)));
         }
         Err(Error::Decode(INTERVAL_TEXT_UNSUPPORTED.into()))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
         if oid != oid::INTERVAL {
             return Err(Error::Decode(format!("cannot decode oid {} as Span", oid)));
         }
-        span_from_interval(Interval::from_binary(oid, bytes)?)
+        span_from_interval(Interval::from_binary(oid, bytes, types)?)
     }
 }
 
 impl ToWireValue for Span {
-    const NATURAL_OID: Oid = oid::INTERVAL;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::INTERVAL)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::INTERVAL => {
                 let months = i64::from(self.get_years()) * 12 + i64::from(self.get_months());
@@ -318,9 +331,9 @@ impl ToWireValue for Span {
                     + i128::from(self.get_milliseconds()) * 1_000_000
                     + i128::from(self.get_microseconds()) * 1_000
                     + i128::from(self.get_nanoseconds());
-                Interval::from_nanos(months, days, nanos)?.encode(target_oid, buf)
+                Interval::from_nanos(months, days, nanos)?.encode(target_oid, buf, types)
             }
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => Err(Error::type_mismatch(oid::INTERVAL, target_oid)),
         }
     }
 }
@@ -332,7 +345,7 @@ fn signed_duration_from_interval(interval: Interval) -> Result<SignedDuration> {
 }
 
 impl FromWireValue<'_> for SignedDuration {
-    fn from_text(oid: Oid, _bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if oid != oid::INTERVAL {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as SignedDuration",
@@ -342,24 +355,28 @@ impl FromWireValue<'_> for SignedDuration {
         Err(Error::Decode(INTERVAL_TEXT_UNSUPPORTED.into()))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
         if oid != oid::INTERVAL {
             return Err(Error::Decode(format!(
                 "cannot decode oid {} as SignedDuration",
                 oid
             )));
         }
-        signed_duration_from_interval(Interval::from_binary(oid, bytes)?)
+        signed_duration_from_interval(Interval::from_binary(oid, bytes, types)?)
     }
 }
 
 impl ToWireValue for SignedDuration {
-    const NATURAL_OID: Oid = oid::INTERVAL;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::INTERVAL)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
         match target_oid {
-            oid::INTERVAL => Interval::from_nanos(0, 0, self.as_nanos())?.encode(target_oid, buf),
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            oid::INTERVAL => {
+                Interval::from_nanos(0, 0, self.as_nanos())?.encode(target_oid, buf, types)
+            }
+            _ => Err(Error::type_mismatch(oid::INTERVAL, target_oid)),
         }
     }
 }

@@ -7,7 +7,9 @@ use std::time::Duration;
 use url::Url;
 
 use crate::buffer_pool::{BufferPool, GLOBAL_BUFFER_POOL};
+use crate::conversion::TypeRegistry;
 use crate::error::Error;
+use crate::type_registry::EMPTY_TYPE_REGISTRY;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TlsMode {
@@ -178,6 +180,9 @@ pub struct Opts {
     ///
     /// Default: `GLOBAL_BUFFER_POOL`
     pub buffer_pool: Arc<BufferPool>,
+
+    #[debug("..")]
+    pub type_registry: Arc<TypeRegistry>,
 }
 
 impl Opts {
@@ -249,6 +254,7 @@ impl Default for Opts {
             pool_max_concurrency: None,
             client_timeout: ClientTimeout::default(),
             buffer_pool: Arc::clone(&GLOBAL_BUFFER_POOL),
+            type_registry: Arc::clone(&EMPTY_TYPE_REGISTRY),
         }
     }
 }

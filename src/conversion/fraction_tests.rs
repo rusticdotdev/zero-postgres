@@ -17,16 +17,23 @@ fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
 }
 
 fn from_binary(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Fraction {
-    Fraction::from_binary(oid::NUMERIC, &numeric(weight, sign, dscale, digits)).unwrap()
+    Fraction::from_binary(
+        oid::NUMERIC,
+        &numeric(weight, sign, dscale, digits),
+        &TypeRegistry::default(),
+    )
+    .unwrap()
 }
 
 fn from_text(text: &str) -> Fraction {
-    Fraction::from_text(oid::NUMERIC, text.as_bytes()).unwrap()
+    Fraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap()
 }
 
 fn encoded_text<V: ToWireValue>(value: &V) -> String {
     let mut buf = Vec::new();
-    value.encode(oid::NUMERIC, &mut buf).unwrap();
+    value
+        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .unwrap();
     assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
     String::from_utf8(buf[4..].to_vec()).unwrap()
 }
@@ -61,15 +68,20 @@ fn text_decode_special_values() {
 #[test]
 fn text_decode_invalid_input() {
     for text in ["", "-", ".", "1e5", "1_0", "+1", "1.2.3", "abc"] {
-        Fraction::from_text(oid::NUMERIC, text.as_bytes()).unwrap_err();
+        Fraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap_err();
     }
-    Fraction::from_text(oid::INT4, b"1").unwrap_err();
+    Fraction::from_text(oid::INT4, b"1", &TypeRegistry::default()).unwrap_err();
 }
 
 #[test]
 fn text_decode_overflow() {
-    Fraction::from_text(oid::NUMERIC, HUGE.as_bytes()).unwrap_err();
-    Fraction::from_text(oid::NUMERIC, b"0.000000000000000000000000000001").unwrap_err();
+    Fraction::from_text(oid::NUMERIC, HUGE.as_bytes(), &TypeRegistry::default()).unwrap_err();
+    Fraction::from_text(
+        oid::NUMERIC,
+        b"0.000000000000000000000000000001",
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
 }
 
 #[test]
@@ -83,7 +95,8 @@ fn text_decode_fits_after_reduction() {
 #[test]
 fn text_decode_big_fraction() {
     let text = format!("-{}.5", HUGE);
-    let fraction = BigFraction::from_text(oid::NUMERIC, text.as_bytes()).unwrap();
+    let fraction =
+        BigFraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap();
     assert_eq!(
         fraction,
         BigFraction::new_neg(huge() * 2_u8 + 1_u8, BigUint::from(2_u8))
@@ -92,10 +105,13 @@ fn text_decode_big_fraction() {
 
 #[test]
 fn text_decode_dyna_fraction() {
-    let small = DynaFraction::<u32>::from_text(oid::NUMERIC, b"0.75").unwrap();
+    let small =
+        DynaFraction::<u32>::from_text(oid::NUMERIC, b"0.75", &TypeRegistry::default()).unwrap();
     assert_eq!(small, DynaFraction::<u32>::new(3_u8, 4_u8));
 
-    let big = DynaFraction::<u32>::from_text(oid::NUMERIC, HUGE.as_bytes()).unwrap();
+    let big =
+        DynaFraction::<u32>::from_text(oid::NUMERIC, HUGE.as_bytes(), &TypeRegistry::default())
+            .unwrap();
     assert_eq!(encoded_text(&big), HUGE);
 }
 
@@ -137,9 +153,15 @@ fn binary_decode_matches_text_decode() {
             10,
             &[1234, 5678, 9012, 3456, 7890, 123, 4567, 8900],
         ),
+        &TypeRegistry::default(),
     )
     .unwrap();
-    let text = BigFraction::from_text(oid::NUMERIC, b"12345678901234567890.0123456789").unwrap();
+    let text = BigFraction::from_text(
+        oid::NUMERIC,
+        b"12345678901234567890.0123456789",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
     assert_eq!(binary, text);
 }
 
@@ -155,17 +177,47 @@ fn binary_decode_special_values() {
 
 #[test]
 fn binary_decode_invalid_input() {
-    Fraction::from_binary(oid::NUMERIC, &[0; 7]).unwrap_err();
-    Fraction::from_binary(oid::NUMERIC, &numeric(0, NUMERIC_POS, 0, &[1])[..9]).unwrap_err();
-    Fraction::from_binary(oid::NUMERIC, &numeric(0, NUMERIC_POS, 0, &[10000])).unwrap_err();
-    Fraction::from_binary(oid::NUMERIC, &numeric(0, 0x8000, 0, &[])).unwrap_err();
-    Fraction::from_binary(oid::INT4, &numeric(0, NUMERIC_POS, 0, &[1])).unwrap_err();
+    Fraction::from_binary(oid::NUMERIC, &[0; 7], &TypeRegistry::default()).unwrap_err();
+    Fraction::from_binary(
+        oid::NUMERIC,
+        &numeric(0, NUMERIC_POS, 0, &[1])[..9],
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    Fraction::from_binary(
+        oid::NUMERIC,
+        &numeric(0, NUMERIC_POS, 0, &[10000]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    Fraction::from_binary(
+        oid::NUMERIC,
+        &numeric(0, 0x8000, 0, &[]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    Fraction::from_binary(
+        oid::INT4,
+        &numeric(0, NUMERIC_POS, 0, &[1]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
 }
 
 #[test]
 fn binary_decode_overflow() {
-    Fraction::from_binary(oid::NUMERIC, &numeric(5, NUMERIC_POS, 0, &[1])).unwrap_err();
-    Fraction::from_binary(oid::NUMERIC, &numeric(-6, NUMERIC_POS, 24, &[1])).unwrap_err();
+    Fraction::from_binary(
+        oid::NUMERIC,
+        &numeric(5, NUMERIC_POS, 0, &[1]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    Fraction::from_binary(
+        oid::NUMERIC,
+        &numeric(-6, NUMERIC_POS, 24, &[1]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
 }
 
 #[test]
@@ -191,7 +243,7 @@ fn encode_without_finite_decimal_representation() {
     let mut buf = Vec::new();
     for denominator in [3_u64, 6, 7, 30] {
         Fraction::new(1_u64, denominator)
-            .encode(oid::NUMERIC, &mut buf)
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
             .unwrap_err();
     }
 }
@@ -200,7 +252,7 @@ fn encode_without_finite_decimal_representation() {
 fn encode_wrong_oid() {
     let mut buf = Vec::new();
     Fraction::new(1_u64, 2_u64)
-        .encode(oid::INT4, &mut buf)
+        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
         .unwrap_err();
 }
 
@@ -224,7 +276,16 @@ fn round_trip() {
 
 #[test]
 fn natural_oid() {
-    assert_eq!(Fraction::NATURAL_OID, oid::NUMERIC);
-    assert_eq!(BigFraction::NATURAL_OID, oid::NUMERIC);
-    assert_eq!(DynaFraction::<u64>::NATURAL_OID, oid::NUMERIC);
+    assert_eq!(
+        Fraction::natural_oid(&TypeRegistry::default()),
+        Some(oid::NUMERIC)
+    );
+    assert_eq!(
+        BigFraction::natural_oid(&TypeRegistry::default()),
+        Some(oid::NUMERIC)
+    );
+    assert_eq!(
+        DynaFraction::<u64>::natural_oid(&TypeRegistry::default()),
+        Some(oid::NUMERIC)
+    );
 }

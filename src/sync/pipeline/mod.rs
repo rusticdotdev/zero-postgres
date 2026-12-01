@@ -203,10 +203,10 @@ impl<'a> Pipeline<'a> {
     }
 
     fn exec_sql_inner<P: ToParams>(&mut self, sql: &str, params: &P) -> Result<()> {
-        let param_oids = params.natural_oids();
+        let param_oids = params.natural_oids(&self.conn.type_registry)?;
         let buf = &mut self.conn.buffer_set.write_buffer;
         write_parse(buf, "", sql, &param_oids)?;
-        write_bind(buf, "", "", params, &param_oids)?;
+        write_bind(buf, "", "", params, &param_oids, &self.conn.type_registry)?;
         write_describe_portal(buf, "")?;
         write_execute(buf, "", 0)?;
         self.expectations.push_back(Expectation::ParseBindExecute);
@@ -220,7 +220,14 @@ impl<'a> Pipeline<'a> {
         params: &P,
     ) -> Result<()> {
         let buf = &mut self.conn.buffer_set.write_buffer;
-        write_bind(buf, "", stmt_name, params, param_oids)?;
+        write_bind(
+            buf,
+            "",
+            stmt_name,
+            params,
+            param_oids,
+            &self.conn.type_registry,
+        )?;
         // Skip write_describe_portal - use cached RowDescription from PreparedStatement
         write_execute(buf, "", 0)?;
         self.expectations.push_back(Expectation::BindExecute);
@@ -475,7 +482,7 @@ impl<'a> Pipeline<'a> {
                     }
                     let cols = RowDescription::parse(&self.conn.buffer_set.column_buffer)?;
                     let row = DataRow::parse(&self.conn.buffer_set.read_buffer)?;
-                    handler.row(cols, row)?;
+                    handler.row(cols, row, &self.conn.type_registry)?;
                 }
                 msg_type::COMMAND_COMPLETE => {
                     let cmd = CommandComplete::parse(&self.conn.buffer_set.read_buffer)?;
@@ -514,7 +521,7 @@ impl<'a> Pipeline<'a> {
                     })?;
                     let cols = RowDescription::parse(row_desc)?;
                     let row = DataRow::parse(&self.conn.buffer_set.read_buffer)?;
-                    handler.row(cols, row)?;
+                    handler.row(cols, row, &self.conn.type_registry)?;
                 }
                 msg_type::COMMAND_COMPLETE => {
                     let cmd = CommandComplete::parse(&self.conn.buffer_set.read_buffer)?;

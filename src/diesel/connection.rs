@@ -11,7 +11,7 @@ use diesel::query_builder::{Query, QueryBuilder, QueryFragment, QueryId};
 use diesel::result::{ConnectionError, ConnectionResult, QueryResult};
 
 use super::cursor::{CollectRawHandler, Cursor};
-use crate::conversion::ToParams;
+use crate::conversion::{ToParams, TypeRegistry};
 use crate::protocol::types::Oid;
 
 pub struct Connection {
@@ -142,15 +142,23 @@ impl ToParams for DieselParams<'_> {
         self.binds.binds.len()
     }
 
-    fn natural_oids(&self) -> Vec<Oid> {
+    fn natural_oids(&self, _types: &TypeRegistry) -> crate::error::Result<Vec<Oid>> {
         self.binds
             .metadata
             .iter()
-            .map(|m| m.oid().unwrap_or(0))
+            .map(|m| {
+                m.oid()
+                    .map_err(|error| crate::error::Error::Encode(error.to_string()))
+            })
             .collect()
     }
 
-    fn encode(&self, _target_oids: &[Oid], buf: &mut Vec<u8>) -> crate::Result<()> {
+    fn encode(
+        &self,
+        _target_oids: &[Oid],
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> crate::Result<()> {
         for bind in &self.binds.binds {
             match bind {
                 Some(bytes) => {

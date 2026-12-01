@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::{numeric_to_f32, numeric_to_f64};
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 // === Integer types ===
 
@@ -216,7 +216,7 @@ macro_rules! impl_integer {
         byte_types: [$($byte_types:ident),*] $(,)?
     ) => {
         impl FromWireValue<'_> for $rust {
-            fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+            fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
                 $(if oid == oid::$byte_types {
                     return Ok(Self::from_be_bytes([char_from_text(bytes)?]));
                 })*
@@ -244,7 +244,7 @@ macro_rules! impl_integer {
                 })
             }
 
-            fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+            fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
                 match oid {
                     $(oid::$smaller_types => Ok(Self::from(read_wire!($smaller_types, bytes))),)*
                     $(oid::$exact_types => Ok(read_wire!($exact_types, bytes)),)*
@@ -271,9 +271,11 @@ macro_rules! impl_integer {
         }
 
         impl ToWireValue for $rust {
-            const NATURAL_OID: Oid = oid::$natural;
+            fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+                Some(oid::$natural)
+            }
 
-            fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+            fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
                 match target_oid {
                     $(oid::$smaller_types => write_integer_checked!($rust, $smaller_types, (*self), buf),)*
                     $(oid::$exact_types => write_wire!($exact_types, *self, buf),)*
@@ -286,7 +288,7 @@ macro_rules! impl_integer {
                         buf.extend_from_slice(&(size_of::<$rust>() as i32).to_be_bytes());
                         buf.extend_from_slice(&self.to_be_bytes());
                     })*
-                    _ => return Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+                    _ => return Err(Error::type_mismatch(oid::$natural, target_oid)),
                 }
                 Ok(())
             }
@@ -404,7 +406,7 @@ impl_integer! {
 // === Floating point types ===
 
 impl FromWireValue<'_> for f32 {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if matches!(oid, oid::INT2 | oid::INT4 | oid::INT8) {
             return parse_integer_as_float_checked!(f32, bytes);
         }
@@ -434,7 +436,7 @@ impl FromWireValue<'_> for f32 {
         Ok(value as f32)
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         match oid {
             oid::FLOAT4 => {
                 let arr: [u8; 4] = bytes.try_into().map_err(|_unhelpful_err| {
@@ -452,9 +454,11 @@ impl FromWireValue<'_> for f32 {
 }
 
 impl ToWireValue for f32 {
-    const NATURAL_OID: Oid = oid::FLOAT4;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::FLOAT4)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::FLOAT4 => {
                 buf.extend_from_slice(&4_i32.to_be_bytes());
@@ -471,14 +475,14 @@ impl ToWireValue for f32 {
                 buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
                 buf.extend_from_slice(bytes);
             }
-            _ => return Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => return Err(Error::type_mismatch(oid::FLOAT4, target_oid)),
         }
         Ok(())
     }
 }
 
 impl FromWireValue<'_> for f64 {
-    fn from_text(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         if matches!(oid, oid::INT2 | oid::INT4 | oid::INT8) {
             return parse_integer_as_float_checked!(f64, bytes);
         }
@@ -500,7 +504,7 @@ impl FromWireValue<'_> for f64 {
             .map_err(|e| Error::Decode(format!("invalid f64: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         match oid {
             oid::FLOAT4 => {
                 let arr: [u8; 4] = bytes.try_into().map_err(|_unhelpful_err| {
@@ -524,9 +528,11 @@ impl FromWireValue<'_> for f64 {
 }
 
 impl ToWireValue for f64 {
-    const NATURAL_OID: Oid = oid::FLOAT8;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::FLOAT8)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::FLOAT4 => {
                 // Note: potential precision loss
@@ -548,7 +554,7 @@ impl ToWireValue for f64 {
                 buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
                 buf.extend_from_slice(bytes);
             }
-            _ => return Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => return Err(Error::type_mismatch(oid::FLOAT8, target_oid)),
         }
         Ok(())
     }

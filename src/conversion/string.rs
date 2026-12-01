@@ -7,22 +7,55 @@ mod tests;
 use crate::error::{Error, Result};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const JSONB_VERSION: u8 = 1;
 const JSONPATH_VERSION: u8 = 1;
 
+#[cold]
+#[inline(never)]
+fn from_binary_for_non_builtin_oid<'a, T: FromWireValue<'a>>(
+    oid: Oid,
+    bytes: &'a [u8],
+    types: &TypeRegistry,
+    rust_type: &str,
+) -> Result<T> {
+    let wire_oid = types.wire_oid(oid);
+    if wire_oid == oid {
+        return Err(Error::Decode(format!(
+            "cannot decode oid {} as {}",
+            oid, rust_type
+        )));
+    }
+    T::from_binary(wire_oid, bytes, types)
+}
+
+#[cold]
+#[inline(never)]
+fn encode_for_non_builtin_oid(
+    text: &str,
+    target_oid: Oid,
+    buf: &mut Vec<u8>,
+    types: &TypeRegistry,
+) -> Result<()> {
+    let wire_oid = types.wire_oid(target_oid);
+    if wire_oid == target_oid {
+        return Err(Error::type_mismatch(oid::TEXT, target_oid));
+    }
+    text.encode(wire_oid, buf, types)
+}
+
 impl<'a> FromWireValue<'a> for &'a str {
-    fn from_text(_oid: Oid, bytes: &'a [u8]) -> Result<Self> {
+    fn from_text(_oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
         simdutf8::compat::from_utf8(bytes)
             .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
         match (oid, bytes.split_first()) {
             (oid::JSONB, Some((&JSONB_VERSION, text)))
             | (oid::JSONPATH, Some((&JSONPATH_VERSION, text))) => {
-                return Self::from_binary(oid::TEXT, text);
+                return Self::from_binary(oid::TEXT, text, types);
             }
             (oid::JSONB | oid::JSONPATH, _) => {
                 return Err(Error::Decode(format!(
@@ -37,7 +70,7 @@ impl<'a> FromWireValue<'a> for &'a str {
             oid,
             oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML
         ) {
-            return Err(Error::Decode(format!("cannot decode oid {} as str", oid)));
+            return from_binary_for_non_builtin_oid(oid, bytes, types, "str");
         }
         simdutf8::compat::from_utf8(bytes)
             .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
@@ -45,17 +78,17 @@ impl<'a> FromWireValue<'a> for &'a str {
 }
 
 impl FromWireValue<'_> for String {
-    fn from_text(_oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_text(_oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
         simdutf8::compat::from_utf8(bytes)
             .map(|s| s.to_owned())
             .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8]) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
         match (oid, bytes.split_first()) {
             (oid::JSONB, Some((&JSONB_VERSION, text)))
             | (oid::JSONPATH, Some((&JSONPATH_VERSION, text))) => {
-                return Self::from_binary(oid::TEXT, text);
+                return Self::from_binary(oid::TEXT, text, types);
             }
             (oid::JSONB | oid::JSONPATH, _) => {
                 return Err(Error::Decode(format!(
@@ -70,10 +103,7 @@ impl FromWireValue<'_> for String {
             oid,
             oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML
         ) {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as String",
-                oid
-            )));
+            return from_binary_for_non_builtin_oid(oid, bytes, types, "String");
         }
         simdutf8::compat::from_utf8(bytes)
             .map(|s| s.to_owned())
@@ -82,9 +112,11 @@ impl FromWireValue<'_> for String {
 }
 
 impl ToWireValue for str {
-    const NATURAL_OID: Oid = oid::TEXT;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TEXT)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::TEXT
             | oid::VARCHAR
@@ -100,16 +132,18 @@ impl ToWireValue for str {
             }
             oid::JSONB => encode_with_version(JSONB_VERSION, self, buf),
             oid::JSONPATH => encode_with_version(JSONPATH_VERSION, self, buf),
-            _ => Err(Error::type_mismatch(Self::NATURAL_OID, target_oid)),
+            _ => encode_for_non_builtin_oid(self, target_oid, buf, types),
         }
     }
 }
 
 impl ToWireValue for String {
-    const NATURAL_OID: Oid = oid::TEXT;
+    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TEXT)
+    }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>) -> Result<()> {
-        self.as_str().encode(target_oid, buf)
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+        self.as_str().encode(target_oid, buf, types)
     }
 }
 

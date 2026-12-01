@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1081.2 136" width="1081.2" height="136" style="display:block;max-width:100%;height:auto;margin:8px 0">
+<rect width="1081.2" height="136" rx="8" fill="#1f2430"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14">
+<text x="24" y="40" textLength="1033.2" lengthAdjust="spacing" xml:space="preserve" style="white-space:pre"><tspan fill="#c678dd">let</tspan><tspan fill="#c8ccd4"> rows: </tspan><tspan fill="#56b6c2">Vec</tspan><tspan fill="#c8ccd4">&lt;(</tspan><tspan fill="#56b6c2">i32</tspan><tspan fill="#c8ccd4">, </tspan><tspan fill="#56b6c2">String</tspan><tspan fill="#c8ccd4">)&gt; = conn.exec_collect(</tspan><tspan fill="#98c379">"SELECT id, name FROM users WHERE age &gt; $1 AND active = $2"</tspan><tspan fill="#c8ccd4">, (</tspan><tspan fill="#e5c07b">18</tspan><tspan fill="#c8ccd4">, </tspan><tspan fill="#e5c07b">true</tspan><tspan fill="#c8ccd4">))?;</tspan></text>
+</g>
+<g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" text-anchor="middle" stroke-linecap="round" style="user-select:none">
+<line x1="141.6" y1="47" x2="250.8" y2="47" stroke="#ff7b54" stroke-width="2"/>
+<line x1="196.2" y1="47" x2="196.2" y2="101" stroke="#ff7b54" stroke-width="1.5"/>
+<text x="196.2" y="116" fill="#ff7b54">Query Response (Rust)</text>
+<line x1="948" y1="47" x2="1032" y2="47" stroke="#ff7b54" stroke-width="2"/>
+<line x1="990" y1="47" x2="990" y2="101" stroke="#ff7b54" stroke-width="1.5"/>
+<text x="990" y="116" fill="#ff7b54">Query Parameters (Rust)</text>
+<line x1="771.6" y1="47" x2="788.4" y2="47" stroke="#4da3ff" stroke-width="2"/>
+<line x1="780" y1="47" x2="780" y2="69" stroke="#4da3ff" stroke-width="1.5"/>
+<text x="780" y="84" fill="#4da3ff">int4 (PG)</text>
+<line x1="906" y1="47" x2="922.8" y2="47" stroke="#4da3ff" stroke-width="2"/>
+<line x1="914.4" y1="47" x2="914.4" y2="69" stroke="#4da3ff" stroke-width="1.5"/>
+<text x="914.4" y="84" fill="#4da3ff">bool (PG)</text>
+</g>
+</svg>
