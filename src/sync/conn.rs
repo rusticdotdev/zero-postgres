@@ -22,7 +22,7 @@ use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGT
 use crate::state::extended::{BindStateMachine, ExtendedQueryStateMachine, PreparedStatement};
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::statement::{IntoStatement, StatementRef};
-use crate::type_registry::CatalogPgType;
+use crate::type_registry::{CatalogPgType, TypeNames};
 
 use super::stream::Stream;
 use super::unnamed_portal::UnnamedPortal;
@@ -310,8 +310,15 @@ impl Conn {
         &self.type_registry
     }
 
-    pub fn load_type_registry(&mut self) -> Result<TypeRegistry> {
-        let catalog_types: Vec<CatalogPgType> = self.exec_collect(TypeRegistry::LOAD_SQL, ())?;
+    pub fn load_all_types(&mut self) -> Result<TypeRegistry> {
+        let catalog_types: Vec<CatalogPgType> =
+            self.exec_collect(TypeRegistry::LOAD_ALL_SQL, ())?;
+        Ok(TypeRegistry::from_catalog(catalog_types))
+    }
+
+    pub fn load_types(&mut self, names: &[&str]) -> Result<TypeRegistry> {
+        let catalog_types: Vec<CatalogPgType> =
+            self.exec_collect(TypeRegistry::LOAD_NAMED_SQL, (TypeNames(names),))?;
         Ok(TypeRegistry::from_catalog(catalog_types))
     }
 

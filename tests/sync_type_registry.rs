@@ -26,6 +26,14 @@ enum ElementMood {
     Happy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PgEnum)]
+#[pg_enum(name = "named_round_trip_mood", case = "lowercase")]
+enum NamedMood {
+    Sad,
+    Ok,
+    Happy,
+}
+
 fn get_conn() -> Result<Conn, Error> {
     let db_url =
         env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/postgres".to_string());
@@ -47,18 +55,18 @@ fn conn_in_schema(schema: &str) -> Result<Conn, Error> {
 }
 
 fn load_and_set_type_registry(conn: &mut Conn) -> Result<Arc<TypeRegistry>, Error> {
-    let types = Arc::new(conn.load_type_registry()?);
-    conn.set_type_registry(Arc::clone(&types));
-    Ok(types)
+    let registry = Arc::new(conn.load_all_types()?);
+    conn.set_type_registry(Arc::clone(&registry));
+    Ok(registry)
 }
 
 fn type_in_schema<'a>(
-    types: &'a TypeRegistry,
+    registry: &'a TypeRegistry,
     schema: &str,
     name: &str,
     oid: Oid,
 ) -> Result<&'a PgType, Error> {
-    let pg_type = types.get(oid).ok_or_else(|| {
+    let pg_type = registry.get(oid).ok_or_else(|| {
         Error::Decode(format!(
             "type {schema}.{name} with oid {oid} is not in the registry"
         ))
@@ -89,64 +97,64 @@ fn load_maps_each_kind() -> Result<(), Error> {
     conn.query_drop("CREATE TYPE nothing AS ()")?;
     conn.query_drop("CREATE TABLE stock (id int4)")?;
 
-    let types = conn.load_type_registry()?;
+    let registry = conn.load_all_types()?;
 
     let mood_oid = oid_of(&mut conn, "mood")?;
-    let mood = type_in_schema(&types, schema, "mood", mood_oid)?;
+    let mood = type_in_schema(&registry, schema, "mood", mood_oid)?;
     assert_eq!(mood.kind, PgTypeKind::Enum);
     assert_eq!(mood.same_wire_format_as, None);
-    assert_eq!(types.wire_oid(mood_oid), oid::TEXT);
+    assert_eq!(registry.wire_oid(mood_oid), oid::TEXT);
 
     let mood_array_oid = oid_of(&mut conn, "mood[]")?;
     assert_eq!(
-        type_in_schema(&types, schema, "_mood", mood_array_oid)?.kind,
+        type_in_schema(&registry, schema, "_mood", mood_array_oid)?.kind,
         PgTypeKind::Array { element: mood_oid }
     );
-    assert_eq!(types.wire_oid(mood_array_oid), mood_array_oid);
+    assert_eq!(registry.wire_oid(mood_array_oid), mood_array_oid);
 
     let email_oid = oid_of(&mut conn, "email")?;
     assert_eq!(
-        type_in_schema(&types, schema, "email", email_oid)?.kind,
+        type_in_schema(&registry, schema, "email", email_oid)?.kind,
         PgTypeKind::Domain { base: oid::TEXT }
     );
     let work_email_oid = oid_of(&mut conn, "work_email")?;
     assert_eq!(
-        type_in_schema(&types, schema, "work_email", work_email_oid)?.kind,
+        type_in_schema(&registry, schema, "work_email", work_email_oid)?.kind,
         PgTypeKind::Domain { base: email_oid }
     );
-    assert_eq!(types.wire_oid(work_email_oid), oid::TEXT);
+    assert_eq!(registry.wire_oid(work_email_oid), oid::TEXT);
     let best_mood_oid = oid_of(&mut conn, "best_mood")?;
     assert_eq!(
-        type_in_schema(&types, schema, "best_mood", best_mood_oid)?.kind,
+        type_in_schema(&registry, schema, "best_mood", best_mood_oid)?.kind,
         PgTypeKind::Domain { base: mood_oid }
     );
-    assert_eq!(types.wire_oid(best_mood_oid), oid::TEXT);
+    assert_eq!(registry.wire_oid(best_mood_oid), oid::TEXT);
     let moods_oid = oid_of(&mut conn, "moods")?;
     assert_eq!(
-        type_in_schema(&types, schema, "moods", moods_oid)?.kind,
+        type_in_schema(&registry, schema, "moods", moods_oid)?.kind,
         PgTypeKind::Domain {
             base: mood_array_oid
         }
     );
-    assert_eq!(types.wire_oid(moods_oid), mood_array_oid);
+    assert_eq!(registry.wire_oid(moods_oid), mood_array_oid);
 
     let floatrange_oid = oid_of(&mut conn, "floatrange")?;
     assert_eq!(
-        type_in_schema(&types, schema, "floatrange", floatrange_oid)?.kind,
+        type_in_schema(&registry, schema, "floatrange", floatrange_oid)?.kind,
         PgTypeKind::Range {
             subtype: oid::FLOAT8
         }
     );
     let floatmultirange_oid = oid_of(&mut conn, "floatmultirange")?;
     assert_eq!(
-        type_in_schema(&types, schema, "floatmultirange", floatmultirange_oid)?.kind,
+        type_in_schema(&registry, schema, "floatmultirange", floatmultirange_oid)?.kind,
         PgTypeKind::Multirange {
             range: floatrange_oid
         }
     );
     let floatrange_array_oid = oid_of(&mut conn, "floatrange[]")?;
     assert_eq!(
-        type_in_schema(&types, schema, "_floatrange", floatrange_array_oid)?.kind,
+        type_in_schema(&registry, schema, "_floatrange", floatrange_array_oid)?.kind,
         PgTypeKind::Array {
             element: floatrange_oid
         }
@@ -154,7 +162,7 @@ fn load_maps_each_kind() -> Result<(), Error> {
 
     let item_oid = oid_of(&mut conn, "item")?;
     assert_eq!(
-        type_in_schema(&types, schema, "item", item_oid)?.kind,
+        type_in_schema(&registry, schema, "item", item_oid)?.kind,
         PgTypeKind::Composite {
             fields: vec![
                 ("name".to_owned(), oid::TEXT),
@@ -165,12 +173,12 @@ fn load_maps_each_kind() -> Result<(), Error> {
     );
     let item_array_oid = oid_of(&mut conn, "item[]")?;
     assert_eq!(
-        type_in_schema(&types, schema, "_item", item_array_oid)?.kind,
+        type_in_schema(&registry, schema, "_item", item_array_oid)?.kind,
         PgTypeKind::Array { element: item_oid }
     );
     let nothing_oid = oid_of(&mut conn, "nothing")?;
     assert_eq!(
-        type_in_schema(&types, schema, "nothing", nothing_oid)?.kind,
+        type_in_schema(&registry, schema, "nothing", nothing_oid)?.kind,
         PgTypeKind::Composite { fields: Vec::new() }
     );
 
@@ -178,11 +186,11 @@ fn load_maps_each_kind() -> Result<(), Error> {
     let stock_array_oid = oid_of(&mut conn, "stock[]")?;
     assert_ne!(stock_oid, 0);
     assert_ne!(stock_array_oid, 0);
-    assert!(types.get(stock_oid).is_none());
-    assert!(types.get(stock_array_oid).is_none());
+    assert!(registry.get(stock_oid).is_none());
+    assert!(registry.get(stock_array_oid).is_none());
 
-    assert!(types.get(oid::TEXT).is_none());
-    assert!(types.get(oid::INT4RANGE).is_none());
+    assert!(registry.get(oid::TEXT).is_none());
+    assert!(registry.get(oid::INT4RANGE).is_none());
     Ok(())
 }
 
@@ -190,7 +198,7 @@ fn load_maps_each_kind() -> Result<(), Error> {
 fn load_sees_types_created_later_only_after_reload() -> Result<(), Error> {
     let schema = "zero_postgres_registry_reload";
     let mut conn = conn_in_new_schema(schema)?;
-    let before = conn.load_type_registry()?;
+    let before = conn.load_all_types()?;
     conn.query_drop("CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')")?;
     let mood_oid = oid_of(&mut conn, "mood")?;
 
@@ -202,7 +210,135 @@ fn load_sees_types_created_later_only_after_reload() -> Result<(), Error> {
 
     conn.query_drop("DROP TYPE mood")?;
     assert!(conn.type_registry().is_named(mood_oid, "mood"));
-    assert!(conn.load_type_registry()?.get(mood_oid).is_none());
+    assert!(conn.load_all_types()?.get(mood_oid).is_none());
+    Ok(())
+}
+
+#[test]
+fn load_types_follows_references_of_the_named_types() -> Result<(), Error> {
+    let schema = "zero_postgres_registry_named";
+    let mut conn = conn_in_new_schema(schema)?;
+    conn.query_drop("CREATE TYPE named_mood AS ENUM ('sad', 'ok', 'happy')")?;
+    conn.query_drop("CREATE DOMAIN named_best_mood AS named_mood CHECK (VALUE <> 'sad')")?;
+    conn.query_drop("CREATE TYPE named_unrelated AS ENUM ('a', 'b')")?;
+    conn.query_drop("CREATE TYPE named_floatrange AS RANGE (subtype = float8)")?;
+    conn.query_drop(
+        "CREATE TYPE named_item AS (name text, feeling named_best_mood, spans named_floatrange[])",
+    )?;
+    conn.query_drop("CREATE TABLE named_stock (id int4)")?;
+
+    let mood_oid = oid_of(&mut conn, "named_mood")?;
+    let mood_array_oid = oid_of(&mut conn, "named_mood[]")?;
+    let best_mood_oid = oid_of(&mut conn, "named_best_mood")?;
+    let best_mood_array_oid = oid_of(&mut conn, "named_best_mood[]")?;
+    let unrelated_oid = oid_of(&mut conn, "named_unrelated")?;
+    let unrelated_array_oid = oid_of(&mut conn, "named_unrelated[]")?;
+    let floatrange_oid = oid_of(&mut conn, "named_floatrange")?;
+    let floatrange_array_oid = oid_of(&mut conn, "named_floatrange[]")?;
+    let floatmultirange_oid = oid_of(&mut conn, "named_floatmultirange")?;
+    let floatmultirange_array_oid = oid_of(&mut conn, "named_floatmultirange[]")?;
+    let item_oid = oid_of(&mut conn, "named_item")?;
+    let item_array_oid = oid_of(&mut conn, "named_item[]")?;
+    let stock_oid = oid_of(&mut conn, "named_stock")?;
+    let every_oid = [
+        mood_oid,
+        mood_array_oid,
+        best_mood_oid,
+        best_mood_array_oid,
+        unrelated_oid,
+        unrelated_array_oid,
+        floatrange_oid,
+        floatrange_array_oid,
+        floatmultirange_oid,
+        floatmultirange_array_oid,
+        item_oid,
+        item_array_oid,
+        stock_oid,
+    ];
+    assert!(every_oid.iter().all(|oid| *oid != 0));
+
+    let all = conn.load_all_types()?;
+    let mut assert_loads = |names: &[&str], loaded_oids: &[Oid]| -> Result<(), Error> {
+        let registry = conn.load_types(names)?;
+        for oid in every_oid {
+            let expected = loaded_oids.contains(&oid).then(|| all.get(oid)).flatten();
+            assert_eq!(registry.get(oid), expected, "{names:?} oid {oid}");
+            if expected.is_some() {
+                assert_eq!(
+                    registry.wire_oid(oid),
+                    all.wire_oid(oid),
+                    "{names:?} oid {oid}"
+                );
+            }
+        }
+        Ok(())
+    };
+
+    assert_loads(&[], &[])?;
+    assert_loads(&["named_absent"], &[])?;
+    assert_loads(&["named_stock", "int4", "text"], &[])?;
+    assert_loads(&["named_mood"], &[mood_oid, mood_array_oid])?;
+    assert_loads(&["_named_mood"], &[mood_oid, mood_array_oid])?;
+    assert_loads(
+        &["named_best_mood"],
+        &[mood_oid, mood_array_oid, best_mood_oid, best_mood_array_oid],
+    )?;
+    let range_oids = [
+        floatrange_oid,
+        floatrange_array_oid,
+        floatmultirange_oid,
+        floatmultirange_array_oid,
+    ];
+    assert_loads(&["named_floatrange"], &range_oids)?;
+    assert_loads(&["named_floatmultirange"], &range_oids)?;
+    assert_loads(
+        &["named_unrelated", "named_mood", "named_absent"],
+        &[unrelated_oid, unrelated_array_oid, mood_oid, mood_array_oid],
+    )?;
+    assert_loads(
+        &["named_item"],
+        &[
+            mood_oid,
+            mood_array_oid,
+            best_mood_oid,
+            best_mood_array_oid,
+            floatrange_oid,
+            floatrange_array_oid,
+            floatmultirange_oid,
+            floatmultirange_array_oid,
+            item_oid,
+            item_array_oid,
+        ],
+    )?;
+
+    let registry = conn.load_types(&["named_best_mood"])?;
+    assert_eq!(registry.wire_oid(best_mood_oid), oid::TEXT);
+    assert_eq!(
+        type_in_schema(&registry, schema, "named_best_mood", best_mood_oid)?.kind,
+        PgTypeKind::Domain { base: mood_oid }
+    );
+    Ok(())
+}
+
+#[test]
+fn enum_round_trip_with_named_types() -> Result<(), Error> {
+    let schema = "zero_postgres_registry_named_enum";
+    let mut conn = conn_in_new_schema(schema)?;
+    conn.query_drop("CREATE TYPE named_round_trip_mood AS ENUM ('sad', 'ok', 'happy')")?;
+    let registry = Arc::new(conn.load_types(&["named_round_trip_mood"])?);
+    conn.set_type_registry(registry);
+
+    let row: Option<(NamedMood, String)> =
+        conn.exec_first("SELECT $1, $1::text", (NamedMood::Happy,))?;
+    assert_eq!(row, Some((NamedMood::Happy, "happy".to_owned())));
+
+    let moods = PgArray::new(&[2], &[1], vec![NamedMood::Ok, NamedMood::Sad])?;
+    let stmt = conn.prepare("SELECT $1::named_round_trip_mood[]")?;
+    let row: Option<(PgArray<NamedMood>,)> = conn.exec_first(&stmt, (&moods,))?;
+    assert_eq!(
+        row.map(|(returned,)| returned.into_elements()),
+        Some(moods.elements().to_vec())
+    );
     Ok(())
 }
 
@@ -360,16 +496,16 @@ fn text_like_extension_type_round_trip() -> Result<(), Error> {
         "{without_registry:?}"
     );
 
-    let types = load_and_set_type_registry(&mut conn)?;
+    let registry = load_and_set_type_registry(&mut conn)?;
     let citext_oid = oid_of(&mut conn, "citext")?;
-    let citext = types
+    let citext = registry
         .get(citext_oid)
         .ok_or_else(|| Error::Decode("citext is not in the registry".into()))?;
     assert_eq!(citext.name, "citext");
     assert_eq!(citext.kind, PgTypeKind::Base);
     assert_eq!(citext.same_wire_format_as, Some(oid::TEXT));
-    assert_eq!(types.wire_oid(citext_oid), oid::TEXT);
-    assert_eq!(types.wire_oid(oid_of(&mut conn, "nickname")?), oid::TEXT);
+    assert_eq!(registry.wire_oid(citext_oid), oid::TEXT);
+    assert_eq!(registry.wire_oid(oid_of(&mut conn, "nickname")?), oid::TEXT);
 
     let row: Option<(String,)> = conn.exec_first("SELECT 'Alice'::citext", ())?;
     assert_eq!(row, Some(("Alice".to_owned(),)));

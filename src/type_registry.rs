@@ -4,7 +4,7 @@ mod tests;
 
 use std::sync::{Arc, LazyLock};
 
-use crate::conversion::{FromRow, PgArray};
+use crate::conversion::{FromRow, PgArray, ToWireValue};
 use crate::error::{Error, Result};
 use crate::protocol::backend::query::{DataRow, FieldDescription};
 use crate::protocol::types::{FormatCode, Oid, oid};
@@ -99,6 +99,49 @@ impl FromIterator<PgType> for TypeRegistry {
     }
 }
 
+macro_rules! load_sql {
+    ($with:literal, $from:literal) => {
+        concat!(
+            $with,
+            "\
+SELECT
+    t.oid::int8,
+    n.nspname::text,
+    t.typname::text,
+    ascii(t.typtype::text),
+    ascii(t.typcategory::text),
+    t.typelem::int8,
+    t.typbasetype::int8,
+    r.rngsubtype::int8,
+    mr.rngtypid::int8,
+    COALESCE(p.prosrc = 'textsend', false),
+    a.names,
+    a.type_oids
+FROM ",
+            $from,
+            "
+JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
+LEFT JOIN pg_catalog.pg_type e ON e.oid = t.typelem
+LEFT JOIN pg_catalog.pg_class ec ON ec.oid = e.typrelid
+LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid
+LEFT JOIN pg_catalog.pg_range mr ON mr.rngmultitypid = t.oid
+LEFT JOIN pg_catalog.pg_proc p ON p.oid = t.typsend::oid
+LEFT JOIN LATERAL (
+    SELECT
+        array_agg(attname::text ORDER BY attnum) AS names,
+        array_agg(atttypid::int8 ORDER BY attnum) AS type_oids
+    FROM pg_catalog.pg_attribute
+    WHERE attrelid = t.typrelid AND attnum > 0 AND NOT attisdropped
+) a ON t.typtype = 'c'
+WHERE t.oid >= 10000
+  AND (c.relkind IS NULL OR c.relkind = 'c')
+  AND (ec.relkind IS NULL OR ec.relkind = 'c')
+ORDER BY t.oid"
+        )
+    };
+}
+
 impl TypeRegistry {
     fn index_of(&self, oid: Oid) -> Option<usize> {
         self.wire_oids
@@ -152,45 +195,71 @@ impl TypeRegistry {
         }
     }
 
-    pub(crate) const LOAD_SQL: &'static str = "\
-SELECT
-    t.oid::int8,
-    n.nspname::text,
-    t.typname::text,
-    ascii(t.typtype::text),
-    ascii(t.typcategory::text),
-    t.typelem::int8,
-    t.typbasetype::int8,
-    r.rngsubtype::int8,
-    mr.rngtypid::int8,
-    COALESCE(p.prosrc = 'textsend', false),
-    a.names,
-    a.type_oids
-FROM pg_catalog.pg_type t
-JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
-LEFT JOIN pg_catalog.pg_type e ON e.oid = t.typelem
-LEFT JOIN pg_catalog.pg_class ec ON ec.oid = e.typrelid
-LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid
-LEFT JOIN pg_catalog.pg_range mr ON mr.rngmultitypid = t.oid
-LEFT JOIN pg_catalog.pg_proc p ON p.oid = t.typsend::oid
-LEFT JOIN LATERAL (
-    SELECT
-        array_agg(attname::text ORDER BY attnum) AS names,
-        array_agg(atttypid::int8 ORDER BY attnum) AS type_oids
-    FROM pg_catalog.pg_attribute
-    WHERE attrelid = t.typrelid AND attnum > 0 AND NOT attisdropped
-) a ON t.typtype = 'c'
-WHERE t.oid >= 10000
-  AND (c.relkind IS NULL OR c.relkind = 'c')
-  AND (ec.relkind IS NULL OR ec.relkind = 'c')
-ORDER BY t.oid";
+    pub(crate) const LOAD_ALL_SQL: &'static str = load_sql!("", "pg_catalog.pg_type t");
+
+    pub(crate) const LOAD_NAMED_SQL: &'static str = load_sql!(
+        "\
+WITH RECURSIVE named(oid) AS (
+    SELECT oid FROM pg_catalog.pg_type WHERE typname = ANY($1::text[])
+    UNION
+    SELECT related.oid
+    FROM named
+    JOIN pg_catalog.pg_type t ON t.oid = named.oid
+    LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid
+    LEFT JOIN pg_catalog.pg_range mr ON mr.rngmultitypid = t.oid
+    CROSS JOIN LATERAL (
+        VALUES
+            (t.typarray),
+            (t.typelem),
+            (t.typbasetype),
+            (r.rngsubtype),
+            (r.rngmultitypid),
+            (mr.rngtypid)
+        UNION ALL
+        SELECT atttypid
+        FROM pg_catalog.pg_attribute
+        WHERE attrelid = t.typrelid AND attnum > 0 AND NOT attisdropped
+    ) related(oid)
+    WHERE related.oid >= 10000
+)
+",
+        "named JOIN pg_catalog.pg_type t ON t.oid = named.oid"
+    );
 
     pub(crate) fn from_catalog(catalog_types: Vec<CatalogPgType>) -> Self {
         catalog_types
             .into_iter()
             .map(|catalog_type| catalog_type.0)
             .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TypeNames<'a>(pub(crate) &'a [&'a str]);
+
+impl ToWireValue for TypeNames<'_> {
+    fn natural_oid(_registry: &TypeRegistry) -> Option<Oid> {
+        Some(oid::TEXT_ARRAY)
+    }
+
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _registry: &TypeRegistry) -> Result<()> {
+        match target_oid {
+            oid::TEXT_ARRAY => {
+                let names_length: usize = self.0.iter().map(|name| 4 + name.len()).sum();
+                buf.extend_from_slice(&((20 + names_length) as i32).to_be_bytes());
+                buf.extend_from_slice(&1_i32.to_be_bytes());
+                buf.extend_from_slice(&0_i32.to_be_bytes());
+                buf.extend_from_slice(&oid::TEXT.to_be_bytes());
+                buf.extend_from_slice(&(self.0.len() as i32).to_be_bytes());
+                buf.extend_from_slice(&1_i32.to_be_bytes());
+                for name in self.0 {
+                    buf.extend_from_slice(&(name.len() as i32).to_be_bytes());
+                    buf.extend_from_slice(name.as_bytes());
+                }
+                Ok(())
+            }
+            _ => Err(Error::type_mismatch(oid::TEXT_ARRAY, target_oid)),
+        }
     }
 }
 

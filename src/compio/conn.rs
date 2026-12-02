@@ -21,7 +21,7 @@ use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
 use crate::state::extended::{BindStateMachine, ExtendedQueryStateMachine, PreparedStatement};
 use crate::statement::{IntoStatement, StatementRef};
-use crate::type_registry::CatalogPgType;
+use crate::type_registry::{CatalogPgType, TypeNames};
 
 use super::stream::Stream;
 
@@ -359,9 +359,16 @@ impl Conn {
         &self.type_registry
     }
 
-    pub async fn load_type_registry(&mut self) -> Result<TypeRegistry> {
+    pub async fn load_all_types(&mut self) -> Result<TypeRegistry> {
         let catalog_types: Vec<CatalogPgType> =
-            self.exec_collect(TypeRegistry::LOAD_SQL, ()).await?;
+            self.exec_collect(TypeRegistry::LOAD_ALL_SQL, ()).await?;
+        Ok(TypeRegistry::from_catalog(catalog_types))
+    }
+
+    pub async fn load_types(&mut self, names: &[&str]) -> Result<TypeRegistry> {
+        let catalog_types: Vec<CatalogPgType> = self
+            .exec_collect(TypeRegistry::LOAD_NAMED_SQL, (TypeNames(names),))
+            .await?;
         Ok(TypeRegistry::from_catalog(catalog_types))
     }
 

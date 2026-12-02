@@ -1,55 +1,150 @@
 # Custom Types
 
-The PostgreSQL type system is dynamic; users and extensions can define custom types in a table called `pg_type`.
+The PostgreSQL type system is flexible. Users and extensions can define custom types in a table called `pg_type`.
 
-To pass parameters or decode a query response with custom types, zero-postgres needs to know how to read and write these types.
+To use the custom types with zero-postgres, the library needs to know how to encode and decode them.
 
-There are several ways to teach the custom types to zero-postgres.
+## Understanding OID and typename
 
+A custom type's OID is assigned when the type is created, so it can differ from one PostgreSQL server to another.
 
-## `ToWireValue`, `FromWireValue`
-
-A user implements `ToWireValue` and `FromWireValue` for a new type.
+Because of this, a user should not hardcode the OID of a custom type.
+The OIDs should be read from the `pg_type` table in runtime with `conn.load_all_types()` or `conn.load_types()`.
 
 ```rust
-impl ToWireValue for PgVector {
-}
+fn run(opts: Opts) -> Result<()> {
+    let mut conn = Con::new(opts)?;
+    let registry1: TypeRegistry = conn.load_all_types()?;
+    let registry2: TypeRegistry = conn.load_types(&["pgvector"])?;
 
-impl FromWireValue for PgVector {
+    opts.registry = registry1;
+    let pool = Pool::new(opts);
+    run_app(pool);
 }
 ```
 
-A proper implementation should reject unknown OIDs.
-The OID number can vary between PG servers. It's safer to read the OID in runtime.
+## Supporting a new Rust type or PG type
+
+A new Rust type needs to implement `ToWireValue` and `FromWireValue`.
+Any proper implementation should reject unknown OIDs.
 
 ```rust
+pub struct PgVector(pub Vec<f32>);
 
-static PGVECTOR_OID: OnceLock<u32> = ..;
+impl ToWireValue for PgVector {
+    fn natural_oid(registry: &TypeRegistry) -> Option<Oid> {
+        registry.oid_by_name("vector")
+    }
 
-PGVECTOR_OID.try_init(|| {
-    conn.exec("SELECT oid from pg_type WHERE typname=$1", ("pgvector",));
-});
-
-
-impl FromWireValue for PgVector {
-    fn ..(oid: &Oid) -> Result<..> {
-        if oid == PGVECTOR_OID {
-            ...
-        } else {
-            Err("Unknown OID")
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, registry: &TypeRegistry) -> Result<()> {
+        if !registry.is_named(target_oid, "vector") {
+            return Err(Error::Encode(format!(
+                "cannot encode PgVector as oid {target_oid}"
+            )));
         }
+        let dimension = u16::try_from(self.0.len())
+            .map_err(|_| Error::Encode("PgVector has more than 65535 elements".into()))?;
+        buf.extend_from_slice(&(4 + 4 * i32::from(dimension)).to_be_bytes());
+        buf.extend_from_slice(&dimension.to_be_bytes());
+        buf.extend_from_slice(&0_u16.to_be_bytes());
+        for element in &self.0 {
+            buf.extend_from_slice(&element.to_be_bytes());
+        }
+        Ok(())
     }
 }
 
+impl FromWireValue<'_> for PgVector {
+    fn from_text(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self> {
+        if !registry.is_named(oid, "vector") {
+            return Err(Error::Decode(format!("cannot decode oid {oid} as PgVector")));
+        }
+        let invalid = || Error::Decode("invalid vector text".into());
+        let elements = str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.strip_prefix('[')?.strip_suffix(']'))
+            .ok_or_else(invalid)?;
+        elements
+            .split(',')
+            .map(|element| element.trim().parse::<f32>().map_err(|_| invalid()))
+            .collect::<Result<Vec<f32>>>()
+            .map(Self)
+    }
+
+    fn from_binary(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self> {
+        if !registry.is_named(oid, "vector") {
+            return Err(Error::Decode(format!("cannot decode oid {oid} as PgVector")));
+        }
+        let invalid = || Error::Decode("invalid vector binary".into());
+        let (header, elements) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
+        let dimension = usize::from(u16::from_be_bytes([header[0], header[1]]));
+        let (elements, remainder) = elements.as_chunks::<4>();
+        if elements.len() != dimension || !remainder.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self(
+            elements
+                .iter()
+                .map(|element| f32::from_be_bytes(*element))
+                .collect(),
+        ))
+    }
+}
 ```
 
+## Custom types that work without an impl
 
+Some Rust types can read and write custom OIDs learned in runtime.
+For example, if your type registry knows about a range type of float64, `PgRange<f64>` just works.
 
-## `register_type`
+```rust
+conn.query_drop("CREATE TYPE floatrange AS RANGE (subtype = float8)")?;
 
+let registry = Arc::new(conn.load_types(&["floatrange"])?);
+conn.set_type_registry(registry);
+
+let row: Option<(PgRange<f64>,)> = conn.exec_first("SELECT '[1.5,2.5)'::floatrange", ())?;
+assert_eq!(
+    row,
+    Some((PgRange::NonEmpty {
+        lower: Bound::Included(1.5),
+        upper: Bound::Excluded(2.5),
+    },))
+);
+
+let stmt = conn.prepare("SELECT $1::floatrange @> 2.0::float8")?;
+let row: Option<(bool,)> = conn.exec_first(&stmt, (1.5..2.5,))?;
+assert_eq!(row, Some((true,)));
 ```
-type_registry.register_type_from_catalog("pgvector", Some((encode_fn, decode_fn)));
-type_registry.register_type_locally("pgvector", oid, encode_fn, decode_fn);
 
+| typtype | Example |
+|---|---|
+| Array Type | `PgArray<T>` works for known `T` |
+| Composite Type | |
+| Domain Type | The Rust type of the base type works, such as `String` for a domain over `text` |
+| Enum Type | `#[derive(PgEnum)]` on a Rust enum, or `String` |
+| Range Type | `PgRange<T>` works for known `T` |
+| Multirange Type |  |
+| Pseudo-Type | - |
 
+## PgEnum
+
+Enum types can be read and written with `&str` or `String`.
+If you want a strict validation and reject unknown value, `PgEnum`.
+
+```rust
+#[derive(Debug, PartialEq, PgEnum)]
+#[pg_enum(name = "mood", case = "lowercase")]
+enum Mood {
+    Sad,
+    Happy,
+}
+
+let stmt = conn.prepare("SELECT $1::mood")?;
+
+let row: Option<(String,)> = conn.exec_first(&stmt, ("happy",))?;
+assert_eq!(row, Some(("happy".to_owned(),)));
+
+let row: Option<(Mood,)> = conn.exec_first(&stmt, (Mood::Happy,))?;
+assert_eq!(row, Some((Mood::Happy,)));
 ```
