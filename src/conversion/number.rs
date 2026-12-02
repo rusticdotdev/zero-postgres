@@ -407,33 +407,25 @@ impl_integer! {
 
 impl FromWireValue<'_> for f32 {
     fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
-        if matches!(oid, oid::INT2 | oid::INT4 | oid::INT8) {
-            return parse_integer_as_float_checked!(f32, bytes);
+        match oid {
+            oid::INT2 | oid::INT4 | oid::INT8 => parse_integer_as_float_checked!(f32, bytes),
+            oid::FLOAT4 => simdutf8::compat::from_utf8(bytes)
+                .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?
+                .parse()
+                .map_err(|e| Error::Decode(format!("invalid f32: {}", e))),
+            oid::NUMERIC => {
+                let value: f32 = simdutf8::compat::from_utf8(bytes)
+                    .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?
+                    .parse()
+                    .map_err(|e| Error::Decode(format!("invalid f32: {}", e)))?;
+                if value.is_infinite() && bytes.iter().any(u8::is_ascii_digit) {
+                    Err(Error::Decode("NUMERIC value overflows f32".to_string()))
+                } else {
+                    Ok(value)
+                }
+            }
+            _ => Err(Error::Decode(format!("cannot decode oid {} as f32", oid))),
         }
-        if !matches!(oid, oid::FLOAT4 | oid::NUMERIC) {
-            return Err(Error::Decode(format!("cannot decode oid {} as f32", oid)));
-        }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?;
-
-        // Handle special text values
-        match s {
-            "NaN" => return Ok(f32::NAN),
-            "Infinity" => return Ok(f32::INFINITY),
-            "-Infinity" => return Ok(f32::NEG_INFINITY),
-            _ => {}
-        }
-
-        let value: f64 = s
-            .parse()
-            .map_err(|e| Error::Decode(format!("invalid f32: {}", e)))?;
-
-        // Check for overflow
-        if value > f32::MAX as f64 || value < f32::MIN as f64 {
-            return Err(Error::Decode("NUMERIC value overflows f32".to_string()));
-        }
-
-        Ok(value as f32)
     }
 
     fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
@@ -483,25 +475,25 @@ impl ToWireValue for f32 {
 
 impl FromWireValue<'_> for f64 {
     fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
-        if matches!(oid, oid::INT2 | oid::INT4 | oid::INT8) {
-            return parse_integer_as_float_checked!(f64, bytes);
+        match oid {
+            oid::INT2 | oid::INT4 | oid::INT8 => parse_integer_as_float_checked!(f64, bytes),
+            oid::FLOAT4 | oid::FLOAT8 => simdutf8::compat::from_utf8(bytes)
+                .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?
+                .parse()
+                .map_err(|e| Error::Decode(format!("invalid f64: {}", e))),
+            oid::NUMERIC => {
+                let value: f64 = simdutf8::compat::from_utf8(bytes)
+                    .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?
+                    .parse()
+                    .map_err(|e| Error::Decode(format!("invalid f64: {}", e)))?;
+                if value.is_infinite() && bytes.iter().any(u8::is_ascii_digit) {
+                    Err(Error::Decode("NUMERIC value overflows f64".to_string()))
+                } else {
+                    Ok(value)
+                }
+            }
+            _ => Err(Error::Decode(format!("cannot decode oid {} as f64", oid))),
         }
-        if !matches!(oid, oid::FLOAT4 | oid::FLOAT8 | oid::NUMERIC) {
-            return Err(Error::Decode(format!("cannot decode oid {} as f64", oid)));
-        }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?;
-
-        // Handle special text values
-        match s {
-            "NaN" => return Ok(f64::NAN),
-            "Infinity" => return Ok(f64::INFINITY),
-            "-Infinity" => return Ok(f64::NEG_INFINITY),
-            _ => {}
-        }
-
-        s.parse()
-            .map_err(|e| Error::Decode(format!("invalid f64: {}", e)))
     }
 
     fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {

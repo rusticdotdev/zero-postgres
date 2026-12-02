@@ -21,6 +21,7 @@ const NUMERIC_PINF: u16 = 0xD000;
 const NUMERIC_NINF: u16 = 0xF000;
 const NBASE: i128 = 10000;
 const DEC_DIGITS: i32 = 4;
+const MAX_MANTISSA: i128 = Decimal::MAX.mantissa();
 
 fn out_of_range() -> Error {
     Error::Decode("NUMERIC value cannot be represented as Decimal without precision loss".into())
@@ -97,8 +98,9 @@ impl FromWireValue<'_> for Decimal {
             })?
             .as_chunks::<2>();
 
+        let display_scale = u32::from(dscale).min(Decimal::MAX_SCALE);
         let Some((last_digit, leading_digits)) = digits.split_last() else {
-            return Ok(Decimal::ZERO);
+            return Ok(Decimal::new(0, display_scale));
         };
 
         let mut value: i128 = 0;
@@ -136,6 +138,17 @@ impl FromWireValue<'_> for Decimal {
                 .checked_pow(exponent.unsigned_abs())
                 .and_then(|power| value.checked_mul(power))
                 .ok_or_else(out_of_range)?;
+        }
+
+        while scale < display_scale {
+            let Some(scaled) = value
+                .checked_mul(10)
+                .filter(|scaled| *scaled <= MAX_MANTISSA)
+            else {
+                break;
+            };
+            value = scaled;
+            scale += 1;
         }
 
         if negative {
@@ -238,5 +251,350 @@ mod tests {
     fn decimal_nan_text() {
         let result = Decimal::from_text(oid::NUMERIC, b"NaN", &TypeRegistry::default());
         result.unwrap_err();
+    }
+
+    fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(digits.len() as u16).to_be_bytes());
+        buf.extend_from_slice(&weight.to_be_bytes());
+        buf.extend_from_slice(&sign.to_be_bytes());
+        buf.extend_from_slice(&dscale.to_be_bytes());
+        for digit in digits {
+            buf.extend_from_slice(&digit.to_be_bytes());
+        }
+        buf
+    }
+
+    fn decoded(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Decimal {
+        Decimal::from_binary(
+            oid::NUMERIC,
+            &numeric(weight, sign, dscale, digits),
+            &TypeRegistry::default(),
+        )
+        .unwrap()
+    }
+
+    fn encoded_text(decimal: &Decimal) -> String {
+        let mut buf = Vec::new();
+        decimal
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
+        String::from_utf8(buf[4..].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn decimal_binary_decode() {
+        let cases: [(i16, u16, u16, &[u16], &str); 12] = [
+            (0, NUMERIC_POS, 0, &[], "0"),
+            (0, NUMERIC_NEG, 0, &[], "0"),
+            (1, NUMERIC_POS, 0, &[1, 2345], "12345"),
+            (1, NUMERIC_NEG, 0, &[1, 2345], "-12345"),
+            (2, NUMERIC_POS, 0, &[1], "100000000"),
+            (2, NUMERIC_POS, 0, &[1, 0, 1], "100000001"),
+            (0, NUMERIC_NEG, 2, &[123, 4500], "-123.45"),
+            (0, NUMERIC_POS, 3, &[1, 2340], "1.234"),
+            (0, NUMERIC_POS, 4, &[9999, 9999], "9999.9999"),
+            (-1, NUMERIC_POS, 4, &[1], "0.0001"),
+            (-1, NUMERIC_POS, 5, &[1, 2000], "0.00012"),
+            (-2, NUMERIC_POS, 8, &[1], "0.00000001"),
+        ];
+        for (weight, sign, dscale, digits, expected) in cases {
+            assert_eq!(
+                decoded(weight, sign, dscale, digits).to_string(),
+                expected,
+                "weight {} sign {:#06x} dscale {} digits {:?}",
+                weight,
+                sign,
+                dscale,
+                digits
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_boundaries() {
+        assert_eq!(
+            decoded(
+                7,
+                NUMERIC_POS,
+                0,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
+            ),
+            Decimal::MAX
+        );
+        assert_eq!(
+            decoded(
+                7,
+                NUMERIC_NEG,
+                0,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
+            ),
+            Decimal::MIN
+        );
+        assert_eq!(
+            decoded(-7, NUMERIC_POS, 28, &[1]).to_string(),
+            "0.0000000000000000000000000001"
+        );
+        assert_eq!(
+            decoded(
+                0,
+                NUMERIC_POS,
+                28,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
+            )
+            .to_string(),
+            "7.9228162514264337593543950335"
+        );
+    }
+
+    #[test]
+    fn decimal_binary_decode_out_of_range() {
+        for bytes in [
+            numeric(
+                7,
+                NUMERIC_POS,
+                0,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 336],
+            ),
+            numeric(
+                7,
+                NUMERIC_NEG,
+                0,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 336],
+            ),
+            numeric(7, NUMERIC_POS, 0, &[10]),
+            numeric(-8, NUMERIC_POS, 29, &[1000]),
+            numeric(-8, NUMERIC_POS, 32, &[1]),
+            numeric(100, NUMERIC_POS, 0, &[1]),
+            numeric(i16::MAX, NUMERIC_POS, 0, &[1]),
+            numeric(i16::MIN, NUMERIC_POS, 0, &[1]),
+            numeric(39, NUMERIC_POS, 0, &[9999; 40]),
+        ] {
+            Decimal::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_ndigits_exceeds_digit_bytes() {
+        for ndigits in [0xFFFF_u16, 0x8000] {
+            for digits in [&[][..], &[1], &[1; 0x7FFF]] {
+                let mut bytes = numeric(0, NUMERIC_POS, 0, digits);
+                bytes[..2].copy_from_slice(&ndigits.to_be_bytes());
+                let error = Decimal::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default())
+                    .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    Error::Decode(format!(
+                        "invalid NUMERIC length: {} (expected {})",
+                        bytes.len(),
+                        8 + usize::from(ndigits) * 2
+                    ))
+                    .to_string()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_32768_digit_groups() {
+        for sign in [NUMERIC_POS, NUMERIC_NEG] {
+            let error = Decimal::from_binary(
+                oid::NUMERIC,
+                &numeric(i16::MAX, sign, 0, &[9999; 0x8000]),
+                &TypeRegistry::default(),
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), out_of_range().to_string());
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_special_values() {
+        for sign in [NUMERIC_NAN, NUMERIC_PINF, NUMERIC_NINF, 0x8000, 0x0001] {
+            Decimal::from_binary(
+                oid::NUMERIC,
+                &numeric(0, sign, 0, &[]),
+                &TypeRegistry::default(),
+            )
+            .unwrap_err();
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_invalid_input() {
+        Decimal::from_binary(oid::NUMERIC, &[], &TypeRegistry::default()).unwrap_err();
+        Decimal::from_binary(oid::NUMERIC, &[0; 7], &TypeRegistry::default()).unwrap_err();
+        Decimal::from_binary(
+            oid::NUMERIC,
+            &numeric(0, NUMERIC_POS, 0, &[1])[..9],
+            &TypeRegistry::default(),
+        )
+        .unwrap_err();
+        Decimal::from_binary(
+            oid::NUMERIC,
+            &numeric(1, NUMERIC_POS, 0, &[1, 2])[..10],
+            &TypeRegistry::default(),
+        )
+        .unwrap_err();
+        Decimal::from_binary(
+            oid::INT4,
+            &numeric(0, NUMERIC_POS, 0, &[1]),
+            &TypeRegistry::default(),
+        )
+        .unwrap_err();
+    }
+
+    #[test]
+    fn decimal_binary_decode_matches_text_decode() {
+        let cases: [(i16, u16, u16, &[u16], &str); 10] = [
+            (0, NUMERIC_POS, 2, &[], "0.00"),
+            (0, NUMERIC_POS, 28, &[], "0.0000000000000000000000000000"),
+            (0, NUMERIC_POS, 2, &[100], "100.00"),
+            (0, NUMERIC_POS, 6, &[1, 5000], "1.500000"),
+            (0, NUMERIC_NEG, 6, &[1, 5000], "-1.500000"),
+            (-1, NUMERIC_POS, 9, &[1], "0.000100000"),
+            (1, NUMERIC_POS, 3, &[1, 0], "10000.000"),
+            (0, NUMERIC_NEG, 2, &[123, 4500], "-123.45"),
+            (-1, NUMERIC_POS, 5, &[1, 2000], "0.00012"),
+            (
+                4,
+                NUMERIC_POS,
+                8,
+                &[1234, 5678, 9012, 3456, 7890, 1234, 5678],
+                "12345678901234567890.12345678",
+            ),
+        ];
+        for (weight, sign, dscale, digits, text) in cases {
+            let binary = decoded(weight, sign, dscale, digits);
+            let text_decoded =
+                Decimal::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default())
+                    .unwrap();
+            assert_eq!(binary, text_decoded);
+            assert_eq!(binary.scale(), text_decoded.scale(), "{}", text);
+            assert_eq!(binary.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_keeps_as_much_of_dscale_as_fits() {
+        let max_digits: &[u16] = &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335];
+        let cases: [(i16, u16, u16, &[u16], &str); 4] = [
+            (
+                7,
+                NUMERIC_POS,
+                2,
+                max_digits,
+                "79228162514264337593543950335",
+            ),
+            (0, NUMERIC_POS, 40, &[], "0.0000000000000000000000000000"),
+            (0, NUMERIC_POS, 40, &[1], "1.0000000000000000000000000000"),
+            (0, NUMERIC_POS, 40, &[8], "8.000000000000000000000000000"),
+        ];
+        for (weight, sign, dscale, digits, expected) in cases {
+            let binary = decoded(weight, sign, dscale, digits);
+            assert_eq!(binary.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn decimal_text_decode_invalid_input() {
+        for text in [
+            &b""[..],
+            b"-",
+            b"abc",
+            b"1.2.3",
+            b"Infinity",
+            b"-Infinity",
+            b"79228162514264337593543950336",
+            b"-79228162514264337593543950336",
+            b"0.00000000000000000000000000001",
+            b"\xFF",
+        ] {
+            assert!(
+                Decimal::from_text(oid::NUMERIC, text, &TypeRegistry::default()).is_err(),
+                "accepted {:?}",
+                text
+            );
+        }
+        Decimal::from_text(oid::INT4, b"1", &TypeRegistry::default()).unwrap_err();
+        Decimal::from_text(oid::FLOAT8, b"1", &TypeRegistry::default()).unwrap_err();
+    }
+
+    #[test]
+    fn decimal_text_decode_boundaries() {
+        assert_eq!(
+            Decimal::from_text(
+                oid::NUMERIC,
+                b"79228162514264337593543950335",
+                &TypeRegistry::default()
+            )
+            .unwrap(),
+            Decimal::MAX
+        );
+        assert_eq!(
+            Decimal::from_text(
+                oid::NUMERIC,
+                b"-79228162514264337593543950335",
+                &TypeRegistry::default()
+            )
+            .unwrap(),
+            Decimal::MIN
+        );
+        let tiny = Decimal::from_text(
+            oid::NUMERIC,
+            b"0.0000000000000000000000000001",
+            &TypeRegistry::default(),
+        )
+        .unwrap();
+        assert_eq!(tiny.scale(), 28);
+        assert_eq!(tiny.mantissa(), 1);
+        let scaled = Decimal::from_text(oid::NUMERIC, b"1.500", &TypeRegistry::default()).unwrap();
+        assert_eq!(scaled.scale(), 3);
+    }
+
+    #[test]
+    fn decimal_encode_preserves_scale_and_boundaries() {
+        for text in [
+            "1.500",
+            "0.00",
+            "-0.5",
+            "79228162514264337593543950335",
+            "-79228162514264337593543950335",
+            "0.0000000000000000000000000001",
+            "7.9228162514264337593543950335",
+        ] {
+            let decimal = Decimal::from_str(text).unwrap();
+            assert_eq!(encoded_text(&decimal), text);
+            assert_eq!(
+                Decimal::from_text(
+                    oid::NUMERIC,
+                    encoded_text(&decimal).as_bytes(),
+                    &TypeRegistry::default()
+                )
+                .unwrap()
+                .scale(),
+                decimal.scale()
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_encode_wrong_oid() {
+        let mut buf = Vec::new();
+        for target_oid in [oid::INT8, oid::FLOAT8, oid::TEXT] {
+            Decimal::ONE
+                .encode(target_oid, &mut buf, &TypeRegistry::default())
+                .unwrap_err();
+        }
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn decimal_natural_oid() {
+        assert_eq!(
+            Decimal::natural_oid(&TypeRegistry::default()),
+            Some(oid::NUMERIC)
+        );
     }
 }

@@ -800,7 +800,7 @@ fn numeric_to_f64_basic() {
     // 123.45
     let bytes = make_numeric(2, 0, 0x0000, 2, &[123, 4500]);
     let result = f64::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap();
-    assert!((result - 123.45).abs() < 0.001);
+    assert_eq!(result, 123.45);
 }
 
 #[test]
@@ -808,7 +808,7 @@ fn numeric_to_f64_negative() {
     // -123.45
     let bytes = make_numeric(2, 0, 0x4000, 2, &[123, 4500]);
     let result = f64::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap();
-    assert!((result + 123.45).abs() < 0.001);
+    assert_eq!(result, -123.45);
 }
 
 #[test]
@@ -841,7 +841,7 @@ fn numeric_to_f32_basic() {
     // 123.45
     let bytes = make_numeric(2, 0, 0x0000, 2, &[123, 4500]);
     let result = f32::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap();
-    assert!((result - 123.45).abs() < 0.01);
+    assert_eq!(result, 123.45);
 }
 
 #[test]
@@ -867,6 +867,36 @@ fn numeric_to_f32_special() {
         f32::from_binary(oid::NUMERIC, &bytes3, &TypeRegistry::default()).unwrap(),
         f32::NEG_INFINITY
     );
+}
+
+#[test]
+fn numeric_binary_matches_text() {
+    let cases: [(i16, u16, &[i16], &str); 6] = [
+        (-1, 0x0000, &[7000], "0.7"),
+        (-1, 0x4000, &[7000], "-0.7"),
+        (-1, 0x0000, &[3], "0.0003"),
+        (0, 0x0000, &[4, 3500], "4.35"),
+        (5, 0x0000, &[1000], "1e23"),
+        (3, 0x0000, &[9007, 1992, 5474, 993], "9007199254740993"),
+    ];
+    for (weight, sign, digits, text) in cases {
+        let bytes = make_numeric(digits.len() as i16, weight, sign, 0, digits);
+        assert_eq!(
+            f64::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap(),
+            text.parse::<f64>().unwrap()
+        );
+        assert_eq!(
+            f32::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap(),
+            text.parse::<f32>().unwrap()
+        );
+    }
+}
+
+#[test]
+fn numeric_binary_overflow() {
+    let bytes = make_numeric(3, 100, 0x0000, 0, &[1, 0, 1]);
+    f64::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err();
+    f32::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err();
 }
 
 #[test]
@@ -1455,4 +1485,904 @@ fn u64_xid8_oid8_and_pg_lsn() {
     }
     u64::from_text(oid::PG_LSN, b"16/B374D848", &TypeRegistry::default()).unwrap_err();
     u64::from_text(oid::PG_LSN, b"16", &TypeRegistry::default()).unwrap_err();
+}
+
+fn encoded<T: ToWireValue>(value: T, target_oid: Oid) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    value.encode(target_oid, &mut buf, &TypeRegistry::default())?;
+    Ok(buf)
+}
+
+#[test]
+fn natural_oids() {
+    let types = TypeRegistry::default();
+    assert_eq!(<i16 as ToWireValue>::natural_oid(&types), Some(oid::INT2));
+    assert_eq!(<i32 as ToWireValue>::natural_oid(&types), Some(oid::INT4));
+    assert_eq!(<i64 as ToWireValue>::natural_oid(&types), Some(oid::INT8));
+    assert_eq!(<u16 as ToWireValue>::natural_oid(&types), Some(oid::INT4));
+    assert_eq!(<u32 as ToWireValue>::natural_oid(&types), Some(oid::INT8));
+    assert_eq!(<u64 as ToWireValue>::natural_oid(&types), Some(oid::INT8));
+    assert_eq!(<f32 as ToWireValue>::natural_oid(&types), Some(oid::FLOAT4));
+    assert_eq!(<f64 as ToWireValue>::natural_oid(&types), Some(oid::FLOAT8));
+}
+
+#[test]
+fn integer_text_boundaries() {
+    let types = TypeRegistry::default();
+    assert_eq!(
+        i16::from_text(oid::INT2, b"32767", &types).unwrap(),
+        i16::MAX
+    );
+    assert_eq!(
+        i16::from_text(oid::INT2, b"-32768", &types).unwrap(),
+        i16::MIN
+    );
+    i16::from_text(oid::INT2, b"32768", &types).unwrap_err();
+    i16::from_text(oid::INT2, b"-32769", &types).unwrap_err();
+    assert_eq!(
+        i32::from_text(oid::INT4, b"-2147483648", &types).unwrap(),
+        i32::MIN
+    );
+    i32::from_text(oid::INT4, b"2147483648", &types).unwrap_err();
+    assert_eq!(
+        i64::from_text(oid::INT8, b"9223372036854775807", &types).unwrap(),
+        i64::MAX
+    );
+    assert_eq!(
+        i64::from_text(oid::INT8, b"-9223372036854775808", &types).unwrap(),
+        i64::MIN
+    );
+    i64::from_text(oid::INT8, b"9223372036854775808", &types).unwrap_err();
+    i64::from_text(oid::INT8, b"-9223372036854775809", &types).unwrap_err();
+    assert_eq!(
+        i64::from_text(oid::INT2, b"-32768", &types).unwrap(),
+        i64::from(i16::MIN)
+    );
+    u64::from_text(oid::INT8, b"18446744073709551616", &types).unwrap_err();
+}
+
+#[test]
+fn integer_text_malformed() {
+    let types = TypeRegistry::default();
+    for bytes in [
+        &b""[..],
+        b"-",
+        b" 1",
+        b"1 ",
+        b"--1",
+        b"0x10",
+        b"1.0",
+        b"1e3",
+        b"1_000",
+        b"\xFF",
+        b"1\x002",
+        b"99999999999999999999999999999999999999999",
+        b"-99999999999999999999999999999999999999999",
+    ] {
+        for target_oid in [oid::INT2, oid::INT4, oid::INT8] {
+            assert!(
+                i8::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                i16::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                i32::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                i64::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                u8::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                u16::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                u32::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                u64::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                f32::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                f64::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+        }
+    }
+}
+
+#[test]
+fn widening_binary_sign_extension() {
+    let types = TypeRegistry::default();
+    assert_eq!(
+        i32::from_binary(oid::INT2, &i16::MIN.to_be_bytes(), &types).unwrap(),
+        i32::from(i16::MIN)
+    );
+    assert_eq!(
+        i64::from_binary(oid::INT2, &(-1_i16).to_be_bytes(), &types).unwrap(),
+        -1
+    );
+    assert_eq!(
+        i64::from_binary(oid::INT4, &i32::MIN.to_be_bytes(), &types).unwrap(),
+        i64::from(i32::MIN)
+    );
+    assert_eq!(
+        i64::from_binary(oid::INT8, &i64::MIN.to_be_bytes(), &types).unwrap(),
+        i64::MIN
+    );
+    assert_eq!(
+        i64::from_binary(oid::INT8, &i64::MAX.to_be_bytes(), &types).unwrap(),
+        i64::MAX
+    );
+    assert_eq!(
+        f32::from_binary(oid::INT2, &(-1_i16).to_be_bytes(), &types).unwrap(),
+        -1.0
+    );
+}
+
+#[test]
+fn widening_encode_sign_extension() {
+    assert_eq!(
+        encoded(-1_i16, oid::INT4).unwrap(),
+        [0, 0, 0, 4, 0xFF, 0xFF, 0xFF, 0xFF]
+    );
+    assert_eq!(
+        encoded(i16::MIN, oid::INT8).unwrap()[4..],
+        i64::from(i16::MIN).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(i32::MIN, oid::INT8).unwrap()[4..],
+        i64::from(i32::MIN).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(u16::MAX, oid::INT8).unwrap()[4..],
+        i64::from(u16::MAX).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(i16::MIN, oid::FLOAT4).unwrap()[4..],
+        (-32768_f32).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(u32::MAX, oid::FLOAT8).unwrap()[4..],
+        f64::from(u32::MAX).to_be_bytes()
+    );
+}
+
+#[test]
+fn narrowing_encode_boundaries() {
+    assert_eq!(
+        encoded(i32::from(i16::MAX), oid::INT2).unwrap()[4..],
+        i16::MAX.to_be_bytes()
+    );
+    assert_eq!(
+        encoded(i32::from(i16::MIN), oid::INT2).unwrap()[4..],
+        i16::MIN.to_be_bytes()
+    );
+    encoded(i32::from(i16::MAX) + 1, oid::INT2).unwrap_err();
+    encoded(i32::from(i16::MIN) - 1, oid::INT2).unwrap_err();
+    encoded(i32::MAX, oid::INT2).unwrap_err();
+
+    assert_eq!(
+        encoded(i64::from(i32::MIN), oid::INT4).unwrap()[4..],
+        i32::MIN.to_be_bytes()
+    );
+    encoded(i64::from(i32::MAX) + 1, oid::INT4).unwrap_err();
+    encoded(i64::from(i32::MIN) - 1, oid::INT4).unwrap_err();
+    encoded(i64::from(i16::MAX) + 1, oid::INT2).unwrap_err();
+    encoded(i64::MIN, oid::INT2).unwrap_err();
+    encoded(i64::MAX, oid::INT4).unwrap_err();
+
+    assert_eq!(
+        encoded(i16::MAX.cast_unsigned(), oid::INT2).unwrap()[4..],
+        i16::MAX.to_be_bytes()
+    );
+    encoded(i16::MAX.cast_unsigned() + 1, oid::INT2).unwrap_err();
+    assert_eq!(
+        encoded(i32::MAX.cast_unsigned(), oid::INT4).unwrap()[4..],
+        i32::MAX.to_be_bytes()
+    );
+    encoded(i32::MAX.cast_unsigned() + 1, oid::INT4).unwrap_err();
+    encoded(u32::from(i16::MAX.cast_unsigned()) + 1, oid::INT2).unwrap_err();
+    assert_eq!(
+        encoded(u64::from(i16::MAX.cast_unsigned()), oid::INT2).unwrap()[4..],
+        i16::MAX.to_be_bytes()
+    );
+    encoded(u64::from(i16::MAX.cast_unsigned()) + 1, oid::INT2).unwrap_err();
+    assert_eq!(
+        encoded(u64::from(i32::MAX.cast_unsigned()), oid::INT4).unwrap()[4..],
+        i32::MAX.to_be_bytes()
+    );
+    encoded(u64::from(i32::MAX.cast_unsigned()) + 1, oid::INT4).unwrap_err();
+    encoded(i64::MAX.cast_unsigned() + 1, oid::INT8).unwrap_err();
+}
+
+#[test]
+fn failed_encode_leaves_buffer_untouched() {
+    let types = TypeRegistry::default();
+    let mut buf = vec![0xAA];
+    i32::MAX.encode(oid::INT2, &mut buf, &types).unwrap_err();
+    u64::MAX.encode(oid::INT8, &mut buf, &types).unwrap_err();
+    i64::MAX.encode(oid::FLOAT8, &mut buf, &types).unwrap_err();
+    ((1_i32 << 24) + 1)
+        .encode(oid::FLOAT4, &mut buf, &types)
+        .unwrap_err();
+    f64::MAX.encode(oid::FLOAT4, &mut buf, &types).unwrap_err();
+    1_i64.encode(oid::OID, &mut buf, &types).unwrap_err();
+    1_f32.encode(oid::INT4, &mut buf, &types).unwrap_err();
+    assert_eq!(buf, [0xAA]);
+
+    1_i16.encode(oid::INT2, &mut buf, &types).unwrap();
+    1_i16.encode(oid::INT4, &mut buf, &types).unwrap();
+    assert_eq!(buf, [0xAA, 0, 0, 0, 2, 0, 1, 0, 0, 0, 4, 0, 0, 0, 1]);
+}
+
+#[test]
+fn integer_to_float_encoding_boundaries() {
+    assert_eq!(
+        encoded(i32::MIN, oid::FLOAT4).unwrap()[4..],
+        (i32::MIN as f32).to_be_bytes()
+    );
+    encoded(i32::MAX, oid::FLOAT4).unwrap_err();
+    encoded((1_i32 << 25) + 2, oid::FLOAT4).unwrap_err();
+    assert_eq!(
+        encoded((1_i32 << 25) + 4, oid::FLOAT4).unwrap()[4..],
+        33554436_f32.to_be_bytes()
+    );
+    assert_eq!(
+        encoded(-(1_i32 << 24), oid::FLOAT4).unwrap()[4..],
+        (-16777216_f32).to_be_bytes()
+    );
+    encoded(-(1_i32 << 24) - 1, oid::FLOAT4).unwrap_err();
+    assert_eq!(
+        encoded(i64::MIN, oid::FLOAT8).unwrap()[4..],
+        (i64::MIN as f64).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(-(1_i64 << 53), oid::FLOAT8).unwrap()[4..],
+        (-9007199254740992_f64).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(1_u64 << 63, oid::FLOAT8).unwrap()[4..],
+        ((1_u64 << 63) as f64).to_be_bytes()
+    );
+    encoded((1_u64 << 53) + 1, oid::FLOAT8).unwrap_err();
+    assert_eq!(
+        encoded(u32::MAX, oid::FLOAT8).unwrap()[..4],
+        8_i32.to_be_bytes()
+    );
+    encoded(u32::MAX, oid::FLOAT4).unwrap_err();
+    assert_eq!(
+        encoded(u32::MAX - u32::MAX % 256, oid::FLOAT4).unwrap()[4..],
+        ((u32::MAX - u32::MAX % 256) as f32).to_be_bytes()
+    );
+}
+
+#[test]
+fn wrong_oid_rejected() {
+    let types = TypeRegistry::default();
+    encoded(1_i16, oid::OID).unwrap_err();
+    encoded(1_i32, oid::XID).unwrap_err();
+    encoded(1_i64, oid::XID8).unwrap_err();
+    encoded(1_u16, oid::OID).unwrap_err();
+    encoded(1_u32, oid::XID8).unwrap_err();
+    encoded(1_u64, oid::OID).unwrap_err();
+    encoded(1_u64, oid::MONEY).unwrap_err();
+    encoded(1_f32, oid::INT4).unwrap_err();
+    encoded(1_f32, oid::TEXT).unwrap_err();
+    encoded(1_f64, oid::INT8).unwrap_err();
+    encoded(1_f64, oid::MONEY).unwrap_err();
+
+    f32::from_binary(oid::FLOAT8, &1_f64.to_be_bytes(), &types).unwrap_err();
+    f32::from_text(oid::FLOAT8, b"1", &types).unwrap_err();
+    f32::from_binary(oid::MONEY, &1_i64.to_be_bytes(), &types).unwrap_err();
+    f64::from_binary(oid::MONEY, &1_i64.to_be_bytes(), &types).unwrap_err();
+    f64::from_text(oid::TEXT, b"1", &types).unwrap_err();
+    f64::from_binary(oid::OID, &1_u32.to_be_bytes(), &types).unwrap_err();
+    i64::from_binary(oid::FLOAT8, &1_f64.to_be_bytes(), &types).unwrap_err();
+    u32::from_binary(oid::XID8, &1_u64.to_be_bytes(), &types).unwrap_err();
+    u64::from_binary(oid::XID, &1_u32.to_be_bytes(), &types).unwrap_err();
+    i16::from_binary(oid::NUMERIC, &[0; 8], &types).unwrap_err();
+}
+
+#[test]
+fn float_binary_invalid_length() {
+    let types = TypeRegistry::default();
+    f32::from_binary(oid::FLOAT4, &[], &types).unwrap_err();
+    f32::from_binary(oid::FLOAT4, &[0; 3], &types).unwrap_err();
+    f32::from_binary(oid::FLOAT4, &[0; 5], &types).unwrap_err();
+    f32::from_binary(oid::INT2, &[0], &types).unwrap_err();
+    f32::from_binary(oid::INT4, &[0; 2], &types).unwrap_err();
+    f32::from_binary(oid::INT8, &[0; 4], &types).unwrap_err();
+    f32::from_binary(oid::NUMERIC, &[0; 7], &types).unwrap_err();
+    f64::from_binary(oid::FLOAT8, &[0; 4], &types).unwrap_err();
+    f64::from_binary(oid::FLOAT8, &[0; 9], &types).unwrap_err();
+    f64::from_binary(oid::FLOAT4, &[0; 8], &types).unwrap_err();
+    f64::from_binary(oid::INT2, &[0; 3], &types).unwrap_err();
+    f64::from_binary(oid::INT8, &[0; 7], &types).unwrap_err();
+    f64::from_binary(oid::NUMERIC, &[], &types).unwrap_err();
+}
+
+#[test]
+fn float_binary_special_values() {
+    let types = TypeRegistry::default();
+    for value in [
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        f32::from_bits(1),
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.0,
+    ] {
+        let as_f32 = f32::from_binary(oid::FLOAT4, &value.to_be_bytes(), &types).unwrap();
+        assert_eq!(as_f32.to_bits(), value.to_bits());
+        let as_f64 = f64::from_binary(oid::FLOAT4, &value.to_be_bytes(), &types).unwrap();
+        assert_eq!(as_f64.to_bits(), f64::from(value).to_bits());
+    }
+    assert!(
+        f32::from_binary(oid::FLOAT4, &f32::NAN.to_be_bytes(), &types)
+            .unwrap()
+            .is_nan()
+    );
+    assert!(
+        f64::from_binary(oid::FLOAT4, &f32::NAN.to_be_bytes(), &types)
+            .unwrap()
+            .is_nan()
+    );
+    for value in [f64::MAX, f64::MIN_POSITIVE, f64::from_bits(1), -0.0] {
+        assert_eq!(
+            f64::from_binary(oid::FLOAT8, &value.to_be_bytes(), &types)
+                .unwrap()
+                .to_bits(),
+            value.to_bits()
+        );
+    }
+}
+
+#[test]
+fn float_text_decode() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::NUMERIC] {
+        assert!(f32::from_text(target_oid, b"NaN", &types).unwrap().is_nan());
+        assert_eq!(
+            f32::from_text(target_oid, b"-Infinity", &types).unwrap(),
+            f32::NEG_INFINITY
+        );
+        assert_eq!(f32::from_text(target_oid, b"0.1", &types).unwrap(), 0.1_f32);
+    }
+    f32::from_text(oid::NUMERIC, b"1e39", &types).unwrap_err();
+    f32::from_text(oid::NUMERIC, b"-1e39", &types).unwrap_err();
+    for target_oid in [oid::FLOAT4, oid::FLOAT8, oid::NUMERIC] {
+        assert_eq!(
+            f64::from_text(target_oid, b"Infinity", &types).unwrap(),
+            f64::INFINITY
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"1.7976931348623157e308", &types).unwrap(),
+            f64::MAX
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"-0", &types).unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+    for bytes in [&b""[..], b"abc", b" 1", b"1 ", b"1.2.3", b"\xFF", b"1\x002"] {
+        for target_oid in [oid::FLOAT4, oid::NUMERIC] {
+            assert!(
+                f32::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+            assert!(
+                f64::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+        }
+        assert!(
+            f64::from_text(oid::FLOAT8, bytes, &types).is_err(),
+            "{:?}",
+            bytes
+        );
+    }
+}
+
+#[test]
+fn float_numeric_text_overflow() {
+    let types = TypeRegistry::default();
+    let huge = format!("1{}", "0".repeat(400));
+    f32::from_text(oid::NUMERIC, huge.as_bytes(), &types).unwrap_err();
+}
+
+#[test]
+fn f64_text_overflow() {
+    let types = TypeRegistry::default();
+    let huge = format!("1{}", "0".repeat(400));
+    let negative_huge = format!("-{}", huge);
+    for text in [
+        huge.as_str(),
+        negative_huge.as_str(),
+        "1e309",
+        "-1e309",
+        "1.8e308",
+        "-1.8e308",
+    ] {
+        let err = f64::from_text(oid::NUMERIC, text.as_bytes(), &types).unwrap_err();
+        assert!(
+            matches!(&err, Error::Decode(message) if message == "NUMERIC value overflows f64"),
+            "{} {:?}",
+            text,
+            err
+        );
+    }
+}
+
+#[test]
+fn f64_text_boundaries() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::NUMERIC, oid::FLOAT8] {
+        assert_eq!(
+            f64::from_text(target_oid, b"1.7976931348623157e308", &types)
+                .unwrap()
+                .to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"-1.7976931348623157e308", &types)
+                .unwrap()
+                .to_bits(),
+            f64::MIN.to_bits()
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"1.7976931348623157e+308", &types)
+                .unwrap()
+                .to_bits(),
+            f64::MAX.to_bits()
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"-1.7976931348623157e+308", &types)
+                .unwrap()
+                .to_bits(),
+            f64::MIN.to_bits()
+        );
+        assert!(f64::from_text(target_oid, b"NaN", &types).unwrap().is_nan());
+        assert_eq!(
+            f64::from_text(target_oid, b"Infinity", &types).unwrap(),
+            f64::INFINITY
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"-Infinity", &types).unwrap(),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"1e-400", &types)
+                .unwrap()
+                .to_bits(),
+            0.0_f64.to_bits()
+        );
+    }
+}
+
+#[test]
+fn float_integer_text_overflow() {
+    let types = TypeRegistry::default();
+    let huge = format!("1{}", "0".repeat(400));
+    for target_oid in [oid::INT2, oid::INT4, oid::INT8] {
+        for text in [huge.as_str(), "1e309", "Infinity", "inf"] {
+            f64::from_text(target_oid, text.as_bytes(), &types).unwrap_err();
+            f32::from_text(target_oid, text.as_bytes(), &types).unwrap_err();
+        }
+    }
+    for text in [huge.as_str(), "1e309", "-1e309"] {
+        f32::from_text(oid::NUMERIC, text.as_bytes(), &types).unwrap_err();
+        f64::from_text(oid::NUMERIC, text.as_bytes(), &types).unwrap_err();
+    }
+}
+
+#[test]
+fn f32_text_max() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::NUMERIC] {
+        assert_eq!(
+            f32::from_text(target_oid, b"3.4028235e+38", &types).unwrap(),
+            f32::MAX
+        );
+        assert_eq!(
+            f32::from_text(target_oid, b"-3.4028235e+38", &types).unwrap(),
+            f32::MIN
+        );
+    }
+    assert_eq!(
+        f32::from_text(
+            oid::NUMERIC,
+            b"340282350000000000000000000000000000000",
+            &types
+        )
+        .unwrap(),
+        f32::MAX
+    );
+}
+
+#[test]
+fn f32_numeric_text_rounding_boundary() {
+    let types = TypeRegistry::default();
+    assert_eq!(
+        f32::from_text(
+            oid::NUMERIC,
+            b"340282356779733661637539395458142568447",
+            &types
+        )
+        .unwrap(),
+        f32::MAX
+    );
+    assert_eq!(
+        f32::from_text(
+            oid::NUMERIC,
+            b"-340282356779733661637539395458142568447",
+            &types
+        )
+        .unwrap(),
+        f32::MIN
+    );
+    for text in [
+        "340282356779733661637539395458142568448",
+        "-340282356779733661637539395458142568448",
+        "1e100",
+        "-1e100",
+    ] {
+        assert!(
+            f32::from_text(oid::NUMERIC, text.as_bytes(), &types).is_err(),
+            "{}",
+            text
+        );
+    }
+}
+
+#[test]
+fn f32_text_special_values() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::NUMERIC] {
+        assert!(f32::from_text(target_oid, b"NaN", &types).unwrap().is_nan());
+        assert_eq!(
+            f32::from_text(target_oid, b"Infinity", &types).unwrap(),
+            f32::INFINITY
+        );
+        assert_eq!(
+            f32::from_text(target_oid, b"-Infinity", &types).unwrap(),
+            f32::NEG_INFINITY
+        );
+    }
+}
+
+#[test]
+fn f32_text_float4_output_forms() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::NUMERIC] {
+        assert_eq!(
+            f32::from_text(target_oid, b"1e-05", &types).unwrap(),
+            1e-5_f32
+        );
+        assert_eq!(
+            f32::from_text(target_oid, b"1e+20", &types).unwrap(),
+            1e20_f32
+        );
+        assert_eq!(
+            f32::from_text(target_oid, b"-0", &types).unwrap().to_bits(),
+            (-0.0_f32).to_bits()
+        );
+    }
+}
+
+#[test]
+fn f32_text_rejects_invalid_input() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::NUMERIC] {
+        for bytes in [&b"\xFF"[..], b"1\xFF", b"abc", b"", b"1.2.3"] {
+            assert!(
+                f32::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+        }
+    }
+    for target_oid in [oid::FLOAT8, oid::TEXT, oid::BOOL] {
+        f32::from_text(target_oid, b"1", &types).unwrap_err();
+    }
+}
+
+#[test]
+fn f64_text_max() {
+    let types = TypeRegistry::default();
+    assert_eq!(
+        f64::from_text(
+            oid::NUMERIC,
+            b"179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368",
+            &types
+        )
+        .unwrap(),
+        f64::MAX
+    );
+}
+
+#[test]
+fn f64_numeric_text_rounding_boundary() {
+    let types = TypeRegistry::default();
+    assert_eq!(
+        f64::from_text(
+            oid::NUMERIC,
+            b"179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791",
+            &types
+        )
+        .unwrap(),
+        f64::MAX
+    );
+    assert_eq!(
+        f64::from_text(
+            oid::NUMERIC,
+            b"-179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791",
+            &types
+        )
+        .unwrap(),
+        f64::MIN
+    );
+    for text in [
+        "179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792",
+        "-179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792",
+        "1e309",
+        "-1e309",
+    ] {
+        assert!(
+            f64::from_text(oid::NUMERIC, text.as_bytes(), &types).is_err(),
+            "{}",
+            text
+        );
+    }
+}
+
+#[test]
+fn f64_text_special_values() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::FLOAT8, oid::NUMERIC] {
+        assert!(f64::from_text(target_oid, b"NaN", &types).unwrap().is_nan());
+        assert_eq!(
+            f64::from_text(target_oid, b"Infinity", &types).unwrap(),
+            f64::INFINITY
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"-Infinity", &types).unwrap(),
+            f64::NEG_INFINITY
+        );
+    }
+}
+
+#[test]
+fn float_numeric_text_infinity_spellings() {
+    let types = TypeRegistry::default();
+    for (bytes, negative) in [
+        (&b"inf"[..], false),
+        (b"-inf", true),
+        (b"+Infinity", false),
+        (b"infinity", false),
+    ] {
+        assert_eq!(
+            f32::from_text(oid::NUMERIC, bytes, &types).unwrap(),
+            if negative {
+                f32::NEG_INFINITY
+            } else {
+                f32::INFINITY
+            },
+            "{:?}",
+            bytes
+        );
+        assert_eq!(
+            f64::from_text(oid::NUMERIC, bytes, &types).unwrap(),
+            if negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            "{:?}",
+            bytes
+        );
+    }
+}
+
+#[test]
+fn f64_text_float8_output_forms() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::FLOAT8, oid::NUMERIC] {
+        assert_eq!(
+            f64::from_text(target_oid, b"1e-05", &types).unwrap(),
+            1e-5_f64
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"1e+20", &types).unwrap(),
+            1e20_f64
+        );
+        assert_eq!(
+            f64::from_text(target_oid, b"-0", &types).unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+}
+
+#[test]
+fn f64_text_rejects_invalid_input() {
+    let types = TypeRegistry::default();
+    for target_oid in [oid::FLOAT4, oid::FLOAT8, oid::NUMERIC] {
+        for bytes in [&b"\xFF"[..], b"1\xFF", b"abc", b"", b"1.2.3"] {
+            assert!(
+                f64::from_text(target_oid, bytes, &types).is_err(),
+                "{:?}",
+                bytes
+            );
+        }
+    }
+    for target_oid in [oid::TEXT, oid::BOOL] {
+        f64::from_text(target_oid, b"1", &types).unwrap_err();
+    }
+}
+
+#[test]
+fn float_encode_float() {
+    for value in [
+        0.1_f32,
+        f32::MAX,
+        f32::from_bits(1),
+        -0.0,
+        f32::NEG_INFINITY,
+    ] {
+        assert_eq!(
+            encoded(value, oid::FLOAT4).unwrap(),
+            [&4_i32.to_be_bytes()[..], &value.to_be_bytes()].concat()
+        );
+        assert_eq!(
+            encoded(value, oid::FLOAT8).unwrap(),
+            [&8_i32.to_be_bytes()[..], &f64::from(value).to_be_bytes()].concat()
+        );
+    }
+    let nan = encoded(f32::NAN, oid::FLOAT8).unwrap();
+    assert!(f64::from_be_bytes(nan[4..].try_into().unwrap()).is_nan());
+    assert_eq!(
+        encoded(-0.0_f64, oid::FLOAT4).unwrap()[4..],
+        (-0.0_f32).to_be_bytes()
+    );
+    assert_eq!(
+        encoded(f64::from(f32::MAX), oid::FLOAT4).unwrap()[4..],
+        f32::MAX.to_be_bytes()
+    );
+    encoded(f64::MAX, oid::FLOAT4).unwrap_err();
+    encoded(f64::MIN, oid::FLOAT4).unwrap_err();
+}
+
+#[test]
+fn float_numeric_round_trip() {
+    let types = TypeRegistry::default();
+    for value in [
+        0.1_f64,
+        -123.45,
+        1e21,
+        f64::MAX,
+        f64::MIN,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        -0.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        let buf = encoded(value, oid::NUMERIC).unwrap();
+        let len = usize::try_from(i32::from_be_bytes(buf[0..4].try_into().unwrap())).unwrap();
+        assert_eq!(buf.len(), 4 + len);
+        assert_eq!(
+            f64::from_text(oid::NUMERIC, &buf[4..], &types)
+                .unwrap()
+                .to_bits(),
+            value.to_bits(),
+            "{:?}",
+            String::from_utf8_lossy(&buf[4..])
+        );
+    }
+    for value in [0.1_f32, -123.45, f32::MIN_POSITIVE, f32::from_bits(1), -0.0] {
+        let buf = encoded(value, oid::NUMERIC).unwrap();
+        assert_eq!(
+            f32::from_text(oid::NUMERIC, &buf[4..], &types)
+                .unwrap()
+                .to_bits(),
+            value.to_bits(),
+            "{:?}",
+            String::from_utf8_lossy(&buf[4..])
+        );
+    }
+    assert_eq!(encoded(f64::NAN, oid::NUMERIC).unwrap()[4..], *b"NaN");
+    assert_eq!(encoded(f32::NAN, oid::NUMERIC).unwrap()[4..], *b"NaN");
+    assert_eq!(
+        encoded(1e21_f64, oid::NUMERIC).unwrap()[4..],
+        *b"1000000000000000000000"
+    );
+}
+
+#[test]
+fn money_boundaries() {
+    let types = TypeRegistry::default();
+    for value in [i64::MIN, -1, 0, i64::MAX] {
+        let buf = encoded(value, oid::MONEY).unwrap();
+        assert_eq!(buf[..4], 8_i32.to_be_bytes());
+        assert_eq!(
+            i64::from_binary(oid::MONEY, &buf[4..], &types).unwrap(),
+            value
+        );
+    }
+    i64::from_binary(oid::MONEY, &[], &types).unwrap_err();
+    i64::from_binary(oid::MONEY, &[0; 9], &types).unwrap_err();
+}
+
+#[test]
+fn oid_family_invalid_input() {
+    let types = TypeRegistry::default();
+    for target_oid in REG_OIDS.into_iter().chain([oid::OID, oid::XID, oid::CID]) {
+        u32::from_binary(target_oid, &[], &types).unwrap_err();
+        u32::from_binary(target_oid, &[0; 3], &types).unwrap_err();
+        u32::from_binary(target_oid, &[0; 5], &types).unwrap_err();
+    }
+    for target_oid in [oid::OID, oid::XID, oid::CID] {
+        u32::from_text(target_oid, b"4294967296", &types).unwrap_err();
+        u32::from_text(target_oid, b"", &types).unwrap_err();
+        u32::from_text(target_oid, b"abc", &types).unwrap_err();
+        assert_eq!(u32::from_text(target_oid, b"0", &types).unwrap(), 0);
+    }
+    for target_oid in [oid::XID8, oid::OID8, oid::PG_LSN] {
+        u64::from_binary(target_oid, &[], &types).unwrap_err();
+        u64::from_binary(target_oid, &[0; 9], &types).unwrap_err();
+    }
+    for target_oid in [oid::XID8, oid::OID8] {
+        u64::from_text(target_oid, b"18446744073709551616", &types).unwrap_err();
+        u64::from_text(target_oid, b"-1", &types).unwrap_err();
+        assert_eq!(u64::from_text(target_oid, b"0", &types).unwrap(), 0);
+    }
+}
+
+#[test]
+fn oid_family_round_trip() {
+    let types = TypeRegistry::default();
+    for target_oid in REG_OIDS.into_iter().chain([oid::OID, oid::XID, oid::CID]) {
+        for value in [0_u32, 1, i32::MAX.cast_unsigned() + 1, u32::MAX] {
+            let buf = encoded(value, target_oid).unwrap();
+            assert_eq!(
+                u32::from_binary(target_oid, &buf[4..], &types).unwrap(),
+                value
+            );
+        }
+    }
+    for target_oid in [oid::XID8, oid::OID8, oid::PG_LSN] {
+        for value in [0_u64, 1, i64::MAX.cast_unsigned() + 1, u64::MAX] {
+            let buf = encoded(value, target_oid).unwrap();
+            assert_eq!(
+                u64::from_binary(target_oid, &buf[4..], &types).unwrap(),
+                value
+            );
+        }
+    }
 }

@@ -127,7 +127,12 @@ impl ToWireValue for BigDecimal {
     fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
         match target_oid {
             oid::NUMERIC => {
-                let text = self.to_string();
+                let scale = self.fractional_digit_count();
+                let text = if self.sign() == Sign::NoSign && scale > 0 {
+                    format!("0e-{}", scale)
+                } else {
+                    self.to_string()
+                };
                 buf.extend_from_slice(&(text.len() as i32).to_be_bytes());
                 buf.extend_from_slice(text.as_bytes());
                 Ok(())
