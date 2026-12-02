@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock};
 use crate::conversion::{FromRow, PgArray};
 use crate::error::{Error, Result};
 use crate::protocol::backend::query::{DataRow, FieldDescription};
-use crate::protocol::types::{Oid, oid};
+use crate::protocol::types::{FormatCode, Oid, oid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgType {
@@ -136,6 +136,20 @@ impl TypeRegistry {
         self.index_of(oid)
             .and_then(|index| self.wire_oids.get(index))
             .map_or(oid, |existing| existing.wire_oid)
+    }
+
+    /// Returns the preferred format code for a given OID.
+    ///
+    /// Most types use binary format for efficiency, but some types
+    /// (like NUMERIC) use text format because the binary encoding
+    /// is complex and text is equally efficient.
+    pub fn preferred_format(&self, oid: Oid) -> FormatCode {
+        match self.wire_oid(oid) {
+            oid::NUMERIC => FormatCode::Text,
+            // The text format uses the client encoding instead of <?xml encoding=".."?>
+            oid::XML => FormatCode::Text,
+            _ => FormatCode::Binary,
+        }
     }
 
     pub(crate) const LOAD_SQL: &'static str = "\

@@ -223,8 +223,11 @@ fn xml_encode() {
 
 #[test]
 fn xml_parameter_uses_text_format() {
-    use crate::protocol::types::{FormatCode, preferred_format};
-    assert!(matches!(preferred_format(oid::XML), FormatCode::Text));
+    use crate::protocol::types::FormatCode;
+    assert!(matches!(
+        TypeRegistry::default().preferred_format(oid::XML),
+        FormatCode::Text
+    ));
 }
 
 const MOOD: Oid = 20084;
@@ -313,5 +316,289 @@ fn other_dynamic_oids_are_rejected() {
         let mut buf = Vec::new();
         "happy".encode(oid, &mut buf, registry).unwrap_err();
         assert!(buf.is_empty());
+    }
+}
+
+#[test]
+fn text_format_decodes_any_oid() {
+    for registry in [&TypeRegistry::default(), &custom_types()] {
+        for oid in [
+            oid::INT4,
+            oid::NUMERIC,
+            oid::BYTEA,
+            oid::BOOL,
+            oid::TEXT_ARRAY,
+            POSITIVE,
+            MOOD,
+            UNREGISTERED,
+            0,
+            Oid::MAX,
+        ] {
+            assert_eq!(String::from_text(oid, b"{1,2}", registry).unwrap(), "{1,2}");
+            assert_eq!(<&str>::from_text(oid, b"{1,2}", registry).unwrap(), "{1,2}");
+            assert_eq!(String::from_text(oid, b"", registry).unwrap(), "");
+            <&str>::from_text(oid, &[b'a', 0xff], registry).unwrap_err();
+            String::from_text(oid, &[0xc3], registry).unwrap_err();
+        }
+    }
+}
+
+#[test]
+fn binary_decode_of_each_builtin_text_type() {
+    let text = "abc\u{e9}  ".as_bytes();
+    for oid in [oid::TEXT, oid::VARCHAR, oid::BPCHAR, oid::NAME] {
+        assert_eq!(
+            <&str>::from_binary(oid, text, &TypeRegistry::default())
+                .unwrap()
+                .as_bytes(),
+            text
+        );
+        assert_eq!(
+            String::from_binary(oid, text, &TypeRegistry::default())
+                .unwrap()
+                .as_bytes(),
+            text
+        );
+        assert_eq!(
+            <&str>::from_binary(oid, b"", &TypeRegistry::default()).unwrap(),
+            ""
+        );
+        assert_eq!(
+            String::from_binary(oid, b"\x01{}", &TypeRegistry::default()).unwrap(),
+            "\u{1}{}"
+        );
+        <&str>::from_binary(oid, &[0xe9], &TypeRegistry::default()).unwrap_err();
+        String::from_binary(oid, &[b'a', 0xc3], &TypeRegistry::default()).unwrap_err();
+    }
+}
+
+#[test]
+fn binary_decode_rejects_other_builtin_oids() {
+    for registry in [&TypeRegistry::default(), &custom_types()] {
+        for oid in [
+            oid::NUMERIC,
+            oid::BYTEA,
+            oid::BOOL,
+            oid::INT8,
+            oid::UUID,
+            oid::TEXT_ARRAY,
+            oid::VOID,
+            0,
+            Oid::MAX,
+        ] {
+            String::from_binary(oid, b"text", registry).unwrap_err();
+            <&str>::from_binary(oid, b"text", registry).unwrap_err();
+            String::from_binary(oid, b"", registry).unwrap_err();
+            <&str>::from_binary(oid, b"", registry).unwrap_err();
+        }
+    }
+}
+
+#[test]
+fn encode_to_each_builtin_text_type() {
+    let text = "abc\u{e9}  ";
+    for target_oid in [
+        oid::TEXT,
+        oid::VARCHAR,
+        oid::BPCHAR,
+        oid::NAME,
+        oid::JSON,
+        oid::NUMERIC,
+        oid::XML,
+    ] {
+        let mut buf = b"xy".to_vec();
+        text.encode(target_oid, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(
+            buf,
+            [b"xy\x00\x00\x00\x07".as_slice(), text.as_bytes()].concat()
+        );
+
+        let mut owned = b"xy".to_vec();
+        String::from(text)
+            .encode(target_oid, &mut owned, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(owned, buf);
+
+        let mut empty = Vec::new();
+        "".encode(target_oid, &mut empty, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(empty, [0, 0, 0, 0]);
+    }
+}
+
+#[test]
+fn encode_empty_with_version() {
+    for target_oid in [oid::JSONB, oid::JSONPATH] {
+        let mut buf = Vec::new();
+        "".encode(target_oid, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(buf, [0, 0, 0, 1, 1]);
+        assert_eq!(
+            <&str>::from_binary(target_oid, &buf[4..], &TypeRegistry::default()).unwrap(),
+            ""
+        );
+
+        buf.clear();
+        "\u{e9}"
+            .encode(target_oid, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(buf, [0, 0, 0, 3, 1, 0xc3, 0xa9]);
+    }
+}
+
+#[test]
+fn encode_rejects_other_builtin_oids() {
+    for registry in [&TypeRegistry::default(), &custom_types()] {
+        for target_oid in [
+            oid::INT4,
+            oid::BYTEA,
+            oid::BOOL,
+            oid::UUID,
+            oid::TEXT_ARRAY,
+            oid::VOID,
+            0,
+            Oid::MAX,
+        ] {
+            let mut buf = b"xy".to_vec();
+            let error = "1".encode(target_oid, &mut buf, registry).unwrap_err();
+            assert!(matches!(error, Error::Encode(_)), "{error:?}");
+            String::from("1")
+                .encode(target_oid, &mut buf, registry)
+                .unwrap_err();
+            Some("1")
+                .encode(target_oid, &mut buf, registry)
+                .unwrap_err();
+            assert_eq!(buf, b"xy");
+        }
+    }
+}
+
+#[test]
+fn option_and_reference_encode() {
+    let mut buf = Vec::new();
+    None::<&str>
+        .encode(oid::TEXT, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    None::<String>
+        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    assert_eq!(buf, [0xff; 8]);
+
+    buf.clear();
+    Some("a")
+        .encode(oid::JSONB, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    (&&String::from("b"))
+        .encode(oid::VARCHAR, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    assert_eq!(buf, [0, 0, 0, 2, 1, b'a', 0, 0, 0, 1, b'b']);
+}
+
+#[test]
+fn natural_oid_is_text() {
+    for registry in [&TypeRegistry::default(), &custom_types()] {
+        assert_eq!(<str>::natural_oid(registry), Some(oid::TEXT));
+        assert_eq!(<&str>::natural_oid(registry), Some(oid::TEXT));
+        assert_eq!(String::natural_oid(registry), Some(oid::TEXT));
+        assert_eq!(<Option<String>>::natural_oid(registry), Some(oid::TEXT));
+        assert_eq!(<Option<&str>>::natural_oid(registry), Some(oid::TEXT));
+    }
+}
+
+const SHORT_NAME: Oid = 20089;
+const NICKNAME: Oid = 20090;
+const PATH_DOMAIN: Oid = 20091;
+const PRICE: Oid = 20092;
+const OWN_BASE: Oid = 20093;
+const MOODS: Oid = 20094;
+const BEST_MOOD: Oid = 20095;
+const HSTORE: Oid = 20096;
+const TAGS: Oid = 20097;
+
+fn nested_types() -> TypeRegistry {
+    [
+        (MOOD, "mood", PgTypeKind::Enum),
+        (
+            SHORT_NAME,
+            "short_name",
+            PgTypeKind::Domain { base: oid::VARCHAR },
+        ),
+        (
+            NICKNAME,
+            "nickname",
+            PgTypeKind::Domain { base: SHORT_NAME },
+        ),
+        (
+            PATH_DOMAIN,
+            "path",
+            PgTypeKind::Domain {
+                base: oid::JSONPATH,
+            },
+        ),
+        (PRICE, "price", PgTypeKind::Domain { base: oid::NUMERIC }),
+        (OWN_BASE, "own_base", PgTypeKind::Domain { base: OWN_BASE }),
+        (MOODS, "_mood", PgTypeKind::Array { element: MOOD }),
+        (BEST_MOOD, "best_mood", PgTypeKind::Domain { base: MOOD }),
+        (HSTORE, "hstore", PgTypeKind::Base),
+        (TAGS, "tags", PgTypeKind::Domain { base: HSTORE }),
+    ]
+    .into_iter()
+    .map(|(oid, name, kind)| crate::type_registry::PgType {
+        oid,
+        schema: "public".into(),
+        name: name.into(),
+        kind,
+        same_wire_format_as: None,
+    })
+    .collect()
+}
+
+#[test]
+fn registered_domain_chain_decodes_and_encodes() {
+    let types = nested_types();
+    for oid in [SHORT_NAME, NICKNAME, BEST_MOOD] {
+        assert_eq!(String::from_binary(oid, b"", &types).unwrap(), "");
+        assert_eq!(<&str>::from_binary(oid, b"bob ", &types).unwrap(), "bob ");
+        <&str>::from_binary(oid, &[0xff], &types).unwrap_err();
+        String::from_binary(oid, &[0xff], &types).unwrap_err();
+
+        let mut buf = b"xy".to_vec();
+        "bob".encode(oid, &mut buf, &types).unwrap();
+        assert_eq!(buf, b"xy\x00\x00\x00\x03bob");
+    }
+
+    assert_eq!(
+        String::from_binary(PATH_DOMAIN, b"\x01$.a", &types).unwrap(),
+        "$.a"
+    );
+    let mut buf = Vec::new();
+    "$.a".encode(PATH_DOMAIN, &mut buf, &types).unwrap();
+    assert_eq!(buf, [0, 0, 0, 4, 1, b'$', b'.', b'a']);
+}
+
+#[test]
+fn registered_domain_keeps_the_rules_of_its_base() {
+    let types = custom_types();
+    String::from_binary(JSONB_DOMAIN, b"", &types).unwrap_err();
+    <&str>::from_binary(JSONB_DOMAIN, b"{}", &types).unwrap_err();
+    String::from_binary(JSONB_DOMAIN, b"\x02{}", &types).unwrap_err();
+
+    let nested = nested_types();
+    <&str>::from_binary(PATH_DOMAIN, b"$.a", &nested).unwrap_err();
+    String::from_binary(PRICE, b"12.50", &nested).unwrap_err();
+    <&str>::from_binary(PRICE, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 12], &nested).unwrap_err();
+}
+
+#[test]
+fn registered_types_without_a_text_wire_format_are_rejected() {
+    let types = nested_types();
+    for oid in [OWN_BASE, MOODS, HSTORE, TAGS] {
+        String::from_binary(oid, b"happy", &types).unwrap_err();
+        <&str>::from_binary(oid, b"happy", &types).unwrap_err();
+        let mut buf = b"xy".to_vec();
+        let error = "happy".encode(oid, &mut buf, &types).unwrap_err();
+        assert!(matches!(error, Error::Encode(_)), "{error:?}");
+        assert_eq!(buf, b"xy");
     }
 }

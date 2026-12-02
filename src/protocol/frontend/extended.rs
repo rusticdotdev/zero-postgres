@@ -3,7 +3,7 @@
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::Result;
 use crate::protocol::codec::MessageBuilder;
-use crate::protocol::types::{FormatCode, Oid, preferred_format};
+use crate::protocol::types::{FormatCode, Oid};
 
 /// Write a Parse message to create a prepared statement.
 ///
@@ -31,7 +31,7 @@ pub fn write_parse(buf: &mut Vec<u8>, name: &str, query: &str, param_oids: &[Oid
 /// - `params`: Parameter values (tuple of ToValue types)
 /// - `target_oids`: Target OIDs for encoding parameters
 ///
-/// Uses per-parameter format codes based on `preferred_format()`:
+/// Uses per-parameter format codes based on `TypeRegistry::preferred_format()`:
 /// - NUMERIC uses text format (0)
 /// - All other types use binary format (1)
 pub fn write_bind<P: ToParams>(
@@ -67,7 +67,7 @@ pub fn write_bind<P: ToParams>(
     let param_count = params.param_count();
     msg.write_i16(param_count as i16);
     for &oid in target_oids {
-        msg.write_i16(preferred_format(oid) as i16);
+        msg.write_i16(types.preferred_format(oid) as i16);
     }
 
     // Parameter values (count + length-prefixed data)

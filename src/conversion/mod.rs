@@ -97,7 +97,7 @@ pub trait ToWireValue {
     /// This allows flexible encoding: an i64 can encode as INT2, INT4, or INT8
     /// depending on what the server expects (with overflow checking).
     ///
-    /// The format (text vs binary) is determined by `preferred_format(target_oid)`:
+    /// The format (text vs binary) is determined by `TypeRegistry::preferred_format(target_oid)`:
     /// - NUMERIC uses text format (decimal string representation)
     /// - All other types use binary format
     ///
