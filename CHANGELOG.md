@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.12.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.11.0...v0.12.0) - 2026-12-02
+
+### <!-- 0 -->New features
+- [**breaking**] add TypeRegistry for custom PostgreSQL types ([#98](https://github.com/rusticdotdev/zero-postgres/pull/98))
+- add with-fraction
+- add with-bigdecimal
+- add oid, reg*, xid, cid, xid8, oid8 and pg_lsn conversions for u32 and u64
+- decode any type as str and String in text format
+- add unit conversion for void
+- add PgArray conversion for array types
+- add xml and numeric conversions for str and String
+- add money conversion for i64
+- add bit and varbit conversions and the with-bitvec feature
+- add PgRange::full
+- add range type conversions
+- add macaddr, macaddr8, inet and cidr conversions
+- [**breaking**] add ReportedParameters and update it on ParameterStatus
+- [**breaking**] extend type conversions and reject lossy ones
+
+### <!-- 1 -->Bug fixes
+- correct NUMERIC conversions for f32, f64, Decimal and BigDecimal
+- [**breaking**] bind str to numeric and xml domains in text format
+- reject numeric values that do not fit in rust_decimal::Decimal instead of losing precision
+- sync the built-in OID constants with PostgreSQL 19
+- remove the natural OID of [u8; 6], [u8; 8] and (IpAddr, u8)
+
+### <!-- 3 -->Documentation
+- explain PgEnum, TypeRegistry, custom types
+- add with-bitvec
+- add plans for type conversion
+- document the auth-gss feature flag
+
+### <!-- 9 -->Other
+- test: add edge cases for type conversions and PgEnum derive
+- refactor: rename conversion/decimal.rs to rust_decimal.rs
+
 ## [v0.11.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.10.0...v0.11.0) - 2026-11-26
 
 ### Summary
