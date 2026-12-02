@@ -150,6 +150,24 @@ enum StrictMood {
     Happy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PgEnum)]
+#[pg_enum(name = "split")]
+#[pg_enum(case = "kebab-case")]
+#[pg_enum(strict = false)]
+enum SplitAttributes {
+    InProgress,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PgEnum)]
+#[pg_enum(case = "snake_case")]
+#[repr(u8)]
+enum HTTPStatus {
+    NotFound = 44,
+    IOError = 5,
+    A = 1,
+}
+
 fn enum_type(oid: Oid, schema: &str, name: &str) -> PgType {
     PgType {
         oid,
@@ -847,5 +865,47 @@ fn strict_true_behaves_like_default() -> Result<(), Error> {
     assert_decode_error::<StrictMood>(MOOD_OID, b"Happy", &empty);
     assert_encode_error(&StrictMood::Happy, MOOD_OID, &empty);
     assert_eq!(StrictMood::natural_oid(&empty), None);
+    Ok(())
+}
+
+#[test]
+fn attributes_split_over_several_pg_enum_attributes() -> Result<(), Error> {
+    assert_labels(
+        "split",
+        &[
+            (SplitAttributes::InProgress, b"in-progress".as_slice()),
+            (SplitAttributes::Done, b"done"),
+        ],
+    )?;
+    let empty = TypeRegistry::default();
+    assert_eq!(
+        SplitAttributes::from_binary(oid::TEXT, b"done", &empty)?,
+        SplitAttributes::Done
+    );
+    assert_eq!(
+        encoded(&SplitAttributes::InProgress, oid::TEXT, &empty)?,
+        length_prefixed(b"in-progress")
+    );
+    Ok(())
+}
+
+#[test]
+fn acronyms_split_before_every_uppercase_letter() -> Result<(), Error> {
+    assert_labels(
+        "h_t_t_p_status",
+        &[
+            (HTTPStatus::NotFound, b"not_found".as_slice()),
+            (HTTPStatus::IOError, b"i_o_error"),
+            (HTTPStatus::A, b"a"),
+        ],
+    )?;
+    let types = registry_of(&[(CASED_OID, "http_status")]);
+    assert_eq!(HTTPStatus::natural_oid(&types), None);
+    assert_decode_error::<HTTPStatus>(CASED_OID, b"not_found", &types);
+
+    let types = registry_of(&[(CASED_OID, "h_t_t_p_status")]);
+    assert_decode_error::<HTTPStatus>(CASED_OID, b"io_error", &types);
+    assert_decode_error::<HTTPStatus>(CASED_OID, b"44", &types);
+    assert_decode_error::<HTTPStatus>(CASED_OID, &[44], &types);
     Ok(())
 }

@@ -373,3 +373,109 @@ fn inet_roundtrip() {
 fn inet_natural_oid() {
     assert_eq!(<(IpAddr, u8)>::natural_oid(&TypeRegistry::default()), None);
 }
+
+#[test]
+fn macaddr_text_non_ascii() {
+    <[u8; 6]>::from_text(
+        oid::MACADDR,
+        b"\xff\xff:00:2b:01:02:03",
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    <[u8; 8]>::from_text(
+        oid::MACADDR8,
+        b"08:00:2b:01:02:03:04:\xc3\xa9",
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    <[u8; 6]>::from_binary(oid::MACADDR, &[], &TypeRegistry::default()).unwrap_err();
+}
+
+#[test]
+fn inet_text_rejects_non_utf8_and_zone() {
+    <(IpAddr, u8)>::from_text(oid::INET, b"\xff.0.0.1", &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"fe80::1%eth0", &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"10.0.0.1/8/8", &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::CIDR, b"10.0.0.0/33", &TypeRegistry::default()).unwrap_err();
+}
+
+#[test]
+fn inet_binary_prefix_length_boundaries_and_is_cidr_flag() {
+    assert_eq!(
+        <(IpAddr, u8)>::from_binary(
+            oid::INET,
+            &[2, 32, 1, 4, 10, 0, 0, 1],
+            &TypeRegistry::default()
+        )
+        .unwrap(),
+        (ipv4(10, 0, 0, 1), 32)
+    );
+    assert_eq!(
+        <(IpAddr, u8)>::from_binary(
+            oid::CIDR,
+            &[2, 0, 0, 4, 0, 0, 0, 0],
+            &TypeRegistry::default()
+        )
+        .unwrap(),
+        (ipv4(0, 0, 0, 0), 0)
+    );
+    let mut bytes = vec![3, 128, 1, 16];
+    bytes.extend_from_slice(&"::1".parse::<Ipv6Addr>().unwrap().octets());
+    assert_eq!(
+        <(IpAddr, u8)>::from_binary(oid::CIDR, &bytes, &TypeRegistry::default()).unwrap(),
+        (ipv6("::1"), 128)
+    );
+}
+
+#[test]
+fn inet_binary_family_and_address_length_mismatch() {
+    <(IpAddr, u8)>::from_binary(
+        oid::INET,
+        &[3, 24, 0, 4, 192, 168, 1, 5],
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+    let mut bytes = vec![2, 24, 0, 4];
+    bytes.extend_from_slice(&[0; 16]);
+    <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &[2, 24, 0, 4], &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &[2, 24, 0], &TypeRegistry::default()).unwrap_err();
+}
+
+#[test]
+fn cidr_encode_invalid_prefix_length() {
+    let mut buf = Vec::new();
+    (ipv4(0, 0, 0, 0), 33_u8)
+        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    (ipv6("::"), 129_u8)
+        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    (ipv6("::"), u8::MAX)
+        .encode(oid::INET, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn cidr_roundtrip() {
+    for value in [
+        (ipv4(10, 0, 0, 0), 8_u8),
+        (ipv4(10, 1, 2, 3), 32),
+        (ipv4(0, 0, 0, 0), 0),
+        (ipv6("2001:db8::1"), 128),
+        (ipv6("::"), 0),
+        (ipv6("ff00::"), 8),
+    ] {
+        let mut buf = vec![0xAA];
+        value
+            .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(buf[0], 0xAA);
+        assert_eq!(buf[7], 1);
+        assert_eq!(
+            <(IpAddr, u8)>::from_binary(oid::CIDR, &buf[5..], &TypeRegistry::default()).unwrap(),
+            value
+        );
+    }
+}

@@ -638,3 +638,163 @@ fn range_without_a_built_in_range_type_has_no_natural_oid() {
         None
     );
 }
+
+#[test]
+fn range_encode_widens_i16_bounds_to_int4() {
+    let buf = encoded(1_i16..5, oid::INT4RANGE);
+    assert_eq!(buf[..4], 17_i32.to_be_bytes());
+    assert_eq!(buf[4], FLAG_LOWER_INCLUDED);
+    assert_eq!(buf[5..13], int4(1));
+    assert_eq!(buf[13..], int4(5));
+}
+
+#[test]
+fn pg_range_binary_ignores_unknown_flags() {
+    let decode = |bytes: &[u8]| {
+        PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &TypeRegistry::default()).unwrap()
+    };
+    assert_eq!(
+        decode(&binary(
+            0x80 | 0x20 | FLAG_LOWER_INCLUDED,
+            &[&int4(1), &int4(5)]
+        )),
+        non_empty(Bound::Included(1), Bound::Excluded(5))
+    );
+    assert_eq!(
+        decode(&binary(
+            FLAG_LOWER_UNBOUNDED | FLAG_LOWER_INCLUDED | FLAG_UPPER_UNBOUNDED | FLAG_UPPER_INCLUDED,
+            &[]
+        )),
+        non_empty(Bound::Unbounded, Bound::Unbounded)
+    );
+    assert_eq!(
+        decode(&binary(FLAG_EMPTY | FLAG_LOWER_INCLUDED, &[])),
+        PgRange::Empty
+    );
+}
+
+#[test]
+fn pg_range_binary_bound_of_wrong_width() {
+    let decode =
+        |bytes: &[u8]| PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &TypeRegistry::default());
+    decode(&binary(
+        FLAG_LOWER_INCLUDED,
+        &[&[0, 0, 0, 2, 0, 1], &int4(5)],
+    ))
+    .unwrap_err();
+    decode(&binary(FLAG_LOWER_INCLUDED, &[&int4(1), &int8(5)])).unwrap_err();
+    decode(&binary(
+        FLAG_LOWER_INCLUDED | FLAG_UPPER_UNBOUNDED,
+        &[&[0, 0, 0, 0]],
+    ))
+    .unwrap_err();
+}
+
+const TEXT_RANGE: Oid = 20086;
+
+fn text_range_types() -> TypeRegistry {
+    [crate::type_registry::PgType {
+        oid: TEXT_RANGE,
+        schema: "public".into(),
+        name: "textrange".into(),
+        kind: PgTypeKind::Range { subtype: oid::TEXT },
+        same_wire_format_as: None,
+    }]
+    .into_iter()
+    .collect()
+}
+
+#[test]
+fn registered_range_over_text_subtype() {
+    let types = text_range_types();
+    let decode =
+        |text: &'static [u8]| PgRange::<&str>::from_text(TEXT_RANGE, text, &types).unwrap();
+    assert_eq!(
+        decode(br#"["a,b","")"#),
+        non_empty(Bound::Included("a,b"), Bound::Excluded(""))
+    );
+    assert_eq!(
+        decode(b"[a,)"),
+        non_empty(Bound::Included("a"), Bound::Unbounded)
+    );
+    assert_eq!(
+        decode(br#"(,"x y"]"#),
+        non_empty(Bound::Unbounded, Bound::Included("x y"))
+    );
+
+    let range = non_empty(Bound::Included("a"), Bound::Excluded("bc"));
+    let mut buf = Vec::new();
+    range.encode(TEXT_RANGE, &mut buf, &types).unwrap();
+    assert_eq!(
+        buf,
+        [
+            0,
+            0,
+            0,
+            12,
+            FLAG_LOWER_INCLUDED,
+            0,
+            0,
+            0,
+            1,
+            b'a',
+            0,
+            0,
+            0,
+            2,
+            b'b',
+            b'c'
+        ]
+    );
+    assert_eq!(
+        PgRange::<&str>::from_binary(TEXT_RANGE, &buf[4..], &types).unwrap(),
+        range
+    );
+
+    buf.clear();
+    ("b".."a").encode(TEXT_RANGE, &mut buf, &types).unwrap_err();
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn registered_range_allows_the_largest_integer() {
+    let types = custom_range_types();
+    let mut buf = Vec::new();
+    (1_i32..=i32::MAX)
+        .encode(CUSTOM_RANGE, &mut buf, &types)
+        .unwrap();
+    assert_eq!(buf[4], FLAG_LOWER_INCLUDED | FLAG_UPPER_INCLUDED);
+    assert_eq!(buf[13..], int4(i32::MAX));
+}
+
+#[test]
+fn registry_entry_that_is_not_a_range_is_rejected() {
+    for kind in [
+        PgTypeKind::Enum,
+        PgTypeKind::Array { element: oid::INT4 },
+        PgTypeKind::Multirange {
+            range: oid::INT4RANGE,
+        },
+    ] {
+        let types: TypeRegistry = [crate::type_registry::PgType {
+            oid: CUSTOM_RANGE,
+            schema: "public".into(),
+            name: "notarange".into(),
+            kind,
+            same_wire_format_as: None,
+        }]
+        .into_iter()
+        .collect();
+        let mut buf = Vec::new();
+        PgRange::<i32>::Empty
+            .encode(CUSTOM_RANGE, &mut buf, &types)
+            .unwrap_err();
+        (1_i32..5)
+            .encode(CUSTOM_RANGE, &mut buf, &types)
+            .unwrap_err();
+        assert!(buf.is_empty());
+        PgRange::<i32>::from_binary(CUSTOM_RANGE, &[FLAG_EMPTY], &types).unwrap_err();
+        PgRange::<i32>::from_text(CUSTOM_RANGE, b"empty", &types).unwrap_err();
+        <Range<i32>>::from_text(CUSTOM_RANGE, b"[1,5)", &types).unwrap_err();
+    }
+}

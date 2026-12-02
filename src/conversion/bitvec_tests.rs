@@ -145,3 +145,64 @@ fn bitvec_roundtrip() {
         bits
     );
 }
+
+#[test]
+fn bitvec_encode_unspecified_oid() {
+    let mut buf = Vec::new();
+    eleven_bits()
+        .encode(0, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    eleven_bits()
+        .as_bitslice()
+        .encode(oid::TEXT, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn bitvec_binary_ignores_padding_bits() {
+    assert_eq!(
+        BitVec::<u8, Msb0>::from_binary(
+            oid::VARBIT,
+            &[0, 0, 0, 11, 0xB3, 0xBF],
+            &TypeRegistry::default()
+        )
+        .unwrap(),
+        eleven_bits()
+    );
+    assert_eq!(
+        <&BitSlice<u8, Msb0>>::from_binary(
+            oid::BIT,
+            &[0, 0, 0, 11, 0xB3, 0xBF],
+            &TypeRegistry::default()
+        )
+        .unwrap(),
+        eleven_bits()
+    );
+}
+
+#[test]
+fn bitvec_roundtrip_at_every_length_and_offset() {
+    let storage: BitVec<u8, Msb0> = (0..26).map(|index| index % 3 == 0).collect();
+    for start in 0..9 {
+        for end in start..storage.len() {
+            let bits = &storage[start..end];
+            let buf = encoded(bits, oid::VARBIT);
+            assert_eq!(buf[4..8], ((end - start) as u32).to_be_bytes());
+            assert_eq!(
+                BitVec::<u8, Msb0>::from_binary(oid::VARBIT, &buf[4..], &TypeRegistry::default())
+                    .unwrap(),
+                bits
+            );
+            let digits: Vec<u8> = bits
+                .iter()
+                .map(|bit| if *bit { b'1' } else { b'0' })
+                .collect();
+            assert_eq!(
+                BitVec::<u8, Msb0>::from_text(oid::VARBIT, &digits, &TypeRegistry::default())
+                    .unwrap(),
+                bits
+            );
+        }
+    }
+}

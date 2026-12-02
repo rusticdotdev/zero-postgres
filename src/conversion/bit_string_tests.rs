@@ -155,3 +155,28 @@ fn bit_string_roundtrip() {
         value
     );
 }
+
+#[test]
+fn bit_string_at_byte_boundaries() {
+    for (digits, bytes) in [
+        (&b"1"[..], &[0x80_u8][..]),
+        (b"1111111", &[0xFE]),
+        (b"10000001", &[0x81]),
+        (b"100000001", &[0x80, 0x80]),
+        (b"1111111111111111", &[0xFF, 0xFF]),
+        (b"00000000000000001", &[0x00, 0x00, 0x80]),
+    ] {
+        let bit_length = digits.len() as u32;
+        assert_eq!(
+            <(Vec<u8>, u32)>::from_text(oid::BIT, digits, &TypeRegistry::default()).unwrap(),
+            (bytes.to_vec(), bit_length)
+        );
+        let buf = encoded((bytes, bit_length), oid::BIT);
+        assert_eq!(buf[..4], ((4 + bytes.len()) as i32).to_be_bytes());
+        assert_eq!(buf[4..8], bit_length.to_be_bytes());
+        assert_eq!(
+            <(&[u8], u32)>::from_binary(oid::BIT, &buf[4..], &TypeRegistry::default()).unwrap(),
+            (bytes, bit_length)
+        );
+    }
+}

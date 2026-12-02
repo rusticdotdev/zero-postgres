@@ -361,3 +361,119 @@ fn array_without_a_built_in_array_type_has_no_natural_oid() {
         None
     );
 }
+
+#[test]
+fn registry_entry_that_is_not_an_array_is_rejected() {
+    let types = mood_types();
+    let array = PgArray::new(&[1], &[1], vec!["sad"]).unwrap();
+    let mut buf = Vec::new();
+    array.encode(MOOD, &mut buf, &types).unwrap_err();
+    assert!(buf.is_empty());
+    PgArray::<&str>::from_text(MOOD, b"{sad}", &types).unwrap_err();
+}
+
+const EMAIL: Oid = 20090;
+const EMAIL_ARRAY: Oid = 20091;
+
+fn email_types() -> TypeRegistry {
+    [
+        (EMAIL, "email", PgTypeKind::Domain { base: oid::TEXT }),
+        (EMAIL_ARRAY, "_email", PgTypeKind::Array { element: EMAIL }),
+    ]
+    .into_iter()
+    .map(|(oid, name, kind)| crate::type_registry::PgType {
+        oid,
+        schema: "public".into(),
+        name: name.into(),
+        kind,
+        same_wire_format_as: None,
+    })
+    .collect()
+}
+
+#[test]
+fn registered_array_of_text_domain_round_trips() {
+    let types = email_types();
+    let array = PgArray::new(&[2], &[1], vec![Some("a@b"), None]).unwrap();
+    let mut buf = Vec::new();
+    array.encode(EMAIL_ARRAY, &mut buf, &types).unwrap();
+    let mut expected = words(&[31, 1, 1, EMAIL as i32, 2, 1, 3]);
+    expected.extend_from_slice(b"a@b");
+    expected.extend_from_slice(&words(&[-1]));
+    assert_eq!(buf, expected);
+    assert_eq!(
+        PgArray::<Option<&str>>::from_binary(EMAIL_ARRAY, &buf[4..], &types).unwrap(),
+        array
+    );
+    assert_eq!(
+        PgArray::<Option<String>>::from_text(EMAIL_ARRAY, b"{a@b,NULL}", &types)
+            .unwrap()
+            .into_elements(),
+        vec![Some("a@b".to_owned()), None]
+    );
+    PgArray::<&str>::from_binary(EMAIL_ARRAY, &buf[4..], &TypeRegistry::default()).unwrap_err();
+}
+
+#[test]
+fn from_binary_accepts_six_dimensions_and_zero_length_axes() {
+    let mut six_dimensions = vec![6, 0, 23];
+    six_dimensions.extend([1, 1].repeat(6));
+    six_dimensions.extend([4, 7]);
+    let array = PgArray::<i32>::from_binary(
+        oid::INT4_ARRAY,
+        &words(&six_dimensions),
+        &TypeRegistry::default(),
+    )
+    .unwrap();
+    assert_eq!(array, PgArray::new(&[1; 6], &[1; 6], vec![7]).unwrap());
+
+    let zero_length_axis = PgArray::new(&[2, 0], &[1, 1], Vec::<i32>::new()).unwrap();
+    let buf = encoded(&zero_length_axis, oid::INT4_ARRAY);
+    assert_eq!(buf, words(&[28, 2, 0, 23, 2, 1, 0, 1]));
+    assert_eq!(
+        PgArray::<i32>::from_binary(oid::INT4_ARRAY, &buf[4..], &TypeRegistry::default()).unwrap(),
+        zero_length_axis
+    );
+
+    PgArray::<i32>::from_binary(
+        oid::INT4_ARRAY,
+        &words(&[0, 0, 23, 4, 7]),
+        &TypeRegistry::default(),
+    )
+    .unwrap_err();
+}
+
+#[test]
+fn from_text_accepts_six_dimensions_and_any_case_null() {
+    let array = PgArray::<i32>::from_text(
+        oid::INT4_ARRAY,
+        b"[0:0][0:0][0:0][0:0][0:0][0:0]={{{{{{7}}}}}}",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
+    assert_eq!(array, PgArray::new(&[1; 6], &[0; 6], vec![7]).unwrap());
+
+    let nulls = PgArray::<Option<i32>>::from_text(
+        oid::INT4_ARRAY,
+        b"{null,NuLl,1}",
+        &TypeRegistry::default(),
+    )
+    .unwrap();
+    assert_eq!(nulls.elements(), &[None, None, Some(1)]);
+}
+
+#[test]
+fn from_text_rejects_malformed_bounds() {
+    for malformed in [
+        &b"[1:1][1:1][1:1][1:1][1:1][1:1][1:1]={{{{{{{1}}}}}}}"[..],
+        b"[1:2={1,2}",
+        b"[1]={1}",
+        b"[99999999999:99999999999]={1}",
+        b"[1:1]",
+        b"[1:1]=",
+        b"[1:1]x{1}",
+    ] {
+        PgArray::<i32>::from_text(oid::INT4_ARRAY, malformed, &TypeRegistry::default())
+            .unwrap_err();
+    }
+}

@@ -88,3 +88,142 @@ fn bytea_escape_all_bytes() {
         original
     );
 }
+
+#[test]
+fn bytea_hex_any_case_and_empty() {
+    assert_eq!(
+        Vec::<u8>::from_text(oid::BYTEA, b"\\xdeadBEef00ff", &TypeRegistry::default()).unwrap(),
+        [0xde, 0xad, 0xbe, 0xef, 0x00, 0xff]
+    );
+    assert_eq!(
+        Vec::<u8>::from_text(oid::BYTEA, b"\\x", &TypeRegistry::default()).unwrap(),
+        b""
+    );
+    assert_eq!(
+        Vec::<u8>::from_text(oid::BYTEA, b"\\x5c78", &TypeRegistry::default()).unwrap(),
+        b"\\x"
+    );
+}
+
+#[test]
+fn bytea_hex_malformed() {
+    for text in [
+        b"\\xa".as_slice(),
+        b"\\xabc",
+        b"\\xzz",
+        b"\\x0g",
+        b"\\xg0",
+        b"\\x 0",
+        b"\\x0x",
+        b"\\x\\x",
+        b"\\X00",
+        b"\\x00\\x00",
+        b"\\x\xff\xff",
+    ] {
+        Vec::<u8>::from_text(oid::BYTEA, text, &TypeRegistry::default()).unwrap_err();
+        <&[u8]>::from_text(oid::BYTEA, text, &TypeRegistry::default()).unwrap_err();
+    }
+}
+
+#[test]
+fn bytea_binary() {
+    let original: Vec<u8> = (0..=u8::MAX).collect();
+    assert_eq!(
+        Vec::<u8>::from_binary(oid::BYTEA, &original, &TypeRegistry::default()).unwrap(),
+        original
+    );
+    assert_eq!(
+        <&[u8]>::from_binary(oid::BYTEA, &original, &TypeRegistry::default()).unwrap(),
+        original
+    );
+    assert_eq!(
+        Vec::<u8>::from_binary(oid::BYTEA, b"\\x41", &TypeRegistry::default()).unwrap(),
+        b"\\x41"
+    );
+    assert_eq!(
+        <&[u8]>::from_binary(oid::BYTEA, b"", &TypeRegistry::default()).unwrap(),
+        b""
+    );
+}
+
+#[test]
+fn bytea_decode_wrong_oid() {
+    for oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, 0] {
+        Vec::<u8>::from_text(oid, b"\\x00", &TypeRegistry::default()).unwrap_err();
+        Vec::<u8>::from_binary(oid, b"\0", &TypeRegistry::default()).unwrap_err();
+        <&[u8]>::from_text(oid, b"abc", &TypeRegistry::default()).unwrap_err();
+        <&[u8]>::from_binary(oid, b"\0", &TypeRegistry::default()).unwrap_err();
+    }
+}
+
+#[test]
+fn bytea_null() {
+    Vec::<u8>::from_null().unwrap_err();
+    <&[u8]>::from_null().unwrap_err();
+    assert_eq!(Option::<Vec<u8>>::from_null().unwrap(), None);
+    assert_eq!(
+        Option::<&[u8]>::from_binary(oid::BYTEA, b"", &TypeRegistry::default()).unwrap(),
+        Some(b"".as_slice())
+    );
+}
+
+#[test]
+fn bytea_encode() {
+    let mut buf = b"xy".to_vec();
+    [0x00_u8, 0xff, b'\\']
+        .as_slice()
+        .encode(oid::BYTEA, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    assert_eq!(buf, [b'x', b'y', 0, 0, 0, 3, 0x00, 0xff, b'\\']);
+
+    let mut owned = b"xy".to_vec();
+    vec![0x00_u8, 0xff, b'\\']
+        .encode(oid::BYTEA, &mut owned, &TypeRegistry::default())
+        .unwrap();
+    assert_eq!(owned, buf);
+
+    buf.clear();
+    Vec::<u8>::new()
+        .encode(oid::BYTEA, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    None::<Vec<u8>>
+        .encode(oid::BYTEA, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    assert_eq!(buf, [0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(
+        <&[u8]>::from_binary(oid::BYTEA, &buf[4..4], &TypeRegistry::default()).unwrap(),
+        b""
+    );
+}
+
+#[test]
+fn bytea_encode_wrong_oid() {
+    for target_oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, 0] {
+        let mut buf = b"xy".to_vec();
+        b"abc"
+            .as_slice()
+            .encode(target_oid, &mut buf, &TypeRegistry::default())
+            .unwrap_err();
+        b"abc"
+            .to_vec()
+            .encode(target_oid, &mut buf, &TypeRegistry::default())
+            .unwrap_err();
+        assert_eq!(buf, b"xy");
+    }
+}
+
+#[test]
+fn bytea_natural_oid() {
+    assert_eq!(
+        <[u8]>::natural_oid(&TypeRegistry::default()),
+        Some(oid::BYTEA)
+    );
+    assert_eq!(
+        Vec::<u8>::natural_oid(&TypeRegistry::default()),
+        Some(oid::BYTEA)
+    );
+    assert_eq!(
+        <Option<&[u8]>>::natural_oid(&TypeRegistry::default()),
+        Some(oid::BYTEA)
+    );
+}
