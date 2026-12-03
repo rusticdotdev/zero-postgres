@@ -2,7 +2,7 @@
 
 Transactions ensure a group of operations either all succeed (commit) or all fail (rollback).
 
-## Using Transactions
+## Implicit Commit/Rollback
 
 ```rust,ignore
 use zero_postgres::sync::Conn;
@@ -14,18 +14,8 @@ conn.transaction(|conn, _tx| {
 })?;
 ```
 
-If the closure returns `Ok`, the transaction is automatically committed. If the closure returns `Err`, the transaction is automatically rolled back.
-
-## Automatic Rollback on Error
-
-```rust,ignore
-conn.transaction(|conn, _tx| {
-    conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
-    // Returns error - transaction will be rolled back
-    Err(Error::InvalidUsage("oops".to_string()))
-})?;
-// No data inserted
-```
+If the closure returns `Ok`, the transaction is automatically committed.\
+If the closure returns `Err`, the transaction is automatically rolled back.
 
 ## Explicit Commit/Rollback
 
@@ -59,3 +49,16 @@ conn.transaction(async |conn, _tx| {
     Ok(())
 }).await?;
 ```
+
+## Return Value
+
+`transaction` returns the closure's `Result<R>`, except when the implicit `COMMIT` fails.
+
+| Case | `transaction` returns |
+|---|---|
+| The closure returns `Ok(r)` and the implicit `COMMIT` succeeds | `Ok(r)` |
+| The closure returns `Ok(r)` and the implicit `COMMIT` fails | The `Err` from the implicit `COMMIT` |
+| The closure returns `Err(e)` | `Err(e)` |
+| The closure ignores the error of a failed query and returns `Ok(r)` | `Ok(r)`, but the server rolls the transaction back |
+
+In the last case the server accepts the implicit `COMMIT` on a failed transaction without an error and performs a rollback instead.

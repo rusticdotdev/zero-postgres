@@ -1028,66 +1028,74 @@ impl Conn {
         self.drive(&mut state_machine)
     }
 
-    /// Execute a closure within a transaction.
+    /// Transactions ensure a group of operations either all succeed (commit) or all fail (rollback).
     ///
-    /// # Implicit commit or rollback
-    ///
-    /// If no explicit `tx.commit()` or `tx.rollback()` is called:
-    /// - If the user closure returns `Ok`, the transaction is committed.
-    /// - If the user closure returns `Err`, the transaction is rolled back.
-    ///
-    /// # No nested transaction
-    ///
-    /// Returns `Error::InvalidUsage` if called while already in a transaction.
-    ///
-    /// # Error Examples
-    ///
-    /// ## User propagates the error
+    /// # Implicit Commit/Rollback
     ///
     /// ```
-    /// # fn example(conn: &mut zero_postgres::sync::Conn) -> zero_postgres::Result<()> {
+    /// use zero_postgres::sync::Conn;
+    ///
+    /// # fn example(conn: &mut Conn) -> zero_postgres::Result<()> {
     /// conn.transaction(|conn, _tx| {
-    ///     conn.query_drop("INSERT ...")?;
-    ///     conn.query_drop("INSERT ...")?;
+    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
+    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Bob",))?;
     ///     Ok(())
-    /// })
+    /// })?;
+    /// # Ok(())
     /// # }
     /// ```
     ///
-    /// When a SQL statement fails, the closure returns the error, and the transaction is rolled back.
+    /// If the closure returns `Ok`, the transaction is automatically committed.\
+    /// If the closure returns `Err`, the transaction is automatically rolled back.
     ///
-    /// ## User ignores the last error
+    /// # Explicit Commit/Rollback
+    ///
+    /// Use `tx.commit()` or `tx.rollback()` for explicit control:
     ///
     /// ```
-    /// # fn example(conn: &mut zero_postgres::sync::Conn) -> zero_postgres::Result<()> {
-    /// conn.transaction(|conn, _tx| {
-    ///     if let Err(e) = conn.query_drop("some risky query ...") {
-    ///         log::error!("{}", e);
+    /// # fn example(conn: &mut zero_postgres::sync::Conn, some_condition: bool) -> zero_postgres::Result<()> {
+    /// conn.transaction(|conn, tx| {
+    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
+    ///
+    ///     if some_condition {
+    ///         tx.commit(conn)
+    ///     } else {
+    ///         tx.rollback(conn)
     ///     }
-    ///     Ok(())
-    /// })
+    /// })?;
+    /// # Ok(())
     /// # }
     /// ```
     ///
-    /// The execution failure will be ignored, the closure returns Ok, the library sends 'COMMIT'.
-    /// 'COMMIT' in a failed transaction works as 'ROLLBACK' by the postgres server.
+    /// # Nested Transactions
     ///
-    /// ## User ignores the error and continue
+    /// Nested transactions are not supported. Calling `transaction` while already in a transaction returns `Error::NestedTransaction`.
     ///
-    /// ```
-    /// # fn example(conn: &mut zero_postgres::sync::Conn) -> zero_postgres::Result<()> {
-    /// conn.transaction(|conn, _tx| {
-    ///     if let Err(e) = conn.query_drop("some risky query ...") {
-    ///         log::error!("{}", e);
-    ///     }
-    ///     conn.query_drop("another query")?; // error
+    /// # Async Transactions
+    ///
+    /// For async connections, use async closures:
+    ///
+    /// ```ignore
+    /// use zero_postgres::tokio::Conn;
+    ///
+    /// conn.transaction(async |conn, _tx| {
+    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",)).await?;
     ///     Ok(())
-    /// })
-    /// # }
+    /// }).await?;
     /// ```
     ///
-    /// This is a bad code.
-    /// Once a transaction fails, the subsequent queries all return `ERROR:  current transaction is aborted, commands ignored until end of transaction block` with `SQLSTATE: 25P02`.
+    /// # Return Value
+    ///
+    /// `transaction` returns the closure's `Result<R>`, except when the implicit `COMMIT` fails.
+    ///
+    /// | Case | `transaction` returns |
+    /// |---|---|
+    /// | The closure returns `Ok(r)` and the implicit `COMMIT` succeeds | `Ok(r)` |
+    /// | The closure returns `Ok(r)` and the implicit `COMMIT` fails | The `Err` from the implicit `COMMIT` |
+    /// | The closure returns `Err(e)` | `Err(e)` |
+    /// | The closure ignores the error of a failed query and returns `Ok(r)` | `Ok(r)`, but the server rolls the transaction back |
+    ///
+    /// In the last case the server accepts the implicit `COMMIT` on a failed transaction without an error and performs a rollback instead.
     pub fn transaction<F, R>(&mut self, f: F) -> Result<R>
     where
         F: FnOnce(&mut Conn, super::transaction::Transaction) -> Result<R>,
