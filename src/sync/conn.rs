@@ -1086,16 +1086,12 @@ impl Conn {
     ///
     /// # Return Value
     ///
-    /// `transaction` returns the closure's `Result<R>`, except when the implicit `COMMIT` fails.
-    ///
     /// | Case | `transaction` returns |
     /// |---|---|
     /// | The closure returns `Ok(r)` and the implicit `COMMIT` succeeds | `Ok(r)` |
     /// | The closure returns `Ok(r)` and the implicit `COMMIT` fails | The `Err` from the implicit `COMMIT` |
     /// | The closure returns `Err(e)` | `Err(e)` |
     /// | The closure ignores the error of a failed query and returns `Ok(r)` | `Ok(r)`, but the server rolls the transaction back |
-    ///
-    /// In the last case the server accepts the implicit `COMMIT` on a failed transaction without an error and performs a rollback instead.
     pub fn transaction<F, R>(&mut self, f: F) -> Result<R>
     where
         F: FnOnce(&mut Conn, super::transaction::Transaction) -> Result<R>,
