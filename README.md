@@ -2,7 +2,7 @@
 
 A high-performance PostgreSQL client library for Rust.
 
-[API Reference (docs.rs)](https://docs.rs/zero-postgres) | [User Guide](https://rusticdotdev.github.io/zero-postgres/) | [Wire Protocol](https://htmlpreview.github.io/?https://github.com/rusticdotdev/zero-postgres/blob/main/wire-protocol.html)
+[API Reference (docs.rs)](https://docs.rs/zero-postgres) | [User Guide](https://rusticdotdev.github.io/zero-postgres/)
 
 Python binding: [pyro-postgres](https://github.com/rusticdotdev/pyro-postgres/).
 
@@ -30,7 +30,6 @@ Runtimes:
 - `with-bigdecimal` - Support [bigdecimal](https://crates.io/crates/bigdecimal) types
 - `with-fraction` - Support [fraction](https://crates.io/crates/fraction) types
 - `with-bitvec` - Support [bitvec](https://crates.io/crates/bitvec) types
-- TODO: more decimal types
 
 Other features:
 
