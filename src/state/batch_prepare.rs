@@ -3,6 +3,7 @@
 //! Used by `prepare_batch` to prepare multiple statements in a single round-trip.
 
 use crate::buffer_set::BufferSet;
+use crate::conversion::TypeRegistry;
 use crate::error::{Error, Result};
 use crate::protocol::backend::{
     ErrorResponse, NoData, ParameterDescription, ParseComplete, RawMessage, ReadyForQuery, msg_type,
@@ -10,6 +11,7 @@ use crate::protocol::backend::{
 use crate::protocol::frontend::{write_describe_statement, write_parse, write_sync};
 use crate::protocol::types::TransactionStatus;
 
+use super::StateMachine;
 use super::action::{Action, AsyncMessage};
 use super::extended::PreparedStatement;
 
@@ -69,14 +71,16 @@ impl BatchPrepareStateMachine {
     pub fn take_statements(&mut self) -> Vec<PreparedStatement> {
         std::mem::take(&mut self.statements)
     }
+}
 
+impl StateMachine for BatchPrepareStateMachine {
     /// Get the transaction status after completion.
-    pub fn transaction_status(&self) -> TransactionStatus {
+    fn transaction_status(&self) -> TransactionStatus {
         self.transaction_status
     }
 
     /// Process input and return the next action.
-    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == State::Initial {
             self.state = State::Processing;

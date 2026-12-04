@@ -634,14 +634,16 @@ impl BatchStateMachine {
             pending_error: None,
         }
     }
+}
 
+impl StateMachine for BatchStateMachine {
     /// Get the transaction status after completion.
-    pub fn transaction_status(&self) -> TransactionStatus {
+    fn transaction_status(&self) -> TransactionStatus {
         self.transaction_status
     }
 
     /// Process input and return the next action.
-    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by caller
         if self.state == BatchState::Initial {
             self.state = if self.needs_parse {

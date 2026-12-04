@@ -615,37 +615,7 @@ impl Conn {
         let mut state_machine =
             BatchPrepareStateMachine::new(&mut self.buffer_set, queries, start_idx)?;
 
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
-        let conn: &mut Self = &mut guard;
-        loop {
-            match state_machine.step(&mut conn.buffer_set)? {
-                Action::ReadMessage => {
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Action::WriteAndReadMessage => {
-                    let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-                    let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-                    conn.buffer_set.write_buffer = buf;
-                    result?;
-                    conn.stream.flush().await?;
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Action::Finished => {
-                    conn.transaction_status = state_machine.transaction_status();
-                    std::mem::DropGuard::dismiss(guard);
-                    break;
-                }
-                Action::HandleAsyncMessageAndReadMessage(async_message) => {
-                    conn.handle_async_message(async_message);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                _ => {
-                    return Err(Error::LibraryBug(
-                        "Unexpected action in batch prepare".into(),
-                    ));
-                }
-            }
-        }
+        self.drive(&mut state_machine).await?;
 
         Ok(state_machine.take_statements())
     }
@@ -861,53 +831,9 @@ impl Conn {
             // Drive state machine
             let mut state_machine =
                 BatchStateMachine::new(matches!(stmt_ref, StatementRef::Sql(_)));
-            self.drive_batch(&mut state_machine).await?;
-            self.transaction_status = state_machine.transaction_status();
+            self.drive(&mut state_machine).await?;
         }
 
-        Ok(())
-    }
-
-    /// Drive a batch state machine to completion.
-    async fn drive_batch(
-        &mut self,
-        state_machine: &mut crate::state::extended::BatchStateMachine,
-    ) -> Result<()> {
-        use crate::state::action::Action;
-
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
-        let conn: &mut Self = &mut guard;
-        loop {
-            let step_result = state_machine.step(&mut conn.buffer_set);
-            match step_result {
-                Ok(Action::ReadMessage) => {
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Ok(Action::WriteAndReadMessage) => {
-                    let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-                    let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-                    conn.buffer_set.write_buffer = buf;
-                    result?;
-                    conn.stream.flush().await?;
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Ok(Action::Finished) => {
-                    std::mem::DropGuard::dismiss(guard);
-                    break;
-                }
-                Ok(Action::Error(error)) => {
-                    conn.transaction_status = state_machine.transaction_status();
-                    std::mem::DropGuard::dismiss(guard);
-                    return Err(error);
-                }
-                Ok(Action::HandleAsyncMessageAndReadMessage(async_message)) => {
-                    conn.handle_async_message(async_message);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Ok(_) => return Err(Error::LibraryBug("Unexpected action in batch".into())),
-                Err(e) => return Err(e),
-            }
-        }
         Ok(())
     }
 
