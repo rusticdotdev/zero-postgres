@@ -130,8 +130,8 @@ impl Stream {
         // Read from socket. compio reads from buf.len() to buf.capacity(),
         // so with len=valid and cap=8192 it fills the remaining space.
         let buf = std::mem::take(&mut self.read_buf);
-        let BufResult(result, buf) = self.read_raw(buf).await;
-        self.read_buf = buf;
+        let BufResult(result, buf) = self.read_raw(buf.uninit()).await;
+        self.read_buf = buf.into_inner();
         let n = result?;
         if n == 0 {
             return Err(std::io::Error::new(
@@ -223,7 +223,7 @@ impl Stream {
     // --- Raw (unbuffered) I/O ---
 
     /// Read whatever is available from the socket (non-blocking style).
-    async fn read_raw(&mut self, buf: Vec<u8>) -> BufResult<usize, Vec<u8>> {
+    async fn read_raw<B: IoBufMut>(&mut self, buf: B) -> BufResult<usize, B> {
         match &mut self.inner {
             StreamInner::Tcp(r) => r.read(buf).await,
             #[cfg(feature = "compio-tls")]
