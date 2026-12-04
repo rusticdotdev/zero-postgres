@@ -3,6 +3,7 @@
 use crate::error::{Error, Result, ServerError};
 use crate::protocol::backend::auth::{NotificationResponse, ParameterStatus};
 use crate::protocol::backend::{NoticeResponse, RawMessage, msg_type};
+use crate::protocol::types::TransactionStatus;
 
 /// Action requested by a state machine.
 ///
@@ -53,7 +54,9 @@ pub enum Action {
 
     /// A server error occurred, but the connection is clean (ReadyForQuery received).
     /// The driver should return this error to the caller.
-    Error(Error),
+    NonFatalError(Error),
+
+    ReadyForQuery(TransactionStatus),
 
     /// The state machine has finished successfully.
     Finished,

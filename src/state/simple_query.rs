@@ -9,7 +9,6 @@ use crate::protocol::backend::{
     RowDescription, msg_type,
 };
 use crate::protocol::frontend::write_query;
-use crate::protocol::types::TransactionStatus;
 
 use super::StateMachine;
 use super::action::{Action, AsyncMessage};
@@ -28,8 +27,7 @@ enum State {
 pub struct SimpleQueryStateMachine<'a, H> {
     state: State,
     handler: &'a mut H,
-    transaction_status: TransactionStatus,
-    pending_error: Option<Error>,
+    handler_failed: bool,
 }
 
 impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
@@ -43,8 +41,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
         Ok(Self {
             state: State::Initial,
             handler,
-            transaction_status: TransactionStatus::Idle,
-            pending_error: None,
+            handler_failed: false,
         })
     }
 
@@ -58,18 +55,20 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 buffer_set.column_buffer.clear();
                 buffer_set.column_buffer.extend_from_slice(payload);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
+                let action = super::call_handler_action(&mut self.handler_failed, || {
+                    self.handler.result_start(cols)
+                })?;
                 self.state = State::ProcessingRows;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                super::call_handler(&mut self.pending_error, || {
+                let action = super::call_handler_action(&mut self.handler_failed, || {
                     self.handler.result_end(complete)
                 })?;
                 // More commands may follow in a multi-statement query
                 self.state = State::WaitingResponse;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
                 EmptyQueryResponse::parse(payload)?;
@@ -79,9 +78,9 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
             }
             msg_type::READY_FOR_QUERY => {
                 let ready = ReadyForQuery::parse(payload)?;
-                self.transaction_status = ready.transaction_status()?;
+                let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(super::finish(&mut self.pending_error))
+                Ok(Action::ReadyForQuery(transaction_status))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message in query response: '{}'",
@@ -98,25 +97,25 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
-                super::call_handler(&mut self.pending_error, || {
+                let action = super::call_handler_action(&mut self.handler_failed, || {
                     self.handler.row(cols, row, types)
                 })?;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                super::call_handler(&mut self.pending_error, || {
+                let action = super::call_handler_action(&mut self.handler_failed, || {
                     self.handler.result_end(complete)
                 })?;
                 // More commands may follow
                 self.state = State::WaitingResponse;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             msg_type::READY_FOR_QUERY => {
                 let ready = ReadyForQuery::parse(payload)?;
-                self.transaction_status = ready.transaction_status()?;
+                let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(super::finish(&mut self.pending_error))
+                Ok(Action::ReadyForQuery(transaction_status))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message in row processing: '{}'",
@@ -134,9 +133,9 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
         }
 
         let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
-        self.transaction_status = ready.transaction_status()?;
+        let transaction_status = ready.transaction_status()?;
         self.state = State::Finished;
-        Ok(super::finish(&mut self.pending_error))
+        Ok(Action::ReadyForQuery(transaction_status))
     }
 }
 
@@ -160,9 +159,8 @@ impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.pending_error.get_or_insert(Error::Server(error.0));
             self.state = State::WaitingReady;
-            return Ok(Action::ReadMessage);
+            return Ok(Action::NonFatalError(Error::Server(error.0)));
         }
 
         match self.state {
@@ -174,9 +172,5 @@ impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
                 self.state
             ))),
         }
-    }
-
-    fn transaction_status(&self) -> TransactionStatus {
-        self.transaction_status
     }
 }

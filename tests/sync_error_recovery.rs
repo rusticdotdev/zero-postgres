@@ -138,3 +138,19 @@ fn portal_decode_errors_leave_connection_usable() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn prepare_batch_server_error_leaves_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result = conn.prepare_batch(&["SELECT 1", "SELECT FROM WHERE", "SELECT 2"]);
+    assert!(
+        matches!(&result, Err(Error::Server(error)) if error.code() == "42601"),
+        "{result:?}"
+    );
+    assert!(!conn.is_broken());
+    let statements = conn.prepare_batch(&["SELECT $1::int", "SELECT $1::int + 1"])?;
+    let rows: Vec<(i32,)> = conn.exec_collect(&statements[1], (13,))?;
+    assert_eq!(rows, [(14,)]);
+    Ok(())
+}

@@ -19,7 +19,6 @@ use crate::protocol::frontend::{
     write_md5_password, write_password, write_sasl_initial_response, write_sasl_response,
     write_startup,
 };
-use crate::protocol::types::TransactionStatus;
 use crate::reported_parameters::ReportedParameters;
 
 use super::action::{Action, AsyncMessage};
@@ -56,7 +55,6 @@ pub struct ConnectionStateMachine<'a> {
     options: &'a Opts,
     backend_key: Option<BackendKeyData>,
     server_params: ReportedParameters,
-    transaction_status: TransactionStatus,
     scram_client: Option<ScramClient>,
     scram_step: Option<ScramStep>,
     #[cfg(feature = "auth-gss")]
@@ -80,7 +78,6 @@ impl<'a> ConnectionStateMachine<'a> {
             options,
             backend_key: None,
             server_params: ReportedParameters::default(),
-            transaction_status: TransactionStatus::Idle,
             scram_client: None,
             scram_step: None,
             #[cfg(feature = "auth-gss")]
@@ -633,9 +630,9 @@ impl<'a> ConnectionStateMachine<'a> {
             }
             msg_type::READY_FOR_QUERY => {
                 let ready = ReadyForQuery::parse(payload)?;
-                self.transaction_status = ready.transaction_status()?;
+                let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(Action::Finished)
+                Ok(Action::ReadyForQuery(transaction_status))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message during startup: '{}'",
@@ -706,10 +703,6 @@ impl ConnectionStateMachine<'_> {
             ))),
         }
     }
-
-    pub fn transaction_status(&self) -> TransactionStatus {
-        self.transaction_status
-    }
 }
 
 #[cfg(test)]
@@ -717,6 +710,7 @@ mod tests {
     use super::*;
     use crate::opts::TlsMode;
     use crate::protocol::frontend::auth::md5_password;
+    use crate::protocol::types::TransactionStatus;
     use std::sync::Arc;
 
     fn negotiate_message(newest_version: i32, options: &[&str]) -> Vec<u8> {
@@ -2744,8 +2738,10 @@ mod tests {
             msg_type::READY_FOR_QUERY,
             b"I",
         );
-        assert!(matches!(action, Ok(Action::Finished)));
+        assert!(matches!(
+            action,
+            Ok(Action::ReadyForQuery(TransactionStatus::Idle))
+        ));
         assert_eq!(machine.state, State::Finished);
-        assert_eq!(machine.transaction_status, TransactionStatus::Idle);
     }
 }

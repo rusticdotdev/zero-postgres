@@ -12,7 +12,7 @@ use crate::protocol::frontend::{
     write_bind, write_close_statement, write_describe_portal, write_describe_statement,
     write_execute, write_parse, write_sync,
 };
-use crate::protocol::types::{Oid, TransactionStatus};
+use crate::protocol::types::Oid;
 
 use super::StateMachine;
 use super::action::{Action, AsyncMessage};
@@ -83,9 +83,8 @@ pub struct ExtendedQueryStateMachine<'a, H> {
     state: State,
     handler: &'a mut H,
     operation: Operation,
-    transaction_status: TransactionStatus,
     prepared_stmt: Option<PreparedStatement>,
-    pending_error: Option<Error>,
+    handler_failed: bool,
 }
 
 impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
@@ -114,13 +113,12 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             state: State::Initial,
             handler,
             operation: Operation::Prepare,
-            transaction_status: TransactionStatus::Idle,
             prepared_stmt: Some(PreparedStatement {
                 idx,
                 param_oids: Vec::new(),
                 row_desc_payload: None,
             }),
-            pending_error: None,
+            handler_failed: false,
         })
     }
 
@@ -155,9 +153,8 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             state: State::Initial,
             handler,
             operation: Operation::Execute,
-            transaction_status: TransactionStatus::Idle,
             prepared_stmt: None,
-            pending_error: None,
+            handler_failed: false,
         })
     }
 
@@ -194,9 +191,8 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             state: State::Initial,
             handler,
             operation: Operation::ExecuteSql,
-            transaction_status: TransactionStatus::Idle,
             prepared_stmt: None,
-            pending_error: None,
+            handler_failed: false,
         })
     }
 
@@ -216,9 +212,8 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             state: State::Initial,
             handler,
             operation: Operation::CloseStatement,
-            transaction_status: TransactionStatus::Idle,
             prepared_stmt: None,
-            pending_error: None,
+            handler_failed: false,
         })
     }
 
@@ -305,9 +300,11 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                     .column_buffer
                     .extend_from_slice(&buffer_set.read_buffer);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
+                let action = super::call_handler_action(&mut self.handler_failed, || {
+                    self.handler.result_start(cols)
+                })?;
                 self.state = State::ProcessingRows;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             _ => Err(Error::LibraryBug(format!(
                 "Expected BindComplete, got '{}'",
@@ -326,8 +323,10 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 buffer_set.column_buffer.clear();
                 buffer_set.column_buffer.extend_from_slice(payload);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
-                Ok(Action::ReadMessage)
+                let action = super::call_handler_action(&mut self.handler_failed, || {
+                    self.handler.result_start(cols)
+                })?;
+                Ok(action)
             }
             msg_type::NO_DATA => {
                 // Statement doesn't return rows (e.g., INSERT without RETURNING)
@@ -337,18 +336,18 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
-                super::call_handler(&mut self.pending_error, || {
+                let action = super::call_handler_action(&mut self.handler_failed, || {
                     self.handler.row(cols, row, types)
                 })?;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                super::call_handler(&mut self.pending_error, || {
+                let action = super::call_handler_action(&mut self.handler_failed, || {
                     self.handler.result_end(complete)
                 })?;
                 self.state = State::WaitingReady;
-                Ok(Action::ReadMessage)
+                Ok(action)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
                 EmptyQueryResponse::parse(payload)?;
@@ -364,9 +363,9 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             }
             msg_type::READY_FOR_QUERY => {
                 let ready = ReadyForQuery::parse(payload)?;
-                self.transaction_status = ready.transaction_status()?;
+                let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(super::finish(&mut self.pending_error))
+                Ok(Action::ReadyForQuery(transaction_status))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message in rows: '{}'",
@@ -382,9 +381,9 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         match type_byte {
             msg_type::READY_FOR_QUERY => {
                 let ready = ReadyForQuery::parse(payload)?;
-                self.transaction_status = ready.transaction_status()?;
+                let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(super::finish(&mut self.pending_error))
+                Ok(Action::ReadyForQuery(transaction_status))
             }
             msg_type::CLOSE_COMPLETE => {
                 CloseComplete::parse(payload)?;
@@ -425,9 +424,8 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.pending_error.get_or_insert(Error::Server(error.0));
             self.state = State::WaitingReady;
-            return Ok(Action::ReadMessage);
+            return Ok(Action::NonFatalError(Error::Server(error.0)));
         }
 
         match self.state {
@@ -442,10 +440,6 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
                 self.state
             ))),
         }
-    }
-
-    fn transaction_status(&self) -> TransactionStatus {
-        self.transaction_status
     }
 }
 
@@ -538,9 +532,11 @@ impl BindStateMachine {
             needs_parse: true,
         })
     }
+}
 
+impl StateMachine for BindStateMachine {
     /// Process input and return the next action.
-    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == BindState::Initial {
             self.state = if self.needs_parse {
@@ -615,8 +611,6 @@ enum BatchState {
 pub struct BatchStateMachine {
     state: BatchState,
     needs_parse: bool,
-    transaction_status: TransactionStatus,
-    pending_error: Option<Error>,
 }
 
 impl BatchStateMachine {
@@ -630,18 +624,11 @@ impl BatchStateMachine {
         Self {
             state: BatchState::Initial,
             needs_parse,
-            transaction_status: TransactionStatus::Idle,
-            pending_error: None,
         }
     }
 }
 
 impl StateMachine for BatchStateMachine {
-    /// Get the transaction status after completion.
-    fn transaction_status(&self) -> TransactionStatus {
-        self.transaction_status
-    }
-
     /// Process input and return the next action.
     fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by caller
@@ -665,9 +652,8 @@ impl StateMachine for BatchStateMachine {
         // Handle error response - continue reading until ReadyForQuery
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.pending_error.get_or_insert(Error::Server(error.0));
             self.state = BatchState::Processing;
-            return Ok(Action::ReadMessage);
+            return Ok(Action::NonFatalError(Error::Server(error.0)));
         }
 
         match self.state {
@@ -711,9 +697,9 @@ impl StateMachine for BatchStateMachine {
                     }
                     msg_type::READY_FOR_QUERY => {
                         let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
-                        self.transaction_status = ready.transaction_status()?;
+                        let transaction_status = ready.transaction_status()?;
                         self.state = BatchState::Finished;
-                        Ok(super::finish(&mut self.pending_error))
+                        Ok(Action::ReadyForQuery(transaction_status))
                     }
                     _ => Err(Error::LibraryBug(format!(
                         "Unexpected message in batch: '{}'",

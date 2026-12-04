@@ -9,7 +9,6 @@ use crate::protocol::backend::{
     ErrorResponse, NoData, ParameterDescription, ParseComplete, RawMessage, ReadyForQuery, msg_type,
 };
 use crate::protocol::frontend::{write_describe_statement, write_parse, write_sync};
-use crate::protocol::types::TransactionStatus;
 
 use super::StateMachine;
 use super::action::{Action, AsyncMessage};
@@ -33,7 +32,6 @@ pub struct BatchPrepareStateMachine {
     statements: Vec<PreparedStatement>,
     /// Current statement index we're processing responses for
     current_stmt: usize,
-    transaction_status: TransactionStatus,
 }
 
 impl BatchPrepareStateMachine {
@@ -63,7 +61,6 @@ impl BatchPrepareStateMachine {
             state: State::Initial,
             statements,
             current_stmt: 0,
-            transaction_status: TransactionStatus::Idle,
         })
     }
 
@@ -74,11 +71,6 @@ impl BatchPrepareStateMachine {
 }
 
 impl StateMachine for BatchPrepareStateMachine {
-    /// Get the transaction status after completion.
-    fn transaction_status(&self) -> TransactionStatus {
-        self.transaction_status
-    }
-
     /// Process input and return the next action.
     fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
@@ -99,7 +91,7 @@ impl StateMachine for BatchPrepareStateMachine {
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            return Err(error.into_error());
+            return Ok(Action::NonFatalError(Error::Server(error.0)));
         }
 
         match self.state {
@@ -131,9 +123,9 @@ impl StateMachine for BatchPrepareStateMachine {
                 }
                 msg_type::READY_FOR_QUERY => {
                     let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
-                    self.transaction_status = ready.transaction_status()?;
+                    let transaction_status = ready.transaction_status()?;
                     self.state = State::Finished;
-                    Ok(Action::Finished)
+                    Ok(Action::ReadyForQuery(transaction_status))
                 }
                 _ => Err(Error::LibraryBug(format!(
                     "Unexpected message in batch prepare: '{}'",

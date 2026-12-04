@@ -92,7 +92,7 @@ impl Conn {
         let mut state_machine = ConnectionStateMachine::new(&options, cfg!(feature = "compio-tls"));
 
         // Drive the connection state machine
-        loop {
+        let transaction_status = loop {
             match state_machine.step(&mut buffer_set)? {
                 Action::WriteAndReadByte => {
                     let buf = std::mem::take(&mut buffer_set.write_buffer);
@@ -162,21 +162,26 @@ impl Conn {
                         .read_message(&mut buffer_set, Some(MAX_STARTUP_MESSAGE_LENGTH))
                         .await?;
                 }
-                Action::Error(_) => {
+                Action::NonFatalError(_) => {
                     return Err(Error::LibraryBug(
                         "unexpected server error during connection startup".into(),
                     ));
                 }
-                Action::Finished => break,
+                Action::ReadyForQuery(transaction_status) => break transaction_status,
+                Action::Finished => {
+                    return Err(Error::LibraryBug(
+                        "Unexpected Finished in connection state machine".into(),
+                    ));
+                }
             }
-        }
+        };
 
         let conn = Self {
             stream,
             buffer_set,
             backend_key: state_machine.backend_key().cloned(),
             server_params: state_machine.take_server_params(),
-            transaction_status: state_machine.transaction_status(),
+            transaction_status,
             is_broken: false,
             name_counter: 0,
             query_timeout: options.client_timeout.query,
@@ -325,39 +330,7 @@ impl Conn {
         };
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
-        let conn: &mut Self = &mut guard;
-        loop {
-            match state_machine.step(&mut conn.buffer_set)? {
-                Action::ReadMessage => {
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Action::Write => {
-                    let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-                    let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-                    conn.buffer_set.write_buffer = buf;
-                    result?;
-                    conn.stream.flush().await?;
-                }
-                Action::WriteAndReadMessage => {
-                    let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-                    let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-                    conn.buffer_set.write_buffer = buf;
-                    result?;
-                    conn.stream.flush().await?;
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                Action::Finished => {
-                    std::mem::DropGuard::dismiss(guard);
-                    break;
-                }
-                Action::HandleAsyncMessageAndReadMessage(async_message) => {
-                    conn.handle_async_message(async_message);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                }
-                _ => return Err(Error::LibraryBug("Unexpected action in bind".into())),
-            }
-        }
+        self.drive(&mut state_machine).await?;
 
         Ok(())
     }
@@ -427,6 +400,7 @@ impl Conn {
     async fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
+        let mut pending_error: Option<Error> = None;
         loop {
             match state_machine.step(&mut conn.buffer_set, &conn.type_registry)? {
                 Action::WriteAndReadByte => {
@@ -472,19 +446,25 @@ impl Conn {
                     conn.handle_async_message(async_msg);
                     conn.stream.read_message(&mut conn.buffer_set, None).await?;
                 }
-                Action::Error(error) => {
-                    conn.transaction_status = state_machine.transaction_status();
+                Action::NonFatalError(error) => {
+                    pending_error.get_or_insert(error);
+                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                }
+                Action::ReadyForQuery(transaction_status) => {
+                    conn.transaction_status = transaction_status;
                     std::mem::DropGuard::dismiss(guard);
-                    return Err(error);
+                    break;
                 }
                 Action::Finished => {
-                    conn.transaction_status = state_machine.transaction_status();
                     std::mem::DropGuard::dismiss(guard);
                     break;
                 }
             }
         }
-        Ok(())
+        match pending_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Execute a simple query with a handler.
@@ -1187,40 +1167,9 @@ impl Conn {
         };
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
+        timeout(self.query_timeout, self.drive(&mut state_machine)).await?;
+        let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
-        timeout(conn.query_timeout, async {
-            loop {
-                match state_machine.step(&mut conn.buffer_set)? {
-                    Action::ReadMessage => {
-                        conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                    }
-                    Action::Write => {
-                        let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-                        let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-                        conn.buffer_set.write_buffer = buf;
-                        result?;
-                        conn.stream.flush().await?;
-                    }
-                    Action::WriteAndReadMessage => {
-                        let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-                        let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-                        conn.buffer_set.write_buffer = buf;
-                        result?;
-                        conn.stream.flush().await?;
-                        conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                    }
-                    Action::Finished => break,
-                    Action::HandleAsyncMessageAndReadMessage(async_message) => {
-                        conn.handle_async_message(async_message);
-                        conn.stream.read_message(&mut conn.buffer_set, None).await?;
-                    }
-                    _ => return Err(Error::LibraryBug("Unexpected action in bind".into())),
-                }
-            }
-            Ok(())
-        })
-        .await?;
 
         // Execute closure with portal handle
         let mut portal = super::unnamed_portal::UnnamedPortal { conn };
