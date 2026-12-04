@@ -628,7 +628,7 @@ impl<'a> ConnectionStateMachine<'a> {
             }
             msg_type::PARAMETER_STATUS => {
                 let param = ParameterStatus::parse(payload)?;
-                self.server_params.set(param.name, param.value)?;
+                self.server_params.set(param.name, param.value);
                 Ok(Action::ReadMessage)
             }
             msg_type::READY_FOR_QUERY => {

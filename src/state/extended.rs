@@ -85,7 +85,7 @@ pub struct ExtendedQueryStateMachine<'a, H> {
     operation: Operation,
     transaction_status: TransactionStatus,
     prepared_stmt: Option<PreparedStatement>,
-    pending_error: Option<crate::error::ServerError>,
+    pending_error: Option<Error>,
 }
 
 impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
@@ -305,7 +305,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                     .column_buffer
                     .extend_from_slice(&buffer_set.read_buffer);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                self.handler.result_start(cols)?;
+                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
@@ -326,7 +326,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 buffer_set.column_buffer.clear();
                 buffer_set.column_buffer.extend_from_slice(payload);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                self.handler.result_start(cols)?;
+                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
                 Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
@@ -337,12 +337,16 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
-                self.handler.row(cols, row, types)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.row(cols, row, types)
+                })?;
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                self.handler.result_end(complete)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.result_end(complete)
+                })?;
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
             }
@@ -362,7 +366,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 let ready = ReadyForQuery::parse(payload)?;
                 self.transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(Action::Finished)
+                Ok(super::finish(&mut self.pending_error))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message in rows: '{}'",
@@ -380,11 +384,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 let ready = ReadyForQuery::parse(payload)?;
                 self.transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                if let Some(err) = self.pending_error.take() {
-                    Ok(Action::Error(err))
-                } else {
-                    Ok(Action::Finished)
-                }
+                Ok(super::finish(&mut self.pending_error))
             }
             msg_type::CLOSE_COMPLETE => {
                 CloseComplete::parse(payload)?;
@@ -425,7 +425,7 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.pending_error = Some(error.0);
+            self.pending_error.get_or_insert(Error::Server(error.0));
             self.state = State::WaitingReady;
             return Ok(Action::ReadMessage);
         }
@@ -616,7 +616,7 @@ pub struct BatchStateMachine {
     state: BatchState,
     needs_parse: bool,
     transaction_status: TransactionStatus,
-    pending_error: Option<crate::error::ServerError>,
+    pending_error: Option<Error>,
 }
 
 impl BatchStateMachine {
@@ -663,7 +663,7 @@ impl BatchStateMachine {
         // Handle error response - continue reading until ReadyForQuery
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.pending_error = Some(error.0);
+            self.pending_error.get_or_insert(Error::Server(error.0));
             self.state = BatchState::Processing;
             return Ok(Action::ReadMessage);
         }
@@ -711,11 +711,7 @@ impl BatchStateMachine {
                         let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
                         self.transaction_status = ready.transaction_status()?;
                         self.state = BatchState::Finished;
-                        if let Some(err) = self.pending_error.take() {
-                            Ok(Action::Error(err))
-                        } else {
-                            Ok(Action::Finished)
-                        }
+                        Ok(super::finish(&mut self.pending_error))
                     }
                     _ => Err(Error::LibraryBug(format!(
                         "Unexpected message in batch: '{}'",

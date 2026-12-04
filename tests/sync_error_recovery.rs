@@ -80,3 +80,61 @@ fn nul_byte_rejection_leaves_connection_usable() -> Result<(), Error> {
     conn.query_drop("SELECT 1")?;
     Ok(())
 }
+
+#[test]
+fn decode_errors_leave_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result =
+        conn.exec_collect::<(i32,), _, _>("SELECT 'x'::text FROM generate_series(1, 1000)", ());
+    assert!(matches!(&result, Err(Error::Decode(_))), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (7_i32,))?;
+    assert_eq!(rows, [(7,)]);
+
+    let stmt = conn.prepare("SELECT 'x'::text FROM generate_series(1, 1000)")?;
+    let result = conn.exec_collect::<(i32,), _, _>(&stmt, ());
+    assert!(matches!(&result, Err(Error::Decode(_))), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (8_i32,))?;
+    assert_eq!(rows, [(8,)]);
+
+    let result =
+        conn.query_collect::<(i32,)>("SELECT 'x'::text FROM generate_series(1, 1000); SELECT 2");
+    assert!(matches!(&result, Err(Error::Decode(_))), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 3")?;
+    assert_eq!(rows, [(3,)]);
+
+    conn.query_drop("BEGIN")?;
+    let result =
+        conn.exec_collect::<(i32,), _, _>("SELECT 'x'::text FROM generate_series(1, 1000)", ());
+    assert!(matches!(&result, Err(Error::Decode(_))), "{result:?}");
+    assert!(conn.in_transaction());
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (9_i32,))?;
+    assert_eq!(rows, [(9,)]);
+    conn.query_drop("ROLLBACK")?;
+    assert!(!conn.in_transaction());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 10")?;
+    assert_eq!(rows, [(10,)]);
+    Ok(())
+}
+
+#[test]
+fn portal_decode_errors_leave_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    for (max_rows, expected) in [(10_u32, 11_i32), (0, 12)] {
+        let result = conn.exec_portal(
+            "SELECT 'x'::text FROM generate_series(1, 100)",
+            (),
+            |portal| portal.exec_foreach(max_rows, |_: (i32,)| Ok(())),
+        );
+        assert!(matches!(&result, Err(Error::Decode(_))), "{result:?}");
+        assert!(!conn.is_broken());
+        let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (expected,))?;
+        assert_eq!(rows, [(expected,)]);
+    }
+    Ok(())
+}

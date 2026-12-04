@@ -236,6 +236,17 @@ impl Conn {
         self.is_broken
     }
 
+    fn mark_broken_on_drop<'a>(
+        &'a mut self,
+    ) -> Result<std::mem::DropGuard<&'a mut Self, impl FnOnce(&'a mut Self)>> {
+        match self.is_broken {
+            true => Err(Error::ConnectionBroken),
+            false => Ok(std::mem::DropGuard::new(self, |conn: &'a mut Self| {
+                conn.is_broken = true
+            })),
+        }
+    }
+
     /// Generate the next unique portal name.
     pub(crate) fn next_portal_name(&mut self) -> String {
         self.name_counter += 1;
@@ -292,7 +303,7 @@ impl Conn {
                     break;
                 }
                 Action::HandleAsyncMessageAndReadMessage(async_message) => {
-                    conn.handle_async_message(async_message)?;
+                    conn.handle_async_message(async_message);
                     conn.stream.read_message(&mut conn.buffer_set, None)?;
                 }
                 _ => return Err(Error::LibraryBug("Unexpected action in bind".into())),
@@ -337,20 +348,20 @@ impl Conn {
         self.async_message_handler = None;
     }
 
-    fn handle_async_message(&mut self, async_message: AsyncMessage) -> Result<()> {
+    fn handle_async_message(&mut self, async_message: AsyncMessage) {
         if let Some(handler) = &mut self.async_message_handler {
             handler.handle(&async_message);
         }
         if let AsyncMessage::ParameterChanged { name, value } = async_message {
-            self.server_params.set(name, value)?;
+            self.server_params.set(name, value);
         }
-        Ok(())
     }
 
     pub(crate) fn handle_raw_async_message(&mut self) -> Result<()> {
         let msg = RawMessage::new(self.buffer_set.type_byte, &self.buffer_set.read_buffer);
         let async_message = AsyncMessage::parse(&msg)?;
-        self.handle_async_message(async_message)
+        self.handle_async_message(async_message);
+        Ok(())
     }
 
     /// Run a pipeline of batched queries.
@@ -397,7 +408,7 @@ impl Conn {
 
     /// Drive a state machine to completion.
     fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
+        let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         loop {
             let action = state_machine.step(&mut conn.buffer_set, &conn.type_registry)?;
@@ -437,13 +448,13 @@ impl Conn {
                     ));
                 }
                 Action::HandleAsyncMessageAndReadMessage(async_msg) => {
-                    conn.handle_async_message(async_msg)?;
+                    conn.handle_async_message(async_msg);
                     conn.stream.read_message(&mut conn.buffer_set, None)?;
                 }
-                Action::Error(server_error) => {
+                Action::Error(error) => {
                     conn.transaction_status = state_machine.transaction_status();
                     std::mem::DropGuard::dismiss(guard);
-                    return Err(Error::Server(server_error));
+                    return Err(error);
                 }
                 Action::Finished => {
                     conn.transaction_status = state_machine.transaction_status();
@@ -602,7 +613,7 @@ impl Conn {
                     break;
                 }
                 Action::HandleAsyncMessageAndReadMessage(async_message) => {
-                    conn.handle_async_message(async_message)?;
+                    conn.handle_async_message(async_message);
                     conn.stream.read_message(&mut conn.buffer_set, None)?;
                 }
                 _ => {
@@ -994,13 +1005,13 @@ impl Conn {
                     std::mem::DropGuard::dismiss(guard);
                     break;
                 }
-                Ok(Action::Error(server_error)) => {
+                Ok(Action::Error(error)) => {
                     conn.transaction_status = state_machine.transaction_status();
                     std::mem::DropGuard::dismiss(guard);
-                    return Err(Error::Server(server_error));
+                    return Err(error);
                 }
                 Ok(Action::HandleAsyncMessageAndReadMessage(async_message)) => {
-                    conn.handle_async_message(async_message)?;
+                    conn.handle_async_message(async_message);
                     conn.stream.read_message(&mut conn.buffer_set, None)?;
                 }
                 Ok(_) => return Err(Error::LibraryBug("Unexpected action in batch".into())),
@@ -1172,26 +1183,32 @@ impl Conn {
         )?;
         write_flush(&mut self.buffer_set.write_buffer);
 
-        self.stream.write_all(&self.buffer_set.write_buffer)?;
-        self.stream.flush()?;
+        let mut guard = self.mark_broken_on_drop()?;
+        let conn: &mut Self = &mut guard;
+        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
+        conn.stream.flush()?;
 
         loop {
-            self.stream.read_message(&mut self.buffer_set, None)?;
-            let type_byte = self.buffer_set.type_byte;
+            conn.stream.read_message(&mut conn.buffer_set, None)?;
+            let type_byte = conn.buffer_set.type_byte;
 
             if RawMessage::is_async_type(type_byte) {
-                self.handle_raw_async_message()?;
+                conn.handle_raw_async_message()?;
                 continue;
             }
 
             match type_byte {
                 msg_type::BIND_COMPLETE => {
-                    BindComplete::parse(&self.buffer_set.read_buffer)?;
+                    BindComplete::parse(&conn.buffer_set.read_buffer)?;
+                    std::mem::DropGuard::dismiss(guard);
                     return Ok(());
                 }
                 msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&self.buffer_set.read_buffer)?;
-                    return Err(error.into_error());
+                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
+                    if !error.is_connection_broken() {
+                        std::mem::DropGuard::dismiss(guard);
+                    }
+                    return Err(error);
                 }
                 _ => {
                     return Err(Error::LibraryBug(format!(
@@ -1247,12 +1264,13 @@ impl Conn {
         write_execute(&mut self.buffer_set.write_buffer, portal, max_rows)?;
         write_flush(&mut self.buffer_set.write_buffer);
 
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
+        let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         conn.stream.write_all(&conn.buffer_set.write_buffer)?;
         conn.stream.flush()?;
 
         let mut column_buffer: Vec<u8> = Vec::new();
+        let mut pending_error: Option<Error> = None;
 
         loop {
             conn.stream.read_message(&mut conn.buffer_set, None)?;
@@ -1268,7 +1286,7 @@ impl Conn {
                     column_buffer.clear();
                     column_buffer.extend_from_slice(&conn.buffer_set.read_buffer);
                     let cols = RowDescription::parse(&column_buffer)?;
-                    handler.result_start(cols)?;
+                    crate::state::call_handler(&mut pending_error, || handler.result_start(cols))?;
                 }
                 msg_type::NO_DATA => {
                     NoData::parse(&conn.buffer_set.read_buffer)?;
@@ -1276,25 +1294,35 @@ impl Conn {
                 msg_type::DATA_ROW => {
                     let cols = RowDescription::parse(&column_buffer)?;
                     let row = DataRow::parse(&conn.buffer_set.read_buffer)?;
-                    handler.row(cols, row, &conn.type_registry)?;
+                    crate::state::call_handler(&mut pending_error, || {
+                        handler.row(cols, row, &conn.type_registry)
+                    })?;
                 }
                 msg_type::COMMAND_COMPLETE => {
                     let complete = CommandComplete::parse(&conn.buffer_set.read_buffer)?;
-                    handler.result_end(complete)?;
+                    crate::state::call_handler(&mut pending_error, || {
+                        handler.result_end(complete)
+                    })?;
                     std::mem::DropGuard::dismiss(guard);
-                    return Ok(false); // No more rows
+                    return match pending_error {
+                        Some(error) => Err(error),
+                        None => Ok(false), // No more rows
+                    };
                 }
                 msg_type::PORTAL_SUSPENDED => {
                     PortalSuspended::parse(&conn.buffer_set.read_buffer)?;
                     std::mem::DropGuard::dismiss(guard);
-                    return Ok(true); // More rows available
+                    return match pending_error {
+                        Some(error) => Err(error),
+                        None => Ok(true), // More rows available
+                    };
                 }
                 msg_type::ERROR_RESPONSE => {
                     let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
                     if !error.is_connection_broken() {
                         std::mem::DropGuard::dismiss(guard);
                     }
-                    return Err(error);
+                    return Err(pending_error.unwrap_or(error));
                 }
                 _ => {
                     return Err(Error::LibraryBug(format!(
@@ -1329,7 +1357,7 @@ impl Conn {
         self.buffer_set.write_buffer.clear();
         write_sync(&mut self.buffer_set.write_buffer);
 
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
+        let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         conn.stream.write_all(&conn.buffer_set.write_buffer)?;
         conn.stream.flush()?;
@@ -1378,8 +1406,11 @@ impl Conn {
         self.buffer_set.write_buffer.clear();
         write_flush(&mut self.buffer_set.write_buffer);
 
-        self.stream.write_all(&self.buffer_set.write_buffer)?;
-        self.stream.flush()?;
+        let mut guard = self.mark_broken_on_drop()?;
+        let conn: &mut Self = &mut guard;
+        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
+        conn.stream.flush()?;
+        std::mem::DropGuard::dismiss(guard);
         Ok(())
     }
 
@@ -1479,7 +1510,7 @@ impl Conn {
                 }
                 Action::Finished => break,
                 Action::HandleAsyncMessageAndReadMessage(async_message) => {
-                    conn.handle_async_message(async_message)?;
+                    conn.handle_async_message(async_message);
                     conn.stream.read_message(&mut conn.buffer_set, None)?;
                 }
                 _ => return Err(Error::LibraryBug("Unexpected action in bind".into())),
@@ -1521,7 +1552,7 @@ impl Conn {
         write_close_portal(&mut self.buffer_set.write_buffer, portal)?;
         write_flush(&mut self.buffer_set.write_buffer);
 
-        let mut guard = std::mem::DropGuard::new(&mut *self, |conn| conn.is_broken = true);
+        let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         conn.stream.write_all(&conn.buffer_set.write_buffer)?;
         conn.stream.flush()?;

@@ -16,7 +16,7 @@ pub use simple_query::SimpleQueryStateMachine;
 
 use crate::buffer_set::BufferSet;
 use crate::conversion::TypeRegistry;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::protocol::types::TransactionStatus;
 
 /// Trait for state machines that can be driven by a connection.
@@ -34,4 +34,27 @@ pub trait StateMachine {
 
     /// Get the transaction status from the final ReadyForQuery.
     fn transaction_status(&self) -> TransactionStatus;
+}
+
+pub(crate) fn call_handler(
+    pending_error: &mut Option<Error>,
+    call: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    match pending_error {
+        Some(_) => Ok(()),
+        None => match call() {
+            Err(error @ Error::Decode(_)) => {
+                *pending_error = Some(error);
+                Ok(())
+            }
+            result => result,
+        },
+    }
+}
+
+pub(crate) fn finish(pending_error: &mut Option<Error>) -> Action {
+    match pending_error.take() {
+        Some(error) => Action::Error(error),
+        None => Action::Finished,
+    }
 }

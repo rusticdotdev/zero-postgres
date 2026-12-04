@@ -29,7 +29,7 @@ pub struct SimpleQueryStateMachine<'a, H> {
     state: State,
     handler: &'a mut H,
     transaction_status: TransactionStatus,
-    pending_error: Option<crate::error::ServerError>,
+    pending_error: Option<Error>,
 }
 
 impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
@@ -58,13 +58,15 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 buffer_set.column_buffer.clear();
                 buffer_set.column_buffer.extend_from_slice(payload);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                self.handler.result_start(cols)?;
+                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                self.handler.result_end(complete)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.result_end(complete)
+                })?;
                 // More commands may follow in a multi-statement query
                 self.state = State::WaitingResponse;
                 Ok(Action::ReadMessage)
@@ -79,7 +81,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 let ready = ReadyForQuery::parse(payload)?;
                 self.transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(Action::Finished)
+                Ok(super::finish(&mut self.pending_error))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message in query response: '{}'",
@@ -96,12 +98,16 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
-                self.handler.row(cols, row, types)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.row(cols, row, types)
+                })?;
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                self.handler.result_end(complete)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.result_end(complete)
+                })?;
                 // More commands may follow
                 self.state = State::WaitingResponse;
                 Ok(Action::ReadMessage)
@@ -110,7 +116,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 let ready = ReadyForQuery::parse(payload)?;
                 self.transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(Action::Finished)
+                Ok(super::finish(&mut self.pending_error))
             }
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected message in row processing: '{}'",
@@ -130,11 +136,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
         let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
         self.transaction_status = ready.transaction_status()?;
         self.state = State::Finished;
-        if let Some(err) = self.pending_error.take() {
-            Ok(Action::Error(err))
-        } else {
-            Ok(Action::Finished)
-        }
+        Ok(super::finish(&mut self.pending_error))
     }
 }
 
@@ -158,7 +160,7 @@ impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.pending_error = Some(error.0);
+            self.pending_error.get_or_insert(Error::Server(error.0));
             self.state = State::WaitingReady;
             return Ok(Action::ReadMessage);
         }
