@@ -71,15 +71,6 @@ async fn nul_byte_rejection_leaves_connection_usable() -> Result<(), Error> {
     let stmt = conn.prepare("SELECT $1::int").await?;
     let rows: Vec<(i32,)> = conn.exec_collect(&stmt, (3_i32,)).await?;
     assert_eq!(rows, [(3,)]);
-
-    assert_nul_rejected(
-        conn.lowlevel_bind("por\0tal", &stmt.wire_name(), (4_i32,))
-            .await,
-        "portal name",
-    );
-    assert!(!conn.is_broken());
-    let rows: Vec<(i32,)> = conn.exec_collect(&stmt, (5_i32,)).await?;
-    assert_eq!(rows, [(5,)]);
     conn.query_drop("SELECT 1").await?;
     Ok(())
 }

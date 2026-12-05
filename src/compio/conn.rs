@@ -311,23 +311,13 @@ impl Conn {
         params: &P,
     ) -> Result<()> {
         // Create bind state machine for named portal
-        let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => BindStateMachine::bind_sql(
-                &mut self.buffer_set,
-                portal_name,
-                sql,
-                params,
-                &self.type_registry,
-            )?,
-            StatementRef::Prepared(stmt) => BindStateMachine::bind_prepared(
-                &mut self.buffer_set,
-                portal_name,
-                &stmt.wire_name(),
-                &stmt.param_oids,
-                params,
-                &self.type_registry,
-            )?,
-        };
+        let mut state_machine = BindStateMachine::bind(
+            &mut self.buffer_set,
+            portal_name,
+            statement.statement_ref(),
+            params,
+            &self.type_registry,
+        )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
         self.drive(&mut state_machine).await?;
@@ -646,23 +636,13 @@ impl Conn {
         params: &P,
         handler: &mut H,
     ) -> Result<()> {
-        let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => ExtendedQueryStateMachine::execute_sql(
-                handler,
-                &mut self.buffer_set,
-                sql,
-                params,
-                &self.type_registry,
-            )?,
-            StatementRef::Prepared(stmt) => ExtendedQueryStateMachine::execute(
-                handler,
-                &mut self.buffer_set,
-                &stmt.wire_name(),
-                &stmt.param_oids,
-                params,
-                &self.type_registry,
-            )?,
-        };
+        let mut state_machine = ExtendedQueryStateMachine::execute(
+            handler,
+            &mut self.buffer_set,
+            statement.statement_ref(),
+            params,
+            &self.type_registry,
+        )?;
 
         self.drive(&mut state_machine).await
     }
@@ -841,33 +821,6 @@ impl Conn {
 
     // === Low-Level Extended Query Protocol ===
 
-    /// Low-level flush: send FLUSH to force server to send pending responses.
-    pub async fn lowlevel_flush(&mut self) -> Result<()> {
-        let result = timeout(self.query_timeout, async {
-            use crate::protocol::frontend::write_flush;
-
-            self.buffer_set.write_buffer.clear();
-            write_flush(&mut self.buffer_set.write_buffer);
-
-            let mut guard = self.mark_broken_on_drop()?;
-            let conn: &mut Self = &mut guard;
-            let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-            let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-            conn.buffer_set.write_buffer = buf;
-            result?;
-            conn.stream.flush().await?;
-            std::mem::DropGuard::dismiss(guard);
-            Ok(())
-        })
-        .await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
     /// Low-level sync: send SYNC and receive ReadyForQuery.
     pub async fn lowlevel_sync(&mut self) -> Result<()> {
         let result = timeout(self.query_timeout, self.sync_inner()).await;
@@ -921,87 +874,6 @@ impl Conn {
                 }
                 _ => {
                     // Ignore other messages before ReadyForQuery
-                }
-            }
-        }
-    }
-
-    /// Low-level bind: send BIND message and receive BindComplete.
-    pub async fn lowlevel_bind<P: ToParams>(
-        &mut self,
-        portal: &str,
-        statement_name: &str,
-        params: P,
-    ) -> Result<()> {
-        let result = timeout(
-            self.query_timeout,
-            self.bind_inner(portal, statement_name, &params),
-        )
-        .await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
-    pub(crate) async fn bind_inner<P: ToParams>(
-        &mut self,
-        portal: &str,
-        statement_name: &str,
-        params: &P,
-    ) -> Result<()> {
-        use crate::protocol::backend::{BindComplete, ErrorResponse, RawMessage, msg_type};
-        use crate::protocol::frontend::{write_bind, write_flush};
-
-        let param_oids = params.natural_oids(&self.type_registry)?;
-        self.buffer_set.write_buffer.clear();
-        write_bind(
-            &mut self.buffer_set.write_buffer,
-            portal,
-            statement_name,
-            params,
-            &param_oids,
-            &self.type_registry,
-        )?;
-        write_flush(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-        let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-        conn.buffer_set.write_buffer = buf;
-        result?;
-        conn.stream.flush().await?;
-
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None).await?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            if RawMessage::is_async_type(type_byte) {
-                conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            match type_byte {
-                msg_type::BIND_COMPLETE => {
-                    BindComplete::parse(&conn.buffer_set.read_buffer)?;
-                    std::mem::DropGuard::dismiss(guard);
-                    return Ok(());
-                }
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
-                    if !error.is_connection_broken() {
-                        std::mem::DropGuard::dismiss(guard);
-                    }
-                    return Err(error);
-                }
-                _ => {
-                    return Err(Error::LibraryBug(format!(
-                        "Expected BindComplete or ErrorResponse, got '{}'",
-                        type_byte as char
-                    )));
                 }
             }
         }
@@ -1148,23 +1020,13 @@ impl Conn {
         F: AsyncFnOnce(&mut super::unnamed_portal::UnnamedPortal<'_>) -> Result<T>,
     {
         // Create bind state machine for unnamed portal
-        let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => BindStateMachine::bind_sql(
-                &mut self.buffer_set,
-                "",
-                sql,
-                params,
-                &self.type_registry,
-            )?,
-            StatementRef::Prepared(stmt) => BindStateMachine::bind_prepared(
-                &mut self.buffer_set,
-                "",
-                &stmt.wire_name(),
-                &stmt.param_oids,
-                params,
-                &self.type_registry,
-            )?,
-        };
+        let mut state_machine = BindStateMachine::bind(
+            &mut self.buffer_set,
+            "",
+            statement.statement_ref(),
+            params,
+            &self.type_registry,
+        )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
         timeout(self.query_timeout, self.drive(&mut state_machine)).await?;

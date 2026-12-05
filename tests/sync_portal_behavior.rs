@@ -3,7 +3,7 @@
 //! Tests portal (BIND/EXECUTE) behavior with transactions using zero-postgres lowlevel API.
 //!
 //! Test Matrix for Named Portals (EN0-EN6):
-//! - EN0a/EN0b: Implicit tx ended by SYNC (closes) vs FLUSH (keeps open)
+//! - EN0a: Implicit tx ended by SYNC (closes)
 //! - EN1-EN3: Portal created BEFORE BEGIN, then COMMIT/ROLLBACK/ERROR
 //! - EN4-EN6: Portal created WITHIN explicit tx, then COMMIT/ROLLBACK/ERROR
 //!
@@ -76,28 +76,6 @@ fn en0a_named_portal_implicit_tx_sync() -> Result<(), Error> {
         "Portal still exists after SYNC"
     );
 
-    let _ = conn.lowlevel_sync();
-    Ok(())
-}
-
-/// EN0b: Named portal in implicit tx, then FLUSH -> portal still exists
-#[test]
-fn en0b_named_portal_implicit_tx_flush() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-
-    let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
-
-    // FLUSH does NOT end implicit tx
-    conn.lowlevel_flush()?;
-
-    // Portal should still exist (FLUSH doesn't end tx)
-    assert!(
-        portal_exists(&mut conn, "portal1"),
-        "Portal gone after FLUSH (should still exist)"
-    );
-
-    // Clean up with SYNC
     let _ = conn.lowlevel_sync();
     Ok(())
 }
@@ -312,9 +290,6 @@ fn eu3_unnamed_portal_implicit_tx_flush() -> Result<(), Error> {
 
     let stmt1 = conn.prepare("SELECT 1")?;
     conn.lowlevel_bind("", &stmt1.wire_name(), ())?;
-
-    // FLUSH does NOT end implicit tx
-    conn.lowlevel_flush()?;
 
     // Unnamed portal should still exist (FLUSH doesn't end tx)
     assert!(

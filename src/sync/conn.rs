@@ -268,23 +268,13 @@ impl Conn {
         params: &P,
     ) -> Result<()> {
         // Create bind state machine for named portal
-        let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => BindStateMachine::bind_sql(
-                &mut self.buffer_set,
-                portal_name,
-                sql,
-                params,
-                &self.type_registry,
-            )?,
-            StatementRef::Prepared(stmt) => BindStateMachine::bind_prepared(
-                &mut self.buffer_set,
-                portal_name,
-                &stmt.wire_name(),
-                &stmt.param_oids,
-                params,
-                &self.type_registry,
-            )?,
-        };
+        let mut state_machine = BindStateMachine::bind(
+            &mut self.buffer_set,
+            portal_name,
+            statement.statement_ref(),
+            params,
+            &self.type_registry,
+        )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
         self.drive(&mut state_machine)?;
@@ -656,23 +646,13 @@ impl Conn {
         params: &P,
         handler: &mut H,
     ) -> Result<()> {
-        let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => ExtendedQueryStateMachine::execute_sql(
-                handler,
-                &mut self.buffer_set,
-                sql,
-                params,
-                &self.type_registry,
-            )?,
-            StatementRef::Prepared(stmt) => ExtendedQueryStateMachine::execute(
-                handler,
-                &mut self.buffer_set,
-                &stmt.wire_name(),
-                &stmt.param_oids,
-                params,
-                &self.type_registry,
-            )?,
-        };
+        let mut state_machine = ExtendedQueryStateMachine::execute(
+            handler,
+            &mut self.buffer_set,
+            statement.statement_ref(),
+            params,
+            &self.type_registry,
+        )?;
 
         self.drive(&mut state_machine)
     }
@@ -1312,26 +1292,6 @@ impl Conn {
         }
     }
 
-    /// Low-level flush: send FLUSH to force server to send pending responses.
-    ///
-    /// Unlike SYNC, FLUSH does not end the transaction or wait for ReadyForQuery.
-    /// It just forces the server to send any pending responses (like ParseComplete,
-    /// BindComplete, RowDescription, DataRow, etc.) without ending the extended
-    /// query sequence.
-    pub fn lowlevel_flush(&mut self) -> Result<()> {
-        use crate::protocol::frontend::write_flush;
-
-        self.buffer_set.write_buffer.clear();
-        write_flush(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-        conn.stream.flush()?;
-        std::mem::DropGuard::dismiss(guard);
-        Ok(())
-    }
-
     /// Execute a statement with iterative row fetching using a portal.
     ///
     /// Creates an unnamed portal and passes it to the closure. The closure can
@@ -1391,23 +1351,13 @@ impl Conn {
         F: FnOnce(&mut UnnamedPortal<'_>) -> Result<T>,
     {
         // Create bind state machine for unnamed portal
-        let mut state_machine = match statement.statement_ref() {
-            StatementRef::Sql(sql) => BindStateMachine::bind_sql(
-                &mut self.buffer_set,
-                "",
-                sql,
-                params,
-                &self.type_registry,
-            )?,
-            StatementRef::Prepared(stmt) => BindStateMachine::bind_prepared(
-                &mut self.buffer_set,
-                "",
-                &stmt.wire_name(),
-                &stmt.param_oids,
-                params,
-                &self.type_registry,
-            )?,
-        };
+        let mut state_machine = BindStateMachine::bind(
+            &mut self.buffer_set,
+            "",
+            statement.statement_ref(),
+            params,
+            &self.type_registry,
+        )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
         self.drive(&mut state_machine)?;

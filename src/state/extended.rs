@@ -13,6 +13,7 @@ use crate::protocol::frontend::{
     write_execute, write_parse, write_sync,
 };
 use crate::protocol::types::Oid;
+use crate::statement::StatementRef;
 
 use super::StateMachine;
 use super::action::{Action, AsyncMessage};
@@ -122,29 +123,40 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         })
     }
 
-    /// Execute a prepared statement.
-    ///
-    /// Writes Bind + DescribePortal + Execute + Sync to `buffer_set.write_buffer`.
-    ///
-    /// Uses the server-provided parameter OIDs to encode parameters, which allows
-    /// flexible type conversion (e.g., i64 encoded as INT4 if server expects INT4).
     pub fn execute<P: ToParams>(
         handler: &'a mut H,
         buffer_set: &mut BufferSet,
-        statement_name: &str,
-        param_oids: &[Oid],
+        statement: StatementRef<'_>,
         params: &P,
-        types: &TypeRegistry,
+        registry: &TypeRegistry,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
-        write_bind(
-            &mut buffer_set.write_buffer,
-            "",
-            statement_name,
-            params,
-            param_oids,
-            types,
-        )?;
+        let operation = match statement {
+            StatementRef::Sql(sql) => {
+                let param_oids = params.natural_oids(registry)?;
+                write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
+                write_bind(
+                    &mut buffer_set.write_buffer,
+                    "",
+                    "",
+                    params,
+                    &param_oids,
+                    registry,
+                )?;
+                Operation::ExecuteSql
+            }
+            StatementRef::Prepared(stmt) => {
+                write_bind(
+                    &mut buffer_set.write_buffer,
+                    "",
+                    &stmt.wire_name(),
+                    params,
+                    &stmt.param_oids,
+                    registry,
+                )?;
+                Operation::Execute
+            }
+        };
         write_describe_portal(&mut buffer_set.write_buffer, "")?;
         write_execute(&mut buffer_set.write_buffer, "", 0)?;
         write_sync(&mut buffer_set.write_buffer);
@@ -152,45 +164,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         Ok(Self {
             state: State::Initial,
             handler,
-            operation: Operation::Execute,
-            prepared_stmt: None,
-            handler_failed: false,
-        })
-    }
-
-    /// Execute raw SQL (unnamed statement).
-    ///
-    /// Writes Parse + Bind + DescribePortal + Execute + Sync to `buffer_set.write_buffer`.
-    ///
-    /// Uses the natural OIDs from the parameters to inform the server about parameter types,
-    /// which prevents "incorrect binary data format" errors when the server would otherwise
-    /// infer a different type (e.g., INT4 vs INT8).
-    pub fn execute_sql<P: ToParams>(
-        handler: &'a mut H,
-        buffer_set: &mut BufferSet,
-        sql: &str,
-        params: &P,
-        types: &TypeRegistry,
-    ) -> Result<Self> {
-        let param_oids = params.natural_oids(types)?;
-        buffer_set.write_buffer.clear();
-        write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
-        write_bind(
-            &mut buffer_set.write_buffer,
-            "",
-            "",
-            params,
-            &param_oids,
-            types,
-        )?;
-        write_describe_portal(&mut buffer_set.write_buffer, "")?;
-        write_execute(&mut buffer_set.write_buffer, "", 0)?;
-        write_sync(&mut buffer_set.write_buffer);
-
-        Ok(Self {
-            state: State::Initial,
-            handler,
-            operation: Operation::ExecuteSql,
+            operation,
             prepared_stmt: None,
             handler_failed: false,
         })
@@ -466,70 +440,45 @@ pub struct BindStateMachine {
 }
 
 impl BindStateMachine {
-    /// Bind a prepared statement to a portal.
-    ///
-    /// Writes Bind + Flush to `buffer_set.write_buffer`.
-    ///
-    /// Uses the server-provided parameter OIDs to encode parameters.
-    ///
-    /// # Arguments
-    /// - `portal_name`: Portal name (empty string "" for unnamed portal)
-    pub fn bind_prepared<P: ToParams>(
+    pub fn bind<P: ToParams>(
         buffer_set: &mut BufferSet,
         portal_name: &str,
-        statement_name: &str,
-        param_oids: &[Oid],
+        statement: StatementRef<'_>,
         params: &P,
-        types: &TypeRegistry,
+        registry: &TypeRegistry,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
-        write_bind(
-            &mut buffer_set.write_buffer,
-            portal_name,
-            statement_name,
-            params,
-            param_oids,
-            types,
-        )?;
+        let needs_parse = match statement {
+            StatementRef::Sql(sql) => {
+                let param_oids = params.natural_oids(registry)?;
+                write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
+                write_bind(
+                    &mut buffer_set.write_buffer,
+                    portal_name,
+                    "",
+                    params,
+                    &param_oids,
+                    registry,
+                )?;
+                true
+            }
+            StatementRef::Prepared(stmt) => {
+                write_bind(
+                    &mut buffer_set.write_buffer,
+                    portal_name,
+                    &stmt.wire_name(),
+                    params,
+                    &stmt.param_oids,
+                    registry,
+                )?;
+                false
+            }
+        };
         write_flush(&mut buffer_set.write_buffer);
 
         Ok(Self {
             state: BindState::Initial,
-            needs_parse: false,
-        })
-    }
-
-    /// Parse raw SQL and bind to a portal.
-    ///
-    /// Writes Parse + Bind + Flush to `buffer_set.write_buffer`.
-    ///
-    /// Uses the natural OIDs from the parameters to inform the server about parameter types.
-    ///
-    /// # Arguments
-    /// - `portal_name`: Portal name (empty string "" for unnamed portal)
-    pub fn bind_sql<P: ToParams>(
-        buffer_set: &mut BufferSet,
-        portal_name: &str,
-        sql: &str,
-        params: &P,
-        types: &TypeRegistry,
-    ) -> Result<Self> {
-        let param_oids = params.natural_oids(types)?;
-        buffer_set.write_buffer.clear();
-        write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
-        write_bind(
-            &mut buffer_set.write_buffer,
-            portal_name,
-            "",
-            params,
-            &param_oids,
-            types,
-        )?;
-        write_flush(&mut buffer_set.write_buffer);
-
-        Ok(Self {
-            state: BindState::Initial,
-            needs_parse: true,
+            needs_parse,
         })
     }
 }
