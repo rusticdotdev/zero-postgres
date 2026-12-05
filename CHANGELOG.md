@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.13.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.12.0...v0.13.0) - 2026-12-05
+
+### <!-- 1 -->Bug fixes
+- handle EmptyQueryResponse when executing a portal
+- [**breaking**] keep the connection usable after an exec_portal bind error
+- [**breaking**] keep the connection usable after a prepare_batch server error
+- [**breaking**] return ConnectionBroken on a broken connection and keep it usable after a decode error
+- append to the compio read buffer instead of overwriting it
+
+### <!-- 3 -->Documentation
+- remove extra sentences from transaction return value
+- describe transaction return value
+- move wire protocol link to user guide references
+
+### <!-- 9 -->Other
+- [**breaking**] refactor!: remove lowlevel_bind and lowlevel_execute
+- [**breaking**] refactor!: replace lowlevel_sync with SyncStateMachine
+- [**breaking**] refactor!: clean up unused lowlevel_* methods
+- refactor: remove drive_batch
+
 ## [v0.12.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.11.0...v0.12.0) - 2026-12-02
 
 ### Highlights
