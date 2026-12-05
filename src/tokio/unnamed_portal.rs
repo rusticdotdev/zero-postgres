@@ -3,8 +3,10 @@
 use crate::conversion::FromRow;
 use crate::error::Result;
 use crate::handler::{ExtendedHandler, ForEachHandler};
+use crate::state::extended::ExecutePortalStateMachine;
 
 use super::Conn;
+use super::conn::timeout;
 
 /// Handle to an unnamed portal for async iterative row fetching.
 ///
@@ -23,7 +25,10 @@ impl<'a> UnnamedPortal<'a> {
         max_rows: u32,
         handler: &mut H,
     ) -> Result<bool> {
-        self.conn.lowlevel_execute("", max_rows, handler).await
+        let mut state_machine =
+            ExecutePortalStateMachine::new(handler, &mut self.conn.buffer_set, "", max_rows)?;
+        timeout(self.conn.query_timeout, self.conn.drive(&mut state_machine)).await?;
+        state_machine.into_result()
     }
 
     /// Execute the portal and call a closure for each row.

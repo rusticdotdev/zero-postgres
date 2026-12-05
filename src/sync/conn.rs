@@ -1,5 +1,9 @@
 //! Synchronous PostgreSQL connection.
 
+#[cfg(test)]
+#[path = "conn_tests.rs"]
+mod tests;
+
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -20,8 +24,7 @@ use crate::state::StateMachine;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
 use crate::state::extended::{
-    BindStateMachine, ExecutePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
-    SyncStateMachine,
+    BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::statement::{IntoStatement, StatementRef};
@@ -379,7 +382,22 @@ impl Conn {
     }
 
     /// Drive a state machine to completion.
+    #[cfg(feature = "lowlevel")]
     pub fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+        self.drive_state_machine(state_machine)
+    }
+
+    #[cfg(not(feature = "lowlevel"))]
+    pub(crate) fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+        self.drive_state_machine(state_machine)
+    }
+
+    #[cfg(feature = "lowlevel")]
+    pub fn buffer_set_and_type_registry(&mut self) -> (&mut crate::BufferSet, &TypeRegistry) {
+        (&mut self.buffer_set, &self.type_registry)
+    }
+
+    fn drive_state_machine<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
@@ -1038,77 +1056,6 @@ impl Conn {
     }
 
     // === Low-level Extended Query Protocol ===
-
-    pub fn lowlevel_bind<S: IntoStatement, P: ToParams>(
-        &mut self,
-        portal: &str,
-        statement: S,
-        params: P,
-    ) -> Result<()> {
-        let result = self.lowlevel_bind_inner(portal, &statement, &params);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
-    fn lowlevel_bind_inner<S: IntoStatement, P: ToParams>(
-        &mut self,
-        portal: &str,
-        statement: &S,
-        params: &P,
-    ) -> Result<()> {
-        let mut state_machine = BindStateMachine::bind(
-            &mut self.buffer_set,
-            portal,
-            statement.statement_ref(),
-            params,
-            &self.type_registry,
-        )?;
-        self.drive(&mut state_machine)?;
-        state_machine.into_result()
-    }
-
-    /// Low-level execute: send EXECUTE message and receive results.
-    ///
-    /// Executes a previously bound portal. Does NOT send SYNC.
-    ///
-    /// # Arguments
-    /// - `portal`: Portal name (empty string "" for unnamed portal)
-    /// - `max_rows`: Maximum rows to return (0 = unlimited)
-    /// - `handler`: Handler to receive rows
-    ///
-    /// # Returns
-    /// - `Ok(true)` if more rows available (PortalSuspended received)
-    /// - `Ok(false)` if execution completed (CommandComplete received)
-    pub fn lowlevel_execute<H: ExtendedHandler>(
-        &mut self,
-        portal: &str,
-        max_rows: u32,
-        handler: &mut H,
-    ) -> Result<bool> {
-        let result = self.lowlevel_execute_inner(portal, max_rows, handler);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
-    fn lowlevel_execute_inner<H: ExtendedHandler>(
-        &mut self,
-        portal: &str,
-        max_rows: u32,
-        handler: &mut H,
-    ) -> Result<bool> {
-        let mut state_machine =
-            ExecutePortalStateMachine::new(handler, &mut self.buffer_set, portal, max_rows)?;
-        self.drive(&mut state_machine)?;
-        state_machine.into_result()
-    }
 
     /// Execute a statement with iterative row fetching using a portal.
     ///

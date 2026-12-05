@@ -3,6 +3,7 @@
 use crate::conversion::FromRow;
 use crate::error::Result;
 use crate::handler::{ExtendedHandler, ForEachHandler};
+use crate::state::extended::ExecutePortalStateMachine;
 
 use super::Conn;
 
@@ -19,7 +20,10 @@ impl<'a> UnnamedPortal<'a> {
     /// Returns `Ok(true)` if more rows available (PortalSuspended received).
     /// Returns `Ok(false)` if all rows fetched (CommandComplete received).
     pub fn exec<H: ExtendedHandler>(&mut self, max_rows: u32, handler: &mut H) -> Result<bool> {
-        self.conn.lowlevel_execute("", max_rows, handler)
+        let mut state_machine =
+            ExecutePortalStateMachine::new(handler, &mut self.conn.buffer_set, "", max_rows)?;
+        self.conn.drive(&mut state_machine)?;
+        state_machine.into_result()
     }
 
     /// Execute the portal and call a closure for each row.

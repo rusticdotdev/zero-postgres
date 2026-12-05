@@ -20,8 +20,7 @@ use crate::state::StateMachine;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
 use crate::state::extended::{
-    BindStateMachine, ExecutePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
-    SyncStateMachine,
+    BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
 };
 use crate::statement::{IntoStatement, StatementRef};
 use crate::type_registry::{CatalogPgType, TypeNames};
@@ -390,7 +389,22 @@ impl Conn {
     }
 
     /// Drive a state machine to completion.
+    #[cfg(feature = "lowlevel")]
     pub async fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+        self.drive_state_machine(state_machine).await
+    }
+
+    #[cfg(not(feature = "lowlevel"))]
+    pub(crate) async fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+        self.drive_state_machine(state_machine).await
+    }
+
+    #[cfg(feature = "lowlevel")]
+    pub fn buffer_set_and_type_registry(&mut self) -> (&mut crate::BufferSet, &TypeRegistry) {
+        (&mut self.buffer_set, &self.type_registry)
+    }
+
+    async fn drive_state_machine<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
@@ -823,38 +837,6 @@ impl Conn {
     }
 
     // === Low-Level Extended Query Protocol ===
-
-    /// Low-level execute: send EXECUTE message and receive results.
-    pub async fn lowlevel_execute<H: ExtendedHandler>(
-        &mut self,
-        portal: &str,
-        max_rows: u32,
-        handler: &mut H,
-    ) -> Result<bool> {
-        let result = timeout(
-            self.query_timeout,
-            self.execute_portal_inner(portal, max_rows, handler),
-        )
-        .await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
-    pub(crate) async fn execute_portal_inner<H: ExtendedHandler>(
-        &mut self,
-        portal: &str,
-        max_rows: u32,
-        handler: &mut H,
-    ) -> Result<bool> {
-        let mut state_machine =
-            ExecutePortalStateMachine::new(handler, &mut self.buffer_set, portal, max_rows)?;
-        self.drive(&mut state_machine).await?;
-        state_machine.into_result()
-    }
 
     /// Execute a statement with iterative row fetching using a portal.
     pub async fn exec_portal<S: IntoStatement, P, F, T>(

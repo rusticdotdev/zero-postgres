@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use crate::conversion::FromRow;
 use crate::error::Result;
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
-use crate::state::extended::SyncStateMachine;
+use crate::state::extended::{ExecutePortalStateMachine, SyncStateMachine};
 
 use super::Conn;
 
@@ -65,8 +65,10 @@ impl<'tx> NamedPortal<'tx> {
         max_rows: u32,
         handler: &mut H,
     ) -> Result<()> {
-        let has_more = conn.lowlevel_execute(&self.name, max_rows, handler)?;
-        self.complete = !has_more;
+        let mut state_machine =
+            ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, &self.name, max_rows)?;
+        conn.drive(&mut state_machine)?;
+        self.complete = !state_machine.into_result()?;
         Ok(())
     }
 
