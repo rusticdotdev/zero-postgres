@@ -6,6 +6,7 @@
 #![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use zero_postgres::Error;
+use zero_postgres::state::extended::SyncStateMachine;
 use zero_postgres::sync::Conn;
 
 fn get_conn() -> Result<Conn, Error> {
@@ -47,6 +48,23 @@ fn server_errors_leave_connection_usable() -> Result<(), Error> {
         .expect_err("simple query should fail");
     assert_eq!(err.sqlstate(), Some("42P01"), "{err}");
     conn.query_drop("SELECT 1")?;
+
+    let err = conn
+        .exec_portal("SELECT $1::int4", ("abc",), |_portal| Ok(()))
+        .expect_err("bind should fail");
+    assert_eq!(err.sqlstate(), Some("22P02"), "{err}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (8_i32,))?;
+    assert_eq!(rows, [(8,)]);
+
+    let err = conn
+        .lowlevel_bind("", "SELECT $1::int4", ("abc",))
+        .expect_err("bind should fail");
+    assert_eq!(err.sqlstate(), Some("22P02"), "{err}");
+    assert!(!conn.is_broken());
+    conn.drive(&mut SyncStateMachine::new())?;
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (9_i32,))?;
+    assert_eq!(rows, [(9,)]);
     Ok(())
 }
 
@@ -71,7 +89,7 @@ fn nul_byte_rejection_leaves_connection_usable() -> Result<(), Error> {
     assert_eq!(rows, [(3,)]);
 
     assert_nul_rejected(
-        conn.lowlevel_bind("por\0tal", &stmt.wire_name(), (4_i32,)),
+        conn.lowlevel_bind("por\0tal", &stmt, (4_i32,)),
         "portal name",
     );
     assert!(!conn.is_broken());

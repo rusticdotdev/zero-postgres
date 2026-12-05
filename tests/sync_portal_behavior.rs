@@ -60,7 +60,7 @@ fn en0a_named_portal_implicit_tx_sync() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
 
     // Portal should exist within the implicit tx
     assert!(
@@ -90,7 +90,7 @@ fn en1_named_portal_before_begin_commit() -> Result<(), Error> {
     let stmt1 = conn.prepare("SELECT 1")?;
 
     // Create named portal BEFORE BEGIN
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
 
     // BEGIN explicit transaction (portal was created before this)
     conn.query_drop("BEGIN")?;
@@ -124,7 +124,7 @@ fn en2_named_portal_before_begin_rollback() -> Result<(), Error> {
     let stmt1 = conn.prepare("SELECT 1")?;
 
     // Create named portal BEFORE BEGIN
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
 
     // BEGIN explicit transaction
     conn.query_drop("BEGIN")?;
@@ -157,7 +157,7 @@ fn en3_named_portal_before_begin_error() -> Result<(), Error> {
     let stmt1 = conn.prepare("SELECT 1")?;
 
     // Create named portal BEFORE BEGIN
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
 
     // BEGIN explicit transaction
     conn.query_drop("BEGIN")?;
@@ -197,7 +197,7 @@ fn en4_named_portal_within_tx_commit() -> Result<(), Error> {
 
     conn.query_drop("BEGIN")?;
     let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
     conn.query_drop("COMMIT")?;
 
     // Portal should be gone after COMMIT
@@ -217,7 +217,7 @@ fn en5_named_portal_within_tx_rollback() -> Result<(), Error> {
 
     conn.query_drop("BEGIN")?;
     let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
     conn.query_drop("ROLLBACK")?;
 
     // Portal should be gone after ROLLBACK
@@ -237,7 +237,7 @@ fn en6_named_portal_within_tx_error() -> Result<(), Error> {
 
     conn.query_drop("BEGIN")?;
     let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("portal1", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt1, ())?;
 
     // Cause an error
     let _ = conn.query_drop("SELECT 1/0");
@@ -269,7 +269,7 @@ fn eu1_unnamed_portal_implicit_tx_sync() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("", &stmt1, ())?;
 
     // SYNC ends implicit tx
     conn.drive(&mut SyncStateMachine::new())?;
@@ -290,7 +290,7 @@ fn eu3_unnamed_portal_implicit_tx_flush() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let stmt1 = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("", &stmt1, ())?;
 
     // Unnamed portal should still exist (FLUSH doesn't end tx)
     assert!(
@@ -317,10 +317,10 @@ fn eu2_unnamed_portal_implicit_tx_error() -> Result<(), Error> {
     let err_stmt = conn.prepare("SELECT 1/n FROM _err_test")?;
 
     // Create unnamed portal
-    conn.lowlevel_bind("", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("", &stmt1, ())?;
 
     // Cause an error via extended protocol
-    conn.lowlevel_bind("err_portal", &err_stmt.wire_name(), ())?;
+    conn.lowlevel_bind("err_portal", &err_stmt, ())?;
     let mut handler = DropHandler::new();
     let _ = conn.lowlevel_execute("err_portal", 0, &mut handler);
 
@@ -346,10 +346,10 @@ fn eu4_unnamed_portal_replaced_by_new_bind() -> Result<(), Error> {
     let stmt2 = conn.prepare("SELECT 2 as b")?;
 
     // Bind first statement to unnamed portal
-    conn.lowlevel_bind("", &stmt1.wire_name(), ())?;
+    conn.lowlevel_bind("", &stmt1, ())?;
 
     // Bind second statement to unnamed portal (should replace)
-    conn.lowlevel_bind("", &stmt2.wire_name(), ())?;
+    conn.lowlevel_bind("", &stmt2, ())?;
 
     // Execute unnamed portal - should get result from stmt2
     let rows: Vec<(i32,)> = {
@@ -378,7 +378,7 @@ fn p1_insert_commit_persists() -> Result<(), Error> {
 
     conn.query_drop("BEGIN")?;
     let ins = conn.prepare("INSERT INTO portal_test_p1 VALUES (1)")?;
-    conn.lowlevel_bind("", &ins.wire_name(), ())?;
+    conn.lowlevel_bind("", &ins, ())?;
     let mut handler = DropHandler::new();
     conn.lowlevel_execute("", 0, &mut handler)?;
     conn.drive(&mut SyncStateMachine::new())?;
@@ -403,7 +403,7 @@ fn p2_insert_rollback_gone() -> Result<(), Error> {
 
     conn.query_drop("BEGIN")?;
     let ins = conn.prepare("INSERT INTO portal_test_p2 VALUES (1)")?;
-    conn.lowlevel_bind("", &ins.wire_name(), ())?;
+    conn.lowlevel_bind("", &ins, ())?;
     let mut handler = DropHandler::new();
     conn.lowlevel_execute("", 0, &mut handler)?;
     conn.drive(&mut SyncStateMachine::new())?;
@@ -428,7 +428,7 @@ fn p3_insert_error_rollback_gone() -> Result<(), Error> {
 
     conn.query_drop("BEGIN")?;
     let ins_p3 = conn.prepare("INSERT INTO portal_test_p3 VALUES (1)")?;
-    conn.lowlevel_bind("", &ins_p3.wire_name(), ())?;
+    conn.lowlevel_bind("", &ins_p3, ())?;
     let mut handler = DropHandler::new();
     conn.lowlevel_execute("", 0, &mut handler)?;
     conn.drive(&mut SyncStateMachine::new())?;
@@ -461,7 +461,7 @@ fn p4_named_portal_within_tx_rollback_then_insert() -> Result<(), Error> {
     // BEGIN and create named portal for INSERT
     conn.query_drop("BEGIN")?;
     let ins_p4 = conn.prepare("INSERT INTO portal_test_p4 VALUES (1)")?;
-    conn.lowlevel_bind("portal_ins", &ins_p4.wire_name(), ())?;
+    conn.lowlevel_bind("portal_ins", &ins_p4, ())?;
     conn.drive(&mut SyncStateMachine::new())?;
 
     // ROLLBACK the transaction
@@ -505,7 +505,7 @@ fn sync_inside_explicit_tx_preserves_portal() -> Result<(), Error> {
     conn.query_drop("BEGIN")?;
 
     let stmt = conn.prepare("SELECT 1")?;
-    conn.lowlevel_bind("portal1", &stmt.wire_name(), ())?;
+    conn.lowlevel_bind("portal1", &stmt, ())?;
 
     // Portal should exist
     assert!(

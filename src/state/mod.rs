@@ -29,7 +29,7 @@ pub trait StateMachine {
     ///
     /// When `Action::Write` is returned, the driver should write
     /// `buffer_set.write_buffer` to the socket.
-    fn step(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action>;
+    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action>;
 }
 
 pub(crate) fn call_handler(

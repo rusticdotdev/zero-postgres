@@ -20,7 +20,8 @@ use crate::state::StateMachine;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
 use crate::state::extended::{
-    BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
+    BindStateMachine, ExecutePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
+    SyncStateMachine,
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::statement::{IntoStatement, StatementRef};
@@ -1038,22 +1039,13 @@ impl Conn {
 
     // === Low-level Extended Query Protocol ===
 
-    /// Low-level bind: send BIND message and receive BindComplete.
-    ///
-    /// This allows creating named portals. Unlike `exec()`, this does NOT
-    /// send EXECUTE or SYNC - the caller controls when to execute and sync.
-    ///
-    /// # Arguments
-    /// - `portal`: Portal name (empty string "" for unnamed portal)
-    /// - `statement_name`: Prepared statement name
-    /// - `params`: Parameter values
-    pub fn lowlevel_bind<P: ToParams>(
+    pub fn lowlevel_bind<S: IntoStatement, P: ToParams>(
         &mut self,
         portal: &str,
-        statement_name: &str,
+        statement: S,
         params: P,
     ) -> Result<()> {
-        let result = self.lowlevel_bind_inner(portal, statement_name, &params);
+        let result = self.lowlevel_bind_inner(portal, &statement, &params);
         if let Err(e) = &result
             && e.is_connection_broken()
         {
@@ -1062,62 +1054,21 @@ impl Conn {
         result
     }
 
-    fn lowlevel_bind_inner<P: ToParams>(
+    fn lowlevel_bind_inner<S: IntoStatement, P: ToParams>(
         &mut self,
         portal: &str,
-        statement_name: &str,
+        statement: &S,
         params: &P,
     ) -> Result<()> {
-        use crate::protocol::backend::{BindComplete, ErrorResponse, RawMessage, msg_type};
-        use crate::protocol::frontend::{write_bind, write_flush};
-
-        let param_oids = params.natural_oids(&self.type_registry)?;
-        self.buffer_set.write_buffer.clear();
-        write_bind(
-            &mut self.buffer_set.write_buffer,
+        let mut state_machine = BindStateMachine::bind(
+            &mut self.buffer_set,
             portal,
-            statement_name,
+            statement.statement_ref(),
             params,
-            &param_oids,
             &self.type_registry,
         )?;
-        write_flush(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-        conn.stream.flush()?;
-
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None)?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            if RawMessage::is_async_type(type_byte) {
-                conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            match type_byte {
-                msg_type::BIND_COMPLETE => {
-                    BindComplete::parse(&conn.buffer_set.read_buffer)?;
-                    std::mem::DropGuard::dismiss(guard);
-                    return Ok(());
-                }
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
-                    if !error.is_connection_broken() {
-                        std::mem::DropGuard::dismiss(guard);
-                    }
-                    return Err(error);
-                }
-                _ => {
-                    return Err(Error::LibraryBug(format!(
-                        "Expected BindComplete or ErrorResponse, got '{}'",
-                        type_byte as char
-                    )));
-                }
-            }
-        }
+        self.drive(&mut state_machine)?;
+        state_machine.into_result()
     }
 
     /// Low-level execute: send EXECUTE message and receive results.
@@ -1153,85 +1104,10 @@ impl Conn {
         max_rows: u32,
         handler: &mut H,
     ) -> Result<bool> {
-        use crate::protocol::backend::{
-            CommandComplete, DataRow, ErrorResponse, NoData, PortalSuspended, RawMessage,
-            RowDescription, msg_type,
-        };
-        use crate::protocol::frontend::{write_describe_portal, write_execute, write_flush};
-
-        self.buffer_set.write_buffer.clear();
-        write_describe_portal(&mut self.buffer_set.write_buffer, portal)?;
-        write_execute(&mut self.buffer_set.write_buffer, portal, max_rows)?;
-        write_flush(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-        conn.stream.flush()?;
-
-        let mut column_buffer: Vec<u8> = Vec::new();
-        let mut pending_error: Option<Error> = None;
-
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None)?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            if RawMessage::is_async_type(type_byte) {
-                conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            match type_byte {
-                msg_type::ROW_DESCRIPTION => {
-                    column_buffer.clear();
-                    column_buffer.extend_from_slice(&conn.buffer_set.read_buffer);
-                    let cols = RowDescription::parse(&column_buffer)?;
-                    crate::state::call_handler(&mut pending_error, || handler.result_start(cols))?;
-                }
-                msg_type::NO_DATA => {
-                    NoData::parse(&conn.buffer_set.read_buffer)?;
-                }
-                msg_type::DATA_ROW => {
-                    let cols = RowDescription::parse(&column_buffer)?;
-                    let row = DataRow::parse(&conn.buffer_set.read_buffer)?;
-                    crate::state::call_handler(&mut pending_error, || {
-                        handler.row(cols, row, &conn.type_registry)
-                    })?;
-                }
-                msg_type::COMMAND_COMPLETE => {
-                    let complete = CommandComplete::parse(&conn.buffer_set.read_buffer)?;
-                    crate::state::call_handler(&mut pending_error, || {
-                        handler.result_end(complete)
-                    })?;
-                    std::mem::DropGuard::dismiss(guard);
-                    return match pending_error {
-                        Some(error) => Err(error),
-                        None => Ok(false), // No more rows
-                    };
-                }
-                msg_type::PORTAL_SUSPENDED => {
-                    PortalSuspended::parse(&conn.buffer_set.read_buffer)?;
-                    std::mem::DropGuard::dismiss(guard);
-                    return match pending_error {
-                        Some(error) => Err(error),
-                        None => Ok(true), // More rows available
-                    };
-                }
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
-                    if !error.is_connection_broken() {
-                        std::mem::DropGuard::dismiss(guard);
-                    }
-                    return Err(pending_error.unwrap_or(error));
-                }
-                _ => {
-                    return Err(Error::LibraryBug(format!(
-                        "Unexpected message in execute: '{}'",
-                        type_byte as char
-                    )));
-                }
-            }
-        }
+        let mut state_machine =
+            ExecutePortalStateMachine::new(handler, &mut self.buffer_set, portal, max_rows)?;
+        self.drive(&mut state_machine)?;
+        state_machine.into_result()
     }
 
     /// Execute a statement with iterative row fetching using a portal.
@@ -1303,6 +1179,13 @@ impl Conn {
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
         self.drive(&mut state_machine)?;
+        match state_machine.into_result() {
+            Ok(()) => {}
+            Err(error) => {
+                let _ = self.drive(&mut SyncStateMachine::new());
+                return Err(error);
+            }
+        }
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
 

@@ -72,7 +72,7 @@ impl BatchPrepareStateMachine {
 
 impl StateMachine for BatchPrepareStateMachine {
     /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == State::Initial {
             self.state = State::Processing;

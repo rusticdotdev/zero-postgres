@@ -89,7 +89,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
         }
     }
 
-    fn handle_rows(&mut self, buffer_set: &BufferSet, types: &TypeRegistry) -> Result<Action> {
+    fn handle_rows(&mut self, buffer_set: &BufferSet, registry: &TypeRegistry) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         let payload = &buffer_set.read_buffer;
 
@@ -98,7 +98,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
                 let action = super::call_handler_action(&mut self.handler_failed, || {
-                    self.handler.row(cols, row, types)
+                    self.handler.row(cols, row, registry)
                 })?;
                 Ok(action)
             }
@@ -140,7 +140,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 }
 
 impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
         if self.state == State::Initial {
             self.state = State::WaitingResponse;
             return Ok(Action::WriteAndReadMessage);
@@ -165,7 +165,7 @@ impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
 
         match self.state {
             State::WaitingResponse => self.handle_response(buffer_set),
-            State::ProcessingRows => self.handle_rows(buffer_set, types),
+            State::ProcessingRows => self.handle_rows(buffer_set, registry),
             State::WaitingReady => self.handle_ready(buffer_set),
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected state {:?}",

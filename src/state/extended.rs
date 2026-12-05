@@ -287,7 +287,11 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         }
     }
 
-    fn handle_rows(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action> {
+    fn handle_rows(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        registry: &TypeRegistry,
+    ) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         let payload = &buffer_set.read_buffer;
 
@@ -311,7 +315,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
                 let action = super::call_handler_action(&mut self.handler_failed, || {
-                    self.handler.row(cols, row, types)
+                    self.handler.row(cols, row, registry)
                 })?;
                 Ok(action)
             }
@@ -373,7 +377,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 }
 
 impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet, types: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == State::Initial {
             // Determine initial waiting state based on operation
@@ -407,7 +411,7 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
             State::WaitingDescribe => self.handle_describe(buffer_set),
             State::WaitingRowDesc => self.handle_row_desc(buffer_set),
             State::WaitingBind => self.handle_bind(buffer_set),
-            State::ProcessingRows => self.handle_rows(buffer_set, types),
+            State::ProcessingRows => self.handle_rows(buffer_set, registry),
             State::WaitingReady => self.handle_ready(buffer_set),
             _ => Err(Error::LibraryBug(format!(
                 "Unexpected state {:?}",
@@ -437,6 +441,7 @@ enum BindState {
 pub struct BindStateMachine {
     state: BindState,
     needs_parse: bool,
+    pending_error: Option<Error>,
 }
 
 impl BindStateMachine {
@@ -479,13 +484,21 @@ impl BindStateMachine {
         Ok(Self {
             state: BindState::Initial,
             needs_parse,
+            pending_error: None,
         })
+    }
+
+    pub fn into_result(self) -> Result<()> {
+        match self.pending_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
 impl StateMachine for BindStateMachine {
     /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == BindState::Initial {
             self.state = if self.needs_parse {
@@ -507,8 +520,13 @@ impl StateMachine for BindStateMachine {
 
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            return Err(error.into_error());
+            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            if error.is_connection_broken() {
+                return Err(error);
+            }
+            self.pending_error = Some(error);
+            self.state = BindState::Finished;
+            return Ok(Action::Finished);
         }
 
         match self.state {
@@ -579,7 +597,7 @@ impl BatchStateMachine {
 
 impl StateMachine for BatchStateMachine {
     /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _types: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by caller
         if self.state == BatchState::Initial {
             self.state = if self.needs_parse {
@@ -712,6 +730,115 @@ impl StateMachine for SyncStateMachine {
                 Ok(Action::NonFatalError(error.into_error()))
             }
             _ => Ok(Action::ReadMessage),
+        }
+    }
+}
+
+// === Execute Portal State Machine ===
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutePortalState {
+    Initial,
+    Processing,
+}
+
+pub struct ExecutePortalStateMachine<'a, H> {
+    state: ExecutePortalState,
+    handler: &'a mut H,
+    pending_error: Option<Error>,
+    has_more: bool,
+}
+
+impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
+    pub fn new(
+        handler: &'a mut H,
+        buffer_set: &mut BufferSet,
+        portal: &str,
+        max_rows: u32,
+    ) -> Result<Self> {
+        buffer_set.write_buffer.clear();
+        write_describe_portal(&mut buffer_set.write_buffer, portal)?;
+        write_execute(&mut buffer_set.write_buffer, portal, max_rows)?;
+        write_flush(&mut buffer_set.write_buffer);
+
+        Ok(Self {
+            state: ExecutePortalState::Initial,
+            handler,
+            pending_error: None,
+            has_more: false,
+        })
+    }
+
+    pub fn into_result(self) -> Result<bool> {
+        match self.pending_error {
+            Some(error) => Err(error),
+            None => Ok(self.has_more),
+        }
+    }
+}
+
+impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
+    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
+        if self.state == ExecutePortalState::Initial {
+            self.state = ExecutePortalState::Processing;
+            return Ok(Action::WriteAndReadMessage);
+        }
+
+        let type_byte = buffer_set.type_byte;
+
+        if RawMessage::is_async_type(type_byte) {
+            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
+            return Ok(Action::HandleAsyncMessageAndReadMessage(
+                AsyncMessage::parse(&msg)?,
+            ));
+        }
+
+        match type_byte {
+            msg_type::ROW_DESCRIPTION => {
+                buffer_set.save_column_buffer();
+                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
+                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
+                Ok(Action::ReadMessage)
+            }
+            msg_type::NO_DATA => {
+                NoData::parse(&buffer_set.read_buffer)?;
+                Ok(Action::ReadMessage)
+            }
+            msg_type::DATA_ROW => {
+                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
+                let row = DataRow::parse(&buffer_set.read_buffer)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.row(cols, row, registry)
+                })?;
+                Ok(Action::ReadMessage)
+            }
+            msg_type::COMMAND_COMPLETE => {
+                let complete = CommandComplete::parse(&buffer_set.read_buffer)?;
+                super::call_handler(&mut self.pending_error, || {
+                    self.handler.result_end(complete)
+                })?;
+                self.has_more = false;
+                Ok(Action::Finished)
+            }
+            msg_type::PORTAL_SUSPENDED => {
+                PortalSuspended::parse(&buffer_set.read_buffer)?;
+                self.has_more = true;
+                Ok(Action::Finished)
+            }
+            msg_type::ERROR_RESPONSE => {
+                let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+                match error.is_connection_broken() {
+                    true => Err(error),
+                    false => {
+                        self.pending_error.get_or_insert(error);
+                        Ok(Action::Finished)
+                    }
+                }
+            }
+            _ => Err(Error::LibraryBug(format!(
+                "Unexpected message in execute: '{}'",
+                type_byte as char
+            ))),
         }
     }
 }

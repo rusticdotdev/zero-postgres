@@ -49,6 +49,15 @@ async fn server_errors_leave_connection_usable() -> Result<(), Error> {
         .expect_err("simple query should fail");
     assert_eq!(err.sqlstate(), Some("42P01"), "{err}");
     conn.query_drop("SELECT 1").await?;
+
+    let err = conn
+        .exec_portal("SELECT $1::int4", ("abc",), async |_portal| Ok(()))
+        .await
+        .expect_err("bind should fail");
+    assert_eq!(err.sqlstate(), Some("22P02"), "{err}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (8_i32,)).await?;
+    assert_eq!(rows, [(8,)]);
     Ok(())
 }
 
