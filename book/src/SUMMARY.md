@@ -16,6 +16,7 @@
 # Advanced Topics
 
 - [Pipelining](pipelining.md)
+- [Portal](portal.md)
 - [Zero-Copy Decoding]()
 
 # References
