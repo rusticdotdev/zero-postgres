@@ -212,3 +212,21 @@ fn exec_portal_foreach_batched() -> Result<(), Error> {
     assert_eq!(batch_count, 4); // 3+3+3+1 rows in 4 batches
     Ok(())
 }
+
+#[test]
+fn exec_portal_empty_query() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let rows: Vec<(i32,)> = conn.exec_portal("", (), |portal| {
+        let mut handler = CollectHandler::new();
+        let has_more = portal.exec(0, &mut handler)?;
+        assert!(!has_more);
+        Ok(handler.into_rows())
+    })?;
+
+    assert!(rows.is_empty());
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 1")?;
+    assert_eq!(rows, [(1,)]);
+    Ok(())
+}

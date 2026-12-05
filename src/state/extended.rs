@@ -820,6 +820,11 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 self.has_more = false;
                 Ok(Action::Finished)
             }
+            msg_type::EMPTY_QUERY_RESPONSE => {
+                EmptyQueryResponse::parse(&buffer_set.read_buffer)?;
+                self.has_more = false;
+                Ok(Action::Finished)
+            }
             msg_type::PORTAL_SUSPENDED => {
                 PortalSuspended::parse(&buffer_set.read_buffer)?;
                 self.has_more = true;
