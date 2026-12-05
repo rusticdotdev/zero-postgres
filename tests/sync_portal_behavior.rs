@@ -24,6 +24,7 @@
 use std::env;
 use zero_postgres::Error;
 use zero_postgres::handler::DropHandler;
+use zero_postgres::state::extended::SyncStateMachine;
 use zero_postgres::sync::Conn;
 
 fn get_conn() -> Result<Conn, Error> {
@@ -68,7 +69,7 @@ fn en0a_named_portal_implicit_tx_sync() -> Result<(), Error> {
     );
 
     // SYNC ends implicit tx
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
 
     // Portal should be gone after implicit tx ended
     assert!(
@@ -76,7 +77,7 @@ fn en0a_named_portal_implicit_tx_sync() -> Result<(), Error> {
         "Portal still exists after SYNC"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -110,7 +111,7 @@ fn en1_named_portal_before_begin_commit() -> Result<(), Error> {
     );
 
     // Sync to clear any error state
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -143,7 +144,7 @@ fn en2_named_portal_before_begin_rollback() -> Result<(), Error> {
         "Portal still exists after ROLLBACK"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -176,7 +177,7 @@ fn en3_named_portal_before_begin_error() -> Result<(), Error> {
     assert!(result.is_err(), "Portal usable in aborted tx (should fail)");
 
     // Sync and rollback
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     conn.query_drop("ROLLBACK")?;
 
     // Portal should be gone after rollback
@@ -185,7 +186,7 @@ fn en3_named_portal_before_begin_error() -> Result<(), Error> {
         "Portal still exists after ERROR + ROLLBACK"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -205,7 +206,7 @@ fn en4_named_portal_within_tx_commit() -> Result<(), Error> {
         "Portal still exists after explicit COMMIT"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -225,7 +226,7 @@ fn en5_named_portal_within_tx_rollback() -> Result<(), Error> {
         "Portal still exists after explicit ROLLBACK"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -247,7 +248,7 @@ fn en6_named_portal_within_tx_error() -> Result<(), Error> {
     assert!(result.is_err(), "Portal usable in aborted tx (should fail)");
 
     // Sync and rollback
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     conn.query_drop("ROLLBACK")?;
 
     // Portal should be gone after rollback
@@ -256,7 +257,7 @@ fn en6_named_portal_within_tx_error() -> Result<(), Error> {
         "Portal still exists after ROLLBACK from error"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -271,7 +272,7 @@ fn eu1_unnamed_portal_implicit_tx_sync() -> Result<(), Error> {
     conn.lowlevel_bind("", &stmt1.wire_name(), ())?;
 
     // SYNC ends implicit tx
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
 
     // Unnamed portal should be gone after implicit tx ended
     assert!(
@@ -279,7 +280,7 @@ fn eu1_unnamed_portal_implicit_tx_sync() -> Result<(), Error> {
         "Unnamed portal still exists after SYNC"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -298,7 +299,7 @@ fn eu3_unnamed_portal_implicit_tx_flush() -> Result<(), Error> {
     );
 
     // Clean up with SYNC
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -324,7 +325,7 @@ fn eu2_unnamed_portal_implicit_tx_error() -> Result<(), Error> {
     let _ = conn.lowlevel_execute("err_portal", 0, &mut handler);
 
     // SYNC to complete implicit rollback
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
 
     // Unnamed portal should be gone after error
     assert!(
@@ -332,7 +333,7 @@ fn eu2_unnamed_portal_implicit_tx_error() -> Result<(), Error> {
         "Unnamed portal still exists after ERROR"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
     Ok(())
 }
 
@@ -357,7 +358,7 @@ fn eu4_unnamed_portal_replaced_by_new_bind() -> Result<(), Error> {
         handler.into_rows()
     };
 
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, 2, "Expected result from stmt2, got {:?}", rows);
@@ -380,7 +381,7 @@ fn p1_insert_commit_persists() -> Result<(), Error> {
     conn.lowlevel_bind("", &ins.wire_name(), ())?;
     let mut handler = DropHandler::new();
     conn.lowlevel_execute("", 0, &mut handler)?;
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
     conn.query_drop("COMMIT")?;
 
     // Check persistence
@@ -405,7 +406,7 @@ fn p2_insert_rollback_gone() -> Result<(), Error> {
     conn.lowlevel_bind("", &ins.wire_name(), ())?;
     let mut handler = DropHandler::new();
     conn.lowlevel_execute("", 0, &mut handler)?;
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
     conn.query_drop("ROLLBACK")?;
 
     // Check rows are gone
@@ -430,7 +431,7 @@ fn p3_insert_error_rollback_gone() -> Result<(), Error> {
     conn.lowlevel_bind("", &ins_p3.wire_name(), ())?;
     let mut handler = DropHandler::new();
     conn.lowlevel_execute("", 0, &mut handler)?;
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
 
     // Cause an error - tx is now aborted
     let err = conn.query_drop("SELECT 1/0");
@@ -461,7 +462,7 @@ fn p4_named_portal_within_tx_rollback_then_insert() -> Result<(), Error> {
     conn.query_drop("BEGIN")?;
     let ins_p4 = conn.prepare("INSERT INTO portal_test_p4 VALUES (1)")?;
     conn.lowlevel_bind("portal_ins", &ins_p4.wire_name(), ())?;
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
 
     // ROLLBACK the transaction
     conn.query_drop("ROLLBACK")?;
@@ -480,7 +481,7 @@ fn p4_named_portal_within_tx_rollback_then_insert() -> Result<(), Error> {
         "Expected SQLSTATE 34000 (invalid_cursor_name)"
     );
 
-    let _ = conn.lowlevel_sync();
+    let _ = conn.drive(&mut SyncStateMachine::new());
 
     // Verify no rows were inserted
     let count: Vec<(i64,)> = conn.query_collect("SELECT count(*) FROM portal_test_p4")?;
@@ -513,7 +514,7 @@ fn sync_inside_explicit_tx_preserves_portal() -> Result<(), Error> {
     );
 
     // SYNC while inside explicit transaction - should NOT destroy portal
-    conn.lowlevel_sync()?;
+    conn.drive(&mut SyncStateMachine::new())?;
 
     // Portal should still exist
     assert!(

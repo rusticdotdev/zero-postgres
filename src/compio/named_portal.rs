@@ -5,8 +5,10 @@ use std::marker::PhantomData;
 use crate::conversion::FromRow;
 use crate::error::Result;
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
+use crate::state::extended::SyncStateMachine;
 
 use super::Conn;
+use super::conn::timeout;
 
 /// Handle to a named portal for async iterative row fetching.
 ///
@@ -84,7 +86,7 @@ impl<'tx> NamedPortal<'tx> {
 
     /// Close the portal and sync.
     pub async fn close(self, conn: &mut Conn) -> Result<()> {
-        conn.close_portal_inner(&self.name).await?;
-        conn.sync_inner().await
+        conn.lowlevel_close_portal(&self.name).await?;
+        timeout(conn.query_timeout, conn.drive(&mut SyncStateMachine::new())).await
     }
 }

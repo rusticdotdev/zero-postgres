@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use crate::conversion::FromRow;
 use crate::error::Result;
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
+use crate::state::extended::SyncStateMachine;
 
 use super::Conn;
 
@@ -100,6 +101,6 @@ impl<'tx> NamedPortal<'tx> {
     /// This sends Close(Portal) followed by Sync to end the transaction.
     pub fn close(self, conn: &mut Conn) -> Result<()> {
         conn.lowlevel_close_portal(&self.name)?;
-        conn.lowlevel_sync()
+        conn.drive(&mut SyncStateMachine::new())
     }
 }

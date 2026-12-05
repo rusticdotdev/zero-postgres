@@ -19,7 +19,9 @@ use crate::reported_parameters::ReportedParameters;
 use crate::state::StateMachine;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
-use crate::state::extended::{BindStateMachine, ExtendedQueryStateMachine, PreparedStatement};
+use crate::state::extended::{
+    BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
+};
 use crate::statement::{IntoStatement, StatementRef};
 use crate::type_registry::{CatalogPgType, TypeNames};
 
@@ -387,7 +389,7 @@ impl Conn {
     }
 
     /// Drive a state machine to completion.
-    async fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+    pub async fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
@@ -821,64 +823,6 @@ impl Conn {
 
     // === Low-Level Extended Query Protocol ===
 
-    /// Low-level sync: send SYNC and receive ReadyForQuery.
-    pub async fn lowlevel_sync(&mut self) -> Result<()> {
-        let result = timeout(self.query_timeout, self.sync_inner()).await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
-    pub(crate) async fn sync_inner(&mut self) -> Result<()> {
-        use crate::protocol::backend::{ErrorResponse, RawMessage, ReadyForQuery, msg_type};
-        use crate::protocol::frontend::write_sync;
-
-        self.buffer_set.write_buffer.clear();
-        write_sync(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
-        let BufResult(result, buf) = conn.stream.write_all_owned(buf).await;
-        conn.buffer_set.write_buffer = buf;
-        result?;
-        conn.stream.flush().await?;
-
-        let mut pending_error: Option<Error> = None;
-
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None).await?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            if RawMessage::is_async_type(type_byte) {
-                conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            match type_byte {
-                msg_type::READY_FOR_QUERY => {
-                    let ready = ReadyForQuery::parse(&conn.buffer_set.read_buffer)?;
-                    conn.transaction_status = ready.transaction_status()?;
-                    std::mem::DropGuard::dismiss(guard);
-                    if let Some(e) = pending_error {
-                        return Err(e);
-                    }
-                    return Ok(());
-                }
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?;
-                    pending_error = Some(error.into_error());
-                }
-                _ => {
-                    // Ignore other messages before ReadyForQuery
-                }
-            }
-        }
-    }
-
     /// Low-level execute: send EXECUTE message and receive results.
     pub async fn lowlevel_execute<H: ExtendedHandler>(
         &mut self,
@@ -1038,7 +982,11 @@ impl Conn {
         let result = f(&mut portal).await;
 
         // Always sync to end implicit transaction (even on error)
-        let sync_result = timeout(portal.conn.query_timeout, portal.conn.sync_inner()).await;
+        let sync_result = timeout(
+            portal.conn.query_timeout,
+            portal.conn.drive(&mut SyncStateMachine::new()),
+        )
+        .await;
         std::mem::DropGuard::dismiss(guard);
 
         // Return closure result, or sync error if closure succeeded but sync failed

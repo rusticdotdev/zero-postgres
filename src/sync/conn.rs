@@ -19,7 +19,9 @@ use crate::reported_parameters::ReportedParameters;
 use crate::state::StateMachine;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
-use crate::state::extended::{BindStateMachine, ExtendedQueryStateMachine, PreparedStatement};
+use crate::state::extended::{
+    BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
+};
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::statement::{IntoStatement, StatementRef};
 use crate::type_registry::{CatalogPgType, TypeNames};
@@ -376,7 +378,7 @@ impl Conn {
     }
 
     /// Drive a state machine to completion.
-    fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+    pub fn drive<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
@@ -1232,66 +1234,6 @@ impl Conn {
         }
     }
 
-    /// Low-level sync: send SYNC and receive ReadyForQuery.
-    ///
-    /// This ends an extended query sequence and:
-    /// - Commits implicit transaction if successful
-    /// - Rolls back implicit transaction if failed
-    /// - Updates transaction status
-    pub fn lowlevel_sync(&mut self) -> Result<()> {
-        let result = self.lowlevel_sync_inner();
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
-    }
-
-    fn lowlevel_sync_inner(&mut self) -> Result<()> {
-        use crate::protocol::backend::{ErrorResponse, RawMessage, ReadyForQuery, msg_type};
-        use crate::protocol::frontend::write_sync;
-
-        self.buffer_set.write_buffer.clear();
-        write_sync(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-        conn.stream.flush()?;
-
-        let mut pending_error: Option<Error> = None;
-
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None)?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            if RawMessage::is_async_type(type_byte) {
-                conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            match type_byte {
-                msg_type::READY_FOR_QUERY => {
-                    let ready = ReadyForQuery::parse(&conn.buffer_set.read_buffer)?;
-                    conn.transaction_status = ready.transaction_status()?;
-                    std::mem::DropGuard::dismiss(guard);
-                    if let Some(e) = pending_error {
-                        return Err(e);
-                    }
-                    return Ok(());
-                }
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?;
-                    pending_error = Some(error.into_error());
-                }
-                _ => {
-                    // Ignore other messages before ReadyForQuery
-                }
-            }
-        }
-    }
-
     /// Execute a statement with iterative row fetching using a portal.
     ///
     /// Creates an unnamed portal and passes it to the closure. The closure can
@@ -1369,7 +1311,7 @@ impl Conn {
         let result = f(&mut portal);
 
         // Always sync to end implicit transaction (even on error)
-        let sync_result = portal.conn.lowlevel_sync();
+        let sync_result = portal.conn.drive(&mut SyncStateMachine::new());
         std::mem::DropGuard::dismiss(guard);
 
         // Return closure result, or sync error if closure succeeded but sync failed

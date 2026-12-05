@@ -663,3 +663,55 @@ impl StateMachine for BatchStateMachine {
         }
     }
 }
+
+// === Sync State Machine ===
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SyncState {
+    #[default]
+    Initial,
+    WaitingReadyForQuery,
+}
+
+#[derive(Default)]
+pub struct SyncStateMachine {
+    state: SyncState,
+}
+
+impl SyncStateMachine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl StateMachine for SyncStateMachine {
+    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
+        if self.state == SyncState::Initial {
+            buffer_set.write_buffer.clear();
+            write_sync(&mut buffer_set.write_buffer);
+            self.state = SyncState::WaitingReadyForQuery;
+            return Ok(Action::WriteAndReadMessage);
+        }
+
+        let type_byte = buffer_set.type_byte;
+
+        if RawMessage::is_async_type(type_byte) {
+            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
+            return Ok(Action::HandleAsyncMessageAndReadMessage(
+                AsyncMessage::parse(&msg)?,
+            ));
+        }
+
+        match type_byte {
+            msg_type::READY_FOR_QUERY => {
+                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                Ok(Action::ReadyForQuery(ready.transaction_status()?))
+            }
+            msg_type::ERROR_RESPONSE => {
+                let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
+                Ok(Action::NonFatalError(error.into_error()))
+            }
+            _ => Ok(Action::ReadMessage),
+        }
+    }
+}
