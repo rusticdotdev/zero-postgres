@@ -5,9 +5,9 @@
 #![allow(dead_code, clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use std::env;
-use zero_postgres::Error;
 use zero_postgres::r#macro::FromRow;
 use zero_postgres::sync::Conn;
+use zero_postgres::{Error, RowDecodeError};
 
 fn get_conn() -> Result<Conn, Error> {
     let db_url =
@@ -163,7 +163,7 @@ fn exec_foreach() -> Result<(), Error> {
     let mut names = Vec::new();
     conn.exec_foreach(&stmt, (), |user: User| {
         names.push(user.name);
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     assert_eq!(names, vec!["Alice", "Bob"]);
@@ -253,7 +253,10 @@ fn strict_mode_unknown_column() -> Result<(), Error> {
 
     assert!(result.is_err());
     let err = result.unwrap_err();
-    assert!(err.to_string().contains("unknown column"));
+    assert!(
+        matches!(&err, Error::Decode(RowDecodeError::Shape { reason, .. }) if reason.contains("unknown column")),
+        "{err}"
+    );
 
     conn.query_drop("DROP TABLE test_derive_strict")?;
     Ok(())
@@ -280,7 +283,10 @@ fn missing_column() -> Result<(), Error> {
 
     assert!(result.is_err());
     let err = result.unwrap_err();
-    assert!(err.to_string().contains("missing column"));
+    assert!(
+        matches!(&err, Error::Decode(RowDecodeError::Shape { reason, .. }) if reason.contains("missing column")),
+        "{err}"
+    );
 
     conn.query_drop("DROP TABLE test_derive_missing")?;
     Ok(())

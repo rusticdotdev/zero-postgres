@@ -54,7 +54,7 @@ You can also use `exec_foreach` on the portal to process rows with a closure:
 conn.exec_portal(&stmt, (), |portal| {
     while portal.exec_foreach(100, |row: (i32, String)| {
         println!("{}: {}", row.0, row.1);
-        Ok(())
+        Ok::<_, Error>(())
     })? {
         // continues until all rows processed
     }
@@ -98,7 +98,7 @@ conn.transaction(|conn, tx| {
     while !portal.is_complete() {
         portal.exec_foreach(conn, 100, |row: (i32, String)| {
             println!("{}: {}", row.0, row.1);
-            Ok(())
+            Ok::<_, Error>(())
         })?;
     }
 

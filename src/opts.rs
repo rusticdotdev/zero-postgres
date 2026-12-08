@@ -201,7 +201,7 @@ impl Opts {
             || self.client_timeout.tcp_keepalive_interval_secs == 0
             || self.client_timeout.tcp_keepalive_count == 0
         {
-            return Err(Error::InvalidUsage(format!(
+            return Err(Error::InvalidOpts(format!(
                 "tcp_keepalive_idle_secs, tcp_keepalive_interval_secs and tcp_keepalive_count must be at least 1, got {}, {}, {}",
                 self.client_timeout.tcp_keepalive_idle_secs,
                 self.client_timeout.tcp_keepalive_interval_secs,
@@ -278,7 +278,7 @@ impl TryFrom<&Url> for Opts {
     /// - `pool_max_concurrency`: maximum concurrent connections (positive integer)
     fn try_from(url: &Url) -> Result<Self, Self::Error> {
         if !["pg", "postgres", "postgresql"].contains(&url.scheme()) {
-            return Err(Error::InvalidUsage(format!(
+            return Err(Error::InvalidOpts(format!(
                 "Invalid scheme: expected 'pg://', 'postgres://', or 'postgresql://', got '{}://'",
                 url.scheme()
             )));
@@ -305,7 +305,7 @@ impl TryFrom<&Url> for Opts {
                         "channel-binding" | "channelbinding" => TlsMode::ChannelBinding,
                         "hardened" => TlsMode::Hardened,
                         _ => {
-                            return Err(Error::InvalidUsage(format!(
+                            return Err(Error::InvalidOpts(format!(
                                 "Invalid tls_mode: expected one of ['insecure', 'pki', 'channel-binding', 'hardened'], got {}",
                                 value
                             )));
@@ -320,7 +320,7 @@ impl TryFrom<&Url> for Opts {
                         "true" | "True" | "1" | "yes" | "on" => true,
                         "false" | "False" | "0" | "no" | "off" => false,
                         _ => {
-                            return Err(Error::InvalidUsage(format!(
+                            return Err(Error::InvalidOpts(format!(
                                 "Invalid upgrade_to_unix_socket parameter: {}",
                                 value
                             )));
@@ -329,12 +329,12 @@ impl TryFrom<&Url> for Opts {
                 }
                 "pool_max_idle_conn" => {
                     opts.pool_max_idle_conn = value.parse().map_err(|_unhelpful_err| {
-                        Error::InvalidUsage(format!("Invalid pool_max_idle_conn: {}", value))
+                        Error::InvalidOpts(format!("Invalid pool_max_idle_conn: {}", value))
                     })?;
                 }
                 "pool_max_concurrency" => {
                     opts.pool_max_concurrency = Some(value.parse().map_err(|_unhelpful_err| {
-                        Error::InvalidUsage(format!("Invalid pool_max_concurrency: {}", value))
+                        Error::InvalidOpts(format!("Invalid pool_max_concurrency: {}", value))
                     })?);
                 }
                 "client_timeout.connect" => {
@@ -366,7 +366,7 @@ impl TryFrom<&str> for Opts {
     type Error = Error;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
-        let url = Url::parse(s).map_err(|e| Error::InvalidUsage(format!("Invalid URL: {}", e)))?;
+        let url = Url::parse(s).map_err(|e| Error::InvalidOpts(format!("Invalid URL: {}", e)))?;
         Self::try_from(&url)
     }
 }
@@ -376,7 +376,7 @@ fn parse_seconds(key: &str, value: &str) -> Result<Option<Duration>, Error> {
         .parse()
         .ok()
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .ok_or_else(|| Error::InvalidUsage(format!("Invalid {}: {}", key, value)))?;
+        .ok_or_else(|| Error::InvalidOpts(format!("Invalid {}: {}", key, value)))?;
     Ok((!duration.is_zero()).then_some(duration))
 }
 
@@ -385,14 +385,14 @@ fn parse_positive(key: &str, value: &str) -> Result<u32, Error> {
         .parse()
         .ok()
         .filter(|parsed| *parsed > 0)
-        .ok_or_else(|| Error::InvalidUsage(format!("Invalid {}: {}", key, value)))
+        .ok_or_else(|| Error::InvalidOpts(format!("Invalid {}: {}", key, value)))
 }
 
 fn percent_decode(s: &str) -> Result<String, Error> {
     percent_encoding::percent_decode_str(s)
         .decode_utf8()
         .map(|s| s.into_owned())
-        .map_err(|e| Error::InvalidUsage(format!("Invalid UTF-8 in URL: {}", e)))
+        .map_err(|e| Error::InvalidOpts(format!("Invalid UTF-8 in URL: {}", e)))
 }
 
 #[cfg(test)]
@@ -569,7 +569,7 @@ mod tests {
                 Opts::try_from(format!("postgres://alice@localhost/db?tls_mode={value}").as_str())
                     .unwrap_err();
             assert!(
-                matches!(&err, Error::InvalidUsage(message) if message.contains("Invalid tls_mode")),
+                matches!(&err, Error::InvalidOpts(message) if message.contains("Invalid tls_mode")),
                 "{value}: {err}"
             );
         }

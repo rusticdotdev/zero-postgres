@@ -4,7 +4,7 @@ mod tests;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::error::{Error, Result};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
@@ -34,14 +34,17 @@ pub struct Interval {
 }
 
 impl Interval {
-    pub(super) fn from_nanos(months: i64, days: i64, nanos: i128) -> Result<Self> {
+    pub(super) fn from_nanos(
+        months: i64,
+        days: i64,
+        nanos: i128,
+    ) -> Result<Self, ConversionReason> {
         if nanos % NANOS_PER_USEC != 0 {
-            return Err(Error::Encode(format!(
-                "interval has sub-microsecond precision: {} nanoseconds",
-                nanos
-            )));
+            return Err(ConversionReason::PrecisionLoss(
+                "interval has sub-microsecond precision",
+            ));
         }
-        let out_of_range = || Error::Encode("interval out of range".into());
+        let out_of_range = || ConversionReason::OutOfRange("interval out of range");
         Ok(Self {
             months: i32::try_from(months).map_err(|_unhelpful_err| out_of_range())?,
             days: i32::try_from(days).map_err(|_unhelpful_err| out_of_range())?,
@@ -50,36 +53,17 @@ impl Interval {
         })
     }
 
-    pub(super) fn microseconds_only(&self, type_name: &str) -> Result<i64> {
-        if self.months != 0 || self.days != 0 {
-            return Err(Error::Decode(format!(
-                "interval with {} months and {} days cannot be decoded as {}; decode as Interval instead",
-                self.months, self.days, type_name
-            )));
+    pub(super) fn microseconds_only(&self) -> Result<i64, ConversionReason> {
+        match (self.months, self.days) {
+            (0, 0) => Ok(self.microseconds),
+            _ => Err(ConversionReason::OutOfRange(
+                "interval with months and days cannot be decoded as this type; decode as Interval instead",
+            )),
         }
-        Ok(self.microseconds)
-    }
-}
-
-impl FromWireValue<'_> for Interval {
-    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
-        if oid != oid::INTERVAL {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as Interval",
-                oid
-            )));
-        }
-        Err(Error::Decode(INTERVAL_TEXT_UNSUPPORTED.into()))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
-        if oid != oid::INTERVAL {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as Interval",
-                oid
-            )));
-        }
-        let invalid_length = || Error::Decode(format!("invalid Interval length: {}", bytes.len()));
+    pub(super) fn parse_binary(bytes: &[u8]) -> Result<Self, ConversionReason> {
+        let invalid_length = || ConversionReason::Malformed("invalid Interval length");
         let (microseconds, days_and_months) =
             bytes.split_first_chunk::<8>().ok_or_else(invalid_length)?;
         let (days, months) = days_and_months
@@ -94,6 +78,36 @@ impl FromWireValue<'_> for Interval {
             microseconds: i64::from_be_bytes(*microseconds),
         })
     }
+
+    pub(super) fn write_binary(&self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&16_i32.to_be_bytes());
+        buf.extend_from_slice(&self.microseconds.to_be_bytes());
+        buf.extend_from_slice(&self.days.to_be_bytes());
+        buf.extend_from_slice(&self.months.to_be_bytes());
+    }
+}
+
+impl FromWireValue<'_> for Interval {
+    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+        if oid != oid::INTERVAL {
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
+        }
+        Err(ValueDecodeError::new::<Self>(
+            oid,
+            ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
+        ))
+    }
+
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
+        if oid != oid::INTERVAL {
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
+        }
+        Self::parse_binary(bytes).map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
+    }
 }
 
 impl ToWireValue for Interval {
@@ -101,16 +115,18 @@ impl ToWireValue for Interval {
         Some(oid::INTERVAL)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::INTERVAL => {
-                buf.extend_from_slice(&16_i32.to_be_bytes());
-                buf.extend_from_slice(&self.microseconds.to_be_bytes());
-                buf.extend_from_slice(&self.days.to_be_bytes());
-                buf.extend_from_slice(&self.months.to_be_bytes());
+                self.write_binary(buf);
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::INTERVAL, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }
@@ -253,7 +269,7 @@ fn parse_timestamptz_unix_usecs(bytes: &[u8]) -> Option<i128> {
     Some(i128::from(unix_days(year, month, day)) * USECS_PER_DAY + time_usecs - offset_usecs)
 }
 
-fn system_time_from_unix_usecs(unix_usecs: i128) -> Result<SystemTime> {
+fn system_time_from_unix_usecs(unix_usecs: i128) -> Result<SystemTime, ConversionReason> {
     let magnitude = unix_usecs.unsigned_abs();
     let secs = u64::try_from(magnitude / 1_000_000).ok();
     let nanos = (magnitude % 1_000_000 * 1_000) as u32;
@@ -265,44 +281,46 @@ fn system_time_from_unix_usecs(unix_usecs: i128) -> Result<SystemTime> {
                 UNIX_EPOCH.checked_add(distance)
             }
         })
-        .ok_or_else(|| Error::Decode("timestamp overflow".into()))
+        .ok_or(ConversionReason::OutOfRange("timestamp overflow"))
 }
 
 impl FromWireValue<'_> for SystemTime {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as SystemTime",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         if matches!(bytes, b"infinity" | b"-infinity") {
-            return Err(Error::Decode("infinite timestamptz".into()));
+            return Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "infinite timestamptz",
+            ));
         }
-        let unix_usecs = parse_timestamptz_unix_usecs(bytes).ok_or_else(|| {
-            Error::Decode(format!(
-                "invalid timestamptz: {:?}",
-                String::from_utf8_lossy(bytes)
-            ))
-        })?;
+        let unix_usecs = parse_timestamptz_unix_usecs(bytes)
+            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid timestamptz"))?;
         system_time_from_unix_usecs(unix_usecs)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as SystemTime",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let arr: [u8; 8] = bytes.try_into().map_err(|_unhelpful_err| {
-            Error::Decode(format!("invalid Timestamp length: {}", bytes.len()))
+            ValueDecodeError::malformed::<Self>(oid, "invalid Timestamp length")
         })?;
         let usecs = i64::from_be_bytes(arr);
         if matches!(usecs, i64::MAX | i64::MIN) {
-            return Err(Error::Decode("infinite timestamptz".into()));
+            return Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "infinite timestamptz",
+            ));
         }
         system_time_from_unix_usecs(i128::from(usecs) + PG_EPOCH_UNIX_USECS)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 }
 
@@ -311,7 +329,12 @@ impl ToWireValue for SystemTime {
         Some(oid::TIMESTAMPTZ)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TIMESTAMPTZ => {
                 let unix_nanos = match self.duration_since(UNIX_EPOCH) {
@@ -319,52 +342,57 @@ impl ToWireValue for SystemTime {
                     Err(e) => -(e.duration().as_nanos() as i128),
                 };
                 if unix_nanos % NANOS_PER_USEC != 0 {
-                    return Err(Error::Encode(
-                        "SystemTime has sub-microsecond precision".into(),
+                    return Err(ValueEncodeError::precision_loss::<Self>(
+                        target_oid,
+                        "SystemTime has sub-microsecond precision",
                     ));
                 }
                 let usecs = i64::try_from(unix_nanos / NANOS_PER_USEC - PG_EPOCH_UNIX_USECS)
                     .ok()
                     .filter(|usecs| !matches!(*usecs, i64::MAX | i64::MIN))
-                    .ok_or_else(|| Error::Encode("timestamp out of range".into()))?;
+                    .ok_or_else(|| {
+                        ValueEncodeError::out_of_range::<Self>(target_oid, "timestamp out of range")
+                    })?;
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::TIMESTAMPTZ, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }
 
 impl FromWireValue<'_> for Duration {
-    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::INTERVAL {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as Duration",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        Err(Error::Decode(INTERVAL_TEXT_UNSUPPORTED.into()))
+        Err(ValueDecodeError::new::<Self>(
+            oid,
+            ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
+        ))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::INTERVAL {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as Duration",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        duration_from_interval(Interval::from_binary(oid, bytes, types)?)
+        Interval::parse_binary(bytes)
+            .and_then(duration_from_interval)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 }
 
-fn duration_from_interval(interval: Interval) -> Result<Duration> {
-    u64::try_from(interval.microseconds_only("Duration")?)
+fn duration_from_interval(interval: Interval) -> Result<Duration, ConversionReason> {
+    u64::try_from(interval.microseconds_only()?)
         .map(Duration::from_micros)
         .map_err(|_unhelpful_err| {
-            Error::Decode(
-                "negative interval cannot be decoded as Duration; decode as Interval instead"
-                    .into(),
+            ConversionReason::OutOfRange(
+                "negative interval cannot be decoded as Duration; decode as Interval instead",
             )
         })
 }
@@ -374,12 +402,20 @@ impl ToWireValue for Duration {
         Some(oid::INTERVAL)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::INTERVAL => {
-                Interval::from_nanos(0, 0, self.as_nanos() as i128)?.encode(target_oid, buf, types)
+                Interval::from_nanos(0, 0, self.as_nanos() as i128)
+                    .map_err(|reason| ValueEncodeError::new::<Self>(target_oid, reason))?
+                    .write_binary(buf);
+                Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::INTERVAL, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }

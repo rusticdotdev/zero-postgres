@@ -4,7 +4,7 @@ mod tests;
 
 use fraction::{BigUint, GenericFraction, Integer, One, Sign, Zero};
 
-use crate::error::{Error, Result};
+use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
@@ -22,17 +22,21 @@ fn power_of_ten(exponent: u32) -> BigUint {
 }
 
 fn reduced_fraction<T>(
+    oid: Oid,
     sign: Sign,
     numerator: BigUint,
     denominator: BigUint,
-) -> Result<GenericFraction<T>>
+) -> Result<GenericFraction<T>, ValueDecodeError>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
     let divisor = numerator.gcd(&denominator);
     let narrowed = |value: BigUint| {
         T::try_from(value / &divisor).map_err(|_error| {
-            Error::Decode("NUMERIC value does not fit in the integer type of the fraction".into())
+            ValueDecodeError::out_of_range::<GenericFraction<T>>(
+                oid,
+                "NUMERIC value does not fit in the integer type of the fraction",
+            )
         })
     };
     Ok(GenericFraction::new_raw_signed(
@@ -46,15 +50,12 @@ impl<T> FromWireValue<'_> for GenericFraction<T>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as fraction",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let text = simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?;
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
 
         match text {
             "NaN" => return Ok(GenericFraction::NaN),
@@ -70,7 +71,7 @@ where
         let (integer_digits, fraction_digits) =
             magnitude.split_once('.').unwrap_or((magnitude, ""));
         let digits = [integer_digits, fraction_digits].concat();
-        let invalid = || Error::Decode(format!("invalid NUMERIC text: {}", text));
+        let invalid = || ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC text");
 
         if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(invalid());
@@ -78,20 +79,21 @@ where
         let numerator = BigUint::parse_bytes(digits.as_bytes(), 10).ok_or_else(invalid)?;
         let scale = u32::try_from(fraction_digits.len()).map_err(|_error| invalid())?;
 
-        reduced_fraction(sign, numerator, power_of_ten(scale))
+        reduced_fraction(oid, sign, numerator, power_of_ten(scale))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as fraction",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
 
         let (header, digit_bytes) = bytes
             .split_first_chunk::<8>()
-            .ok_or_else(|| Error::Decode(format!("invalid NUMERIC length: {}", bytes.len())))?;
+            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?;
 
         let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
         let weight = i16::from_be_bytes([header[2], header[3]]);
@@ -104,29 +106,26 @@ where
             NUMERIC_PINF => return Ok(GenericFraction::Infinity(Sign::Plus)),
             NUMERIC_NINF => return Ok(GenericFraction::Infinity(Sign::Minus)),
             _ => {
-                return Err(Error::Decode(format!(
-                    "invalid NUMERIC sign: {:#06x}",
-                    sign
-                )));
+                return Err(ValueDecodeError::malformed::<Self>(
+                    oid,
+                    "invalid NUMERIC sign",
+                ));
             }
         };
 
         let (digits, _) = digit_bytes
             .get(..ndigits * 2)
-            .ok_or_else(|| {
-                Error::Decode(format!(
-                    "invalid NUMERIC length: {} (expected {})",
-                    bytes.len(),
-                    8 + ndigits * 2
-                ))
-            })?
+            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?
             .as_chunks::<2>();
 
         let mut numerator = BigUint::zero();
         for digit in digits {
             let digit = u16::from_be_bytes(*digit);
             if digit >= NBASE {
-                return Err(Error::Decode(format!("invalid NUMERIC digit: {}", digit)));
+                return Err(ValueDecodeError::malformed::<Self>(
+                    oid,
+                    "invalid NUMERIC digit",
+                ));
             }
             numerator = numerator * NBASE + digit;
         }
@@ -134,9 +133,9 @@ where
         let exponent = (i32::from(weight) - (ndigits as i32 - 1)) * DEC_DIGITS;
         let power = power_of_ten(exponent.unsigned_abs());
         if exponent >= 0 {
-            reduced_fraction(sign, numerator * power, BigUint::one())
+            reduced_fraction(oid, sign, numerator * power, BigUint::one())
         } else {
-            reduced_fraction(sign, numerator, power)
+            reduced_fraction(oid, sign, numerator, power)
         }
     }
 }
@@ -149,9 +148,14 @@ where
         Some(oid::NUMERIC)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         if target_oid != oid::NUMERIC {
-            return Err(Error::type_mismatch(oid::NUMERIC, target_oid));
+            return Err(ValueEncodeError::type_mismatch::<Self>(target_oid));
         }
 
         let text = match self {
@@ -175,13 +179,19 @@ where
                     fives += 1;
                 }
                 if !odd_factor.is_one() {
-                    return Err(Error::Encode(
-                        "fraction has no finite decimal representation".into(),
+                    return Err(ValueEncodeError::precision_loss::<Self>(
+                        target_oid,
+                        "fraction has no finite decimal representation",
                     ));
                 }
 
                 let scale = twos.max(fives);
-                let too_large = |_error| Error::Encode("fraction scale is too large".into());
+                let too_large = |_error| {
+                    ValueEncodeError::out_of_range::<Self>(
+                        target_oid,
+                        "fraction scale is too large",
+                    )
+                };
                 let unscaled = numerator
                     * BigUint::from(2_u8).pow(u32::try_from(scale - twos).map_err(too_large)?)
                     * five.pow(u32::try_from(scale - fives).map_err(too_large)?);

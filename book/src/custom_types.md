@@ -36,14 +36,16 @@ impl ToWireValue for PgVector {
         registry.oid_by_name("vector")
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, registry: &TypeRegistry) -> Result<()> {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, registry: &TypeRegistry) -> Result<(), ValueEncodeError> {
         if !registry.is_named(target_oid, "vector") {
-            return Err(Error::Encode(format!(
-                "cannot encode PgVector as oid {target_oid}"
-            )));
+            return Err(ValueEncodeError::type_mismatch::<Self>(target_oid));
         }
-        let dimension = u16::try_from(self.0.len())
-            .map_err(|_| Error::Encode("PgVector has more than 65535 elements".into()))?;
+        let dimension = u16::try_from(self.0.len()).map_err(|_| {
+            ValueEncodeError::out_of_range::<Self>(
+                target_oid,
+                "PgVector has more than 65535 elements",
+            )
+        })?;
         buf.extend_from_slice(&(4 + 4 * i32::from(dimension)).to_be_bytes());
         buf.extend_from_slice(&dimension.to_be_bytes());
         buf.extend_from_slice(&0_u16.to_be_bytes());
@@ -55,11 +57,11 @@ impl ToWireValue for PgVector {
 }
 
 impl FromWireValue<'_> for PgVector {
-    fn from_text(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if !registry.is_named(oid, "vector") {
-            return Err(Error::Decode(format!("cannot decode oid {oid} as PgVector")));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let invalid = || Error::Decode("invalid vector text".into());
+        let invalid = || ValueDecodeError::malformed::<Self>(oid, "invalid vector text");
         let elements = str::from_utf8(bytes)
             .ok()
             .and_then(|text| text.strip_prefix('[')?.strip_suffix(']'))
@@ -67,15 +69,15 @@ impl FromWireValue<'_> for PgVector {
         elements
             .split(',')
             .map(|element| element.trim().parse::<f32>().map_err(|_| invalid()))
-            .collect::<Result<Vec<f32>>>()
+            .collect::<Result<Vec<f32>, ValueDecodeError>>()
             .map(Self)
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if !registry.is_named(oid, "vector") {
-            return Err(Error::Decode(format!("cannot decode oid {oid} as PgVector")));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let invalid = || Error::Decode("invalid vector binary".into());
+        let invalid = || ValueDecodeError::malformed::<Self>(oid, "invalid vector binary");
         let (header, elements) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
         let dimension = usize::from(u16::from_be_bytes([header[0], header[1]]));
         let (elements, remainder) = elements.as_chunks::<4>();

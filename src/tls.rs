@@ -118,7 +118,14 @@ impl ServerCertVerifier for NoCertificateVerification {
 
 pub fn server_name(host: &str) -> Result<ServerName<'static>> {
     ServerName::try_from(host.to_owned())
-        .map_err(|e| Error::InvalidUsage(format!("invalid TLS server name {host:?}: {e}")))
+        .map_err(|e| Error::InvalidOpts(format!("invalid TLS server name {host:?}: {e}")))
+}
+
+pub fn handshake_error(error: std::io::Error) -> Error {
+    match error.downcast::<rustls::Error>() {
+        Ok(tls_error) => Error::from(tls_error),
+        Err(error) => Error::Network(error),
+    }
 }
 
 pub fn tls_server_end_point(certificate: &CertificateDer<'_>) -> Option<Vec<u8>> {
@@ -303,7 +310,9 @@ pub(crate) mod tests {
         );
     }
 
+    use crate::error::TlsError;
     use crate::opts::TlsMode;
+    use rustls::CertificateError;
     use rustls::internal::msgs::codec::{Codec, Reader};
 
     fn user_tls_config() -> Arc<ClientConfig> {
@@ -427,5 +436,46 @@ pub(crate) mod tests {
         assert!(schemes.contains(&SignatureScheme::ECDSA_NISTP256_SHA256));
         assert!(schemes.contains(&SignatureScheme::ED25519));
         assert!(schemes.contains(&SignatureScheme::RSA_PSS_SHA256));
+    }
+
+    #[test]
+    fn handshake_error_unwraps_rustls_error() {
+        let error = handshake_error(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer),
+        ));
+        assert!(
+            matches!(
+                error,
+                Error::Tls(TlsError::HandshakeFailed(
+                    rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer)
+                ))
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn handshake_error_keeps_socket_error_as_network() {
+        let reset = handshake_error(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(
+            matches!(&reset, Error::Network(io_error) if io_error.kind() == std::io::ErrorKind::ConnectionReset),
+            "{reset:?}"
+        );
+
+        let eof = handshake_error(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "tls handshake eof",
+        ));
+        assert!(
+            matches!(&eof, Error::Network(io_error) if io_error.kind() == std::io::ErrorKind::UnexpectedEof),
+            "{eof:?}"
+        );
+    }
+
+    #[test]
+    fn server_name_rejects_invalid_host_as_invalid_opts() {
+        let error = server_name("not a host name!").unwrap_err();
+        assert!(matches!(error, Error::InvalidOpts(_)), "{error:?}");
     }
 }

@@ -176,7 +176,7 @@ fn exec_portal_foreach_basic() -> Result<(), Error> {
         let mut sum = 0i32;
         let has_more = portal.exec_foreach(0, |row: (i32,)| {
             sum += row.0;
-            Ok(())
+            Ok::<_, Error>(())
         })?;
         assert!(!has_more, "Expected all rows fetched");
         Ok(sum)
@@ -198,7 +198,7 @@ fn exec_portal_foreach_batched() -> Result<(), Error> {
         loop {
             let has_more = portal.exec_foreach(3, |row: (i32,)| {
                 all_rows.push(row.0);
-                Ok(())
+                Ok::<_, Error>(())
             })?;
             batches += 1;
             if !has_more {

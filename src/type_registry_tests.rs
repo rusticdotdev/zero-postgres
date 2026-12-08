@@ -27,8 +27,8 @@ fn catalog_row(oid: Oid, name: &str, typtype: u8, typcategory: u8) -> CatalogRow
     }
 }
 
-fn registry_from_catalog_rows(rows: Vec<CatalogRow>) -> Result<TypeRegistry> {
-    rows.into_iter().map(PgType::try_from).collect()
+fn registry_from_catalog_rows(rows: Vec<CatalogRow>) -> Result<TypeRegistry, Error> {
+    TypeRegistry::from_catalog(rows)
 }
 
 #[test]
@@ -710,12 +710,16 @@ fn from_catalog_rows_error_names_the_range_oid() {
     let mut range_with_multirange_column = catalog_row(20087, "floatrange", b'r', b'R');
     range_with_multirange_column.range_of_multirange = Some(20088);
     let range_error = PgType::try_from(range_with_multirange_column).unwrap_err();
-    assert!(matches!(&range_error, Error::Decode(message) if message.contains("20087")));
+    assert!(
+        matches!(&range_error, Error::ServerInconsistent(message) if message == "range type 20087 has no pg_range row")
+    );
 
     let mut multirange_with_subtype_column = catalog_row(20088, "floatmultirange", b'm', b'R');
     multirange_with_subtype_column.range_subtype = Some(oid::FLOAT8);
     let multirange_error = PgType::try_from(multirange_with_subtype_column).unwrap_err();
-    assert!(matches!(&multirange_error, Error::Decode(message) if message.contains("20088")));
+    assert!(
+        matches!(&multirange_error, Error::ServerInconsistent(message) if message == "multirange type 20088 has no pg_range row")
+    );
 
     let mut valid = catalog_row(20086, "mood", b'e', b'E');
     valid.typsend_is_textsend = false;
@@ -725,20 +729,23 @@ fn from_catalog_rows_error_names_the_range_oid() {
 
 #[test]
 fn from_catalog_sorts_and_resolves_wire_oids() {
-    let catalog_types = [
-        pg_type(20086, "email", PgTypeKind::Domain { base: 20084 }, None),
-        pg_type(20084, "citext", PgTypeKind::Base, Some(oid::TEXT)),
-        pg_type(20085, "mood", PgTypeKind::Enum, None),
-    ]
-    .map(CatalogPgType)
-    .to_vec();
+    let mut email = catalog_row(20086, "email", b'd', b'S');
+    email.typbasetype = 20084;
+    let mut citext = catalog_row(20084, "citext", b'b', b'S');
+    citext.typsend_is_textsend = true;
+    let mood = catalog_row(20085, "mood", b'e', b'E');
 
-    let types = TypeRegistry::from_catalog(catalog_types);
+    let types = TypeRegistry::from_catalog(vec![email, citext, mood]).unwrap();
 
     assert_eq!(types.wire_oid(20086), oid::TEXT);
     assert_eq!(types.oid_by_name("mood"), Some(20085));
     assert_eq!(types.get(20084).unwrap().name, "citext");
-    assert!(TypeRegistry::from_catalog(Vec::new()).get(20084).is_none());
+    assert!(
+        TypeRegistry::from_catalog(Vec::new())
+            .unwrap()
+            .get(20084)
+            .is_none()
+    );
 }
 
 const CATALOG_COLUMN_OIDS: [Oid; 12] = [
@@ -796,28 +803,30 @@ fn text_value(text: &str) -> Option<Vec<u8>> {
     Some(text.as_bytes().to_vec())
 }
 
-fn catalog_type_from_binary_row(values: &[Option<Vec<u8>>]) -> Result<PgType> {
+fn catalog_type_from_binary_row(values: &[Option<Vec<u8>>]) -> crate::Result<PgType> {
     let description = row_description_payload(&CATALOG_COLUMN_OIDS);
     let description = crate::protocol::backend::query::RowDescription::parse(&description)?;
     let row = data_row_payload(values);
-    CatalogPgType::from_row_binary(
+    CatalogRow::from_row_binary(
         description.fields(),
         DataRow::parse(&row)?,
         &TypeRegistry::default(),
     )
-    .map(|catalog_type| catalog_type.0)
+    .map_err(crate::Error::from)
+    .and_then(PgType::try_from)
 }
 
-fn catalog_type_from_text_row(values: &[Option<Vec<u8>>]) -> Result<PgType> {
+fn catalog_type_from_text_row(values: &[Option<Vec<u8>>]) -> crate::Result<PgType> {
     let description = row_description_payload(&CATALOG_COLUMN_OIDS);
     let description = crate::protocol::backend::query::RowDescription::parse(&description)?;
     let row = data_row_payload(values);
-    CatalogPgType::from_row_text(
+    CatalogRow::from_row_text(
         description.fields(),
         DataRow::parse(&row)?,
         &TypeRegistry::default(),
     )
-    .map(|catalog_type| catalog_type.0)
+    .map_err(crate::Error::from)
+    .and_then(PgType::try_from)
 }
 
 #[test]

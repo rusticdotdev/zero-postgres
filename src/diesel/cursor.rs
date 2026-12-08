@@ -64,6 +64,8 @@ impl CollectRawHandler {
 }
 
 impl ExtendedHandler for CollectRawHandler {
+    type Error = crate::Error;
+
     fn result_start(&mut self, cols: RowDescription<'_>) -> crate::Result<()> {
         self.columns = cols
             .iter()

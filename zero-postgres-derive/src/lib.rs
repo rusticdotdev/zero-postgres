@@ -95,9 +95,10 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         quote! {
             #name_str => {
                 let __val: #ty = match __value {
-                    None => ::zero_postgres::conversion::FromWireValue::from_null()?,
-                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types)?,
-                };
+                    None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
+                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types),
+                }
+                .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
                 #name.write(__val);
                 #flag = true;
             }
@@ -109,9 +110,10 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         quote! {
             #name_str => {
                 let __val: #ty = match __value {
-                    None => ::zero_postgres::conversion::FromWireValue::from_null()?,
-                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types)?,
-                };
+                    None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
+                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types),
+                }
+                .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
                 #name.write(__val);
                 #flag = true;
             }
@@ -122,7 +124,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
     let fallback_arm = if strict {
         quote! {
             __unknown => {
-                return Err(::zero_postgres::Error::Decode(format!("unknown column: {}", __unknown)));
+                return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("unknown column: {}", __unknown)));
             }
         }
     } else {
@@ -141,7 +143,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         .map(|((_name, flag), name_str)| {
             quote! {
                 if !#flag {
-                    return Err(::zero_postgres::Error::Decode(format!("missing column: {}", #name_str)));
+                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("missing column: {}", #name_str)));
                 }
             }
         });
@@ -180,7 +182,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         .map(|((_name, flag), name_str)| {
             quote! {
                 if !#flag {
-                    return Err(::zero_postgres::Error::Decode(format!("missing column: {}", #name_str)));
+                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("missing column: {}", #name_str)));
                 }
             }
         });
@@ -197,13 +199,13 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                 __cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
                 __types: &::zero_postgres::conversion::TypeRegistry,
-            ) -> ::zero_postgres::Result<Self> {
+            ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
                 #(#uninit_decls_text)*
                 #(#set_flag_decls_text)*
 
                 let mut __values = __row.iter();
 
-                for __field in __cols.iter() {
+                for (__index, __field) in __cols.iter().enumerate() {
                     let __value = __values.next().flatten();
                     let __col_name = __field.name;
                     match __col_name {
@@ -223,13 +225,13 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                 __cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
                 __types: &::zero_postgres::conversion::TypeRegistry,
-            ) -> ::zero_postgres::Result<Self> {
+            ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
                 #(#uninit_decls_binary)*
                 #(#set_flag_decls_binary)*
 
                 let mut __values = __row.iter();
 
-                for __field in __cols.iter() {
+                for (__index, __field) in __cols.iter().enumerate() {
                     let __value = __values.next().flatten();
                     let __col_name = __field.name;
                     match __col_name {
@@ -351,9 +353,9 @@ pub fn derive_ref_from_row(input: TokenStream) -> TokenStream {
     let expanded = quote! {
         impl<'a> ::zero_postgres::conversion::ref_row::RefFromRow<'a> for #name {
             fn ref_from_row_binary(
-                _cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
+                cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 row: ::zero_postgres::protocol::backend::query::DataRow<'a>,
-            ) -> ::zero_postgres::Result<&'a Self> {
+            ) -> ::core::result::Result<&'a Self, ::zero_postgres::RowDecodeError> {
                 #(#length_prefixed_checks)*
                 const WIRE_SIZES: &[usize] = &[#(#wire_sizes),*];
                 const {
@@ -362,7 +364,7 @@ pub fn derive_ref_from_row(input: TokenStream) -> TokenStream {
                         "RefFromRow struct layout does not match the wire format",
                     );
                 }
-                ::zero_postgres::conversion::ref_row::ref_from_data_row(row, WIRE_SIZES)
+                ::zero_postgres::conversion::ref_row::ref_from_data_row(cols, row, WIRE_SIZES)
             }
         }
     };
@@ -537,17 +539,23 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
         Literal::byte_string(&length_prefixed)
     });
 
+    let type_mismatch_description = format!(
+        "the TypeRegistry does not have this oid as PostgreSQL type \"{}\"",
+        pg_type_name
+    );
+    let unknown_label_description =
+        format!("unknown label of PostgreSQL enum \"{}\"", pg_type_name);
     let decode_oid_check = if attributes.strict == Some(false) {
         quote! {}
     } else {
         quote! {
             if !__types.is_named(__oid, #pg_type_name) {
-                return ::core::result::Result::Err(::zero_postgres::Error::Decode(
-                    ::std::format!(
-                        "cannot decode oid {} as {}: the TypeRegistry does not have this oid as PostgreSQL type \"{}\"",
-                        __oid, #rust_name, #pg_type_name,
+                return ::core::result::Result::Err(
+                    ::zero_postgres::ValueDecodeError::new::<Self>(
+                        __oid,
+                        ::zero_postgres::ConversionReason::TypeMismatch(#type_mismatch_description),
                     ),
-                ));
+                );
             }
         }
     };
@@ -556,12 +564,12 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
     } else {
         quote! {
             if !__types.is_named(__target_oid, #pg_type_name) {
-                return ::core::result::Result::Err(::zero_postgres::Error::Encode(
-                    ::std::format!(
-                        "cannot encode {} as oid {}: the TypeRegistry does not have this oid as PostgreSQL type \"{}\"",
-                        #rust_name, __target_oid, #pg_type_name,
+                return ::core::result::Result::Err(
+                    ::zero_postgres::ValueEncodeError::new::<Self>(
+                        __target_oid,
+                        ::zero_postgres::ConversionReason::TypeMismatch(#type_mismatch_description),
                     ),
-                ));
+                );
             }
         }
     };
@@ -572,7 +580,7 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
                 __oid: ::zero_postgres::protocol::types::Oid,
                 __bytes: &[u8],
                 __types: &::zero_postgres::conversion::TypeRegistry,
-            ) -> ::zero_postgres::Result<Self> {
+            ) -> ::core::result::Result<Self, ::zero_postgres::ValueDecodeError> {
                 <Self as ::zero_postgres::conversion::FromWireValue<'_>>::from_binary(
                     __oid, __bytes, __types,
                 )
@@ -582,17 +590,13 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
                 __oid: ::zero_postgres::protocol::types::Oid,
                 __bytes: &[u8],
                 __types: &::zero_postgres::conversion::TypeRegistry,
-            ) -> ::zero_postgres::Result<Self> {
+            ) -> ::core::result::Result<Self, ::zero_postgres::ValueDecodeError> {
                 #decode_oid_check
                 match __bytes {
                     #(#label_patterns => ::core::result::Result::Ok(Self::#variant_idents),)*
-                    _ => ::core::result::Result::Err(::zero_postgres::Error::Decode(
-                        ::std::format!(
-                            "unknown label {:?} of PostgreSQL enum \"{}\" for {}",
-                            ::std::string::String::from_utf8_lossy(__bytes),
-                            #pg_type_name,
-                            #rust_name,
-                        ),
+                    _ => ::core::result::Result::Err(::zero_postgres::ValueDecodeError::malformed::<Self>(
+                        __oid,
+                        #unknown_label_description,
                     )),
                 }
             }
@@ -610,7 +614,7 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
                 __target_oid: ::zero_postgres::protocol::types::Oid,
                 __buf: &mut ::std::vec::Vec<u8>,
                 __types: &::zero_postgres::conversion::TypeRegistry,
-            ) -> ::zero_postgres::Result<()> {
+            ) -> ::core::result::Result<(), ::zero_postgres::ValueEncodeError> {
                 #encode_oid_check
                 let __length_prefixed_label: &[u8] = match self {
                     #(Self::#variant_idents => #length_prefixed_labels,)*

@@ -227,7 +227,7 @@ fn exec_portal_foreach_basic() -> Result<(), Error> {
 
         portal.exec_foreach(conn, 0, |row: (i32,)| {
             total += row.0;
-            Ok(())
+            Ok::<_, Error>(())
         })?;
 
         assert!(portal.is_complete());
@@ -251,7 +251,7 @@ fn exec_portal_foreach_batched() -> Result<(), Error> {
         while !portal.is_complete() {
             portal.exec_foreach(conn, 3, |row: (i32,)| {
                 all_rows.push(row.0);
-                Ok(())
+                Ok::<_, Error>(())
             })?;
             batches += 1;
         }

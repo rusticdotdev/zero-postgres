@@ -21,7 +21,7 @@ use zero_postgres::rustls::pki_types::pem::PemObject;
 use zero_postgres::rustls::{
     self, CertificateError, ClientConfig, RootCertStore, crypto::aws_lc_rs,
 };
-use zero_postgres::{Error, Opts, TlsMode};
+use zero_postgres::{Error, Opts, TlsError, TlsMode};
 
 const SSL_QUERY: &str = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
 
@@ -226,11 +226,10 @@ fn connect_compio(opts: Opts) -> Result<bool, Error> {
 }
 
 fn certificate_error(error: &Error) -> Option<&CertificateError> {
-    let Error::Io(error) = error else {
-        return None;
-    };
-    match error.get_ref()?.downcast_ref::<rustls::Error>()? {
-        rustls::Error::InvalidCertificate(certificate_error) => Some(certificate_error),
+    match error {
+        Error::Tls(TlsError::HandshakeFailed(rustls::Error::InvalidCertificate(
+            certificate_error,
+        ))) => Some(certificate_error),
         _ => None,
     }
 }

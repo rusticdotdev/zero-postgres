@@ -48,9 +48,9 @@ pub fn write_startup_with_version<'a>(
     msg.write_i32(version);
 
     for (name, value) in params {
-        if memchr::memchr(0, value.as_bytes()).is_some() {
+        if super::contains_nul_byte(value) {
             msg.buf().truncate(start);
-            return Err(Error::InvalidUsage(format!(
+            return Err(Error::InvalidOpts(format!(
                 "NUL byte in the value of startup parameter {name:?}"
             )));
         }
@@ -129,6 +129,17 @@ mod tests {
         two_params_expected.extend_from_slice(&[0, 3, 0, 2]);
         two_params_expected.extend_from_slice(b"user\0alice\0database\0\0\0");
         assert_eq!(two_params, two_params_expected);
+    }
+
+    #[test]
+    fn startup_rejects_nul_byte_in_value() {
+        let mut buf = b"prefix".to_vec();
+        let err = write_startup(&mut buf, [("user", "alice"), ("database", "d\0b")]).unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidOpts(message) if message == "NUL byte in the value of startup parameter \"database\""),
+            "{err}"
+        );
+        assert_eq!(buf, b"prefix");
     }
 
     #[test]

@@ -198,7 +198,7 @@ async fn exec_portal_foreach_basic() -> Result<(), Error> {
             let has_more = portal
                 .exec_foreach(0, |row: (i32,)| {
                     sum += row.0;
-                    Ok(())
+                    Ok::<_, Error>(())
                 })
                 .await?;
             assert!(!has_more, "Expected all rows fetched");
@@ -224,7 +224,7 @@ async fn exec_portal_foreach_batched() -> Result<(), Error> {
                 let has_more = portal
                     .exec_foreach(3, |row: (i32,)| {
                         all_rows.push(row.0);
-                        Ok(())
+                        Ok::<_, Error>(())
                     })
                     .await?;
                 batches += 1;

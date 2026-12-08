@@ -5,7 +5,7 @@ mod tests;
 use std::sync::{Arc, LazyLock};
 
 use crate::conversion::{FromRow, PgArray, ToWireValue};
-use crate::error::{Error, Result};
+use crate::error::{Error, RowDecodeError, ValueEncodeError};
 use crate::protocol::backend::query::{DataRow, FieldDescription};
 use crate::protocol::types::{FormatCode, Oid, oid};
 
@@ -226,11 +226,8 @@ WITH RECURSIVE named(oid) AS (
         "named JOIN pg_catalog.pg_type t ON t.oid = named.oid"
     );
 
-    pub(crate) fn from_catalog(catalog_types: Vec<CatalogPgType>) -> Self {
-        catalog_types
-            .into_iter()
-            .map(|catalog_type| catalog_type.0)
-            .collect()
+    pub(crate) fn from_catalog(catalog_rows: Vec<CatalogRow>) -> Result<Self, Error> {
+        catalog_rows.into_iter().map(PgType::try_from).collect()
     }
 }
 
@@ -242,7 +239,12 @@ impl ToWireValue for TypeNames<'_> {
         Some(oid::TEXT_ARRAY)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _registry: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _registry: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TEXT_ARRAY => {
                 let names_length: usize = self.0.iter().map(|name| 4 + name.len()).sum();
@@ -258,13 +260,10 @@ impl ToWireValue for TypeNames<'_> {
                 }
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::TEXT_ARRAY, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }
-
-#[derive(Debug, Clone)]
-pub(crate) struct CatalogPgType(pub(crate) PgType);
 
 #[derive(Debug, Clone)]
 pub(crate) struct CatalogRow {
@@ -285,7 +284,7 @@ pub(crate) struct CatalogRow {
 impl TryFrom<CatalogRow> for PgType {
     type Error = Error;
 
-    fn try_from(row: CatalogRow) -> Result<Self> {
+    fn try_from(row: CatalogRow) -> Result<Self, Error> {
         let typtype = u8::try_from(row.typtype).unwrap_or(0);
         let typcategory = u8::try_from(row.typcategory).unwrap_or(0);
         let kind = match (typtype, typcategory) {
@@ -295,12 +294,15 @@ impl TryFrom<CatalogRow> for PgType {
             },
             (b'r', _) => PgTypeKind::Range {
                 subtype: row.range_subtype.ok_or_else(|| {
-                    Error::Decode(format!("range type {} has no pg_range row", row.oid))
+                    Error::ServerInconsistent(format!("range type {} has no pg_range row", row.oid))
                 })?,
             },
             (b'm', _) => PgTypeKind::Multirange {
                 range: row.range_of_multirange.ok_or_else(|| {
-                    Error::Decode(format!("multirange type {} has no pg_range row", row.oid))
+                    Error::ServerInconsistent(format!(
+                        "multirange type {} has no pg_range row",
+                        row.oid
+                    ))
                 })?,
             },
             (b'c', _) => {
@@ -379,26 +381,20 @@ impl From<CatalogColumns> for CatalogRow {
     }
 }
 
-impl<'a> FromRow<'a> for CatalogPgType {
+impl<'a> FromRow<'a> for CatalogRow {
     fn from_row_text(
         cols: &[FieldDescription],
         row: DataRow<'a>,
         types: &TypeRegistry,
-    ) -> Result<Self> {
-        PgType::try_from(CatalogRow::from(CatalogColumns::from_row_text(
-            cols, row, types,
-        )?))
-        .map(Self)
+    ) -> Result<Self, RowDecodeError> {
+        CatalogColumns::from_row_text(cols, row, types).map(Self::from)
     }
 
     fn from_row_binary(
         cols: &[FieldDescription],
         row: DataRow<'a>,
         types: &TypeRegistry,
-    ) -> Result<Self> {
-        PgType::try_from(CatalogRow::from(CatalogColumns::from_row_binary(
-            cols, row, types,
-        )?))
-        .map(Self)
+    ) -> Result<Self, RowDecodeError> {
+        CatalogColumns::from_row_binary(cols, row, types).map(Self::from)
     }
 }

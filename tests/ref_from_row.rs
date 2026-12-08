@@ -206,6 +206,7 @@ fn simulated_row() {
 
 use zero_postgres::conversion::ref_row::RefFromRow;
 use zero_postgres::protocol::backend::query::DataRow;
+use zero_postgres::{ConversionReason, Error, RowDecodeError, ValueDecodeError};
 use zero_postgres_derive::RefFromRow;
 
 #[derive(FromBytes, KnownLayout, Immutable, RefFromRow)]
@@ -231,15 +232,19 @@ fn data_row(columns: &[Option<&[u8]>]) -> Vec<u8> {
     payload
 }
 
-fn decode(payload: &[u8]) -> zero_postgres::Result<&Stats> {
-    Stats::ref_from_row_binary(&[], DataRow::parse(payload)?)
+fn decode(payload: &[u8]) -> Result<&Stats, RowDecodeError> {
+    Stats::ref_from_row_binary(&[], DataRow::parse(payload).unwrap())
 }
 
-fn decode_err(payload: &[u8]) -> String {
+fn decode_err(payload: &[u8]) -> RowDecodeError {
     match decode(payload) {
         Ok(_) => panic!("expected an error"),
-        Err(e) => e.to_string(),
+        Err(e) => e,
     }
+}
+
+fn is_shape_error(error: &RowDecodeError, message: &str) -> bool {
+    matches!(error, RowDecodeError::Shape { reason, .. } if reason.contains(message))
 }
 
 #[test]
@@ -258,7 +263,16 @@ fn derive_decodes_row() {
 #[test]
 fn derive_rejects_null_column() {
     let payload = data_row(&[Some(&7_i64.to_be_bytes()), None, Some(&[1])]);
-    assert!(decode_err(&payload).contains("column 1 is NULL"));
+    assert!(matches!(
+        decode_err(&payload),
+        RowDecodeError::Column {
+            index: 1,
+            source: ValueDecodeError {
+                reason: ConversionReason::UnexpectedNull,
+                ..
+            }
+        }
+    ));
 }
 
 #[test]
@@ -269,13 +283,29 @@ fn derive_rejects_wrong_column_length() {
         Some(&3_i16.to_be_bytes()),
         Some(&[1]),
     ]);
-    assert!(decode_err(&payload).contains("column 1 has 2 bytes, expected 4"));
+    let error = decode_err(&payload);
+    assert!(
+        matches!(
+            &error,
+            RowDecodeError::Column {
+                index: 1,
+                source: ValueDecodeError {
+                    reason: ConversionReason::Malformed(message),
+                    ..
+                }
+            } if *message == "RefFromRow: column has an unexpected byte length"
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]
 fn derive_rejects_wrong_column_count() {
     let payload = data_row(&[Some(&7_i64.to_be_bytes()), Some(&3_i32.to_be_bytes())]);
-    assert!(decode_err(&payload).contains("expects 3 columns, got 2"));
+    assert!(is_shape_error(
+        &decode_err(&payload),
+        "expects 3 columns, got 2"
+    ));
 
     let payload = data_row(&[
         Some(&7_i64.to_be_bytes()),
@@ -283,7 +313,10 @@ fn derive_rejects_wrong_column_count() {
         Some(&[1]),
         Some(&[2]),
     ]);
-    assert!(decode_err(&payload).contains("expects 3 columns, got 4"));
+    assert!(is_shape_error(
+        &decode_err(&payload),
+        "expects 3 columns, got 4"
+    ));
 }
 
 #[test]
@@ -294,7 +327,10 @@ fn derive_rejects_trailing_bytes() {
         Some(&[1]),
     ]);
     payload.push(0xFF);
-    assert!(decode_err(&payload).contains("1 unexpected bytes after the last column"));
+    assert!(is_shape_error(
+        &decode_err(&payload),
+        "1 unexpected bytes after the last column"
+    ));
 }
 
 #[test]
@@ -305,7 +341,10 @@ fn derive_rejects_truncated_row() {
         Some(&[1]),
     ]);
     payload.truncate(payload.len() - 1);
-    assert!(decode_err(&payload).contains("column 2 is truncated"));
+    assert!(is_shape_error(
+        &decode_err(&payload),
+        "column 2 is truncated"
+    ));
 }
 
 // ─── #[derive(RefFromRow)] Against A Server ──────────────────────────────────
@@ -320,7 +359,7 @@ fn get_conn() -> zero_postgres::Result<zero_postgres::sync::Conn> {
 fn exec_foreach_ref_decodes_rows() -> zero_postgres::Result<()> {
     let mut conn = get_conn()?;
     let mut rows = Vec::new();
-    conn.exec_foreach_ref::<Stats, _, _, _>(
+    conn.exec_foreach_ref::<Stats, _, _, _, Error>(
         "SELECT g::int8, (g * -10)::int4, (g + 64)::\"char\" FROM generate_series(1, 3) g",
         (),
         |row| {
@@ -335,40 +374,62 @@ fn exec_foreach_ref_decodes_rows() -> zero_postgres::Result<()> {
 #[test]
 fn exec_foreach_ref_rejects_null() -> zero_postgres::Result<()> {
     let mut conn = get_conn()?;
-    let result = conn.exec_foreach_ref::<Stats, _, _, _>(
+    let result = conn.exec_foreach_ref::<Stats, _, _, _, Error>(
         "SELECT 1::int8, NULL::int4, 'A'::\"char\"",
         (),
         |_| Ok(()),
     );
-    let err = result
-        .expect_err("NULL column must be rejected")
-        .to_string();
-    assert!(err.contains("column 1 is NULL"), "{err}");
+    let err = result.expect_err("NULL column must be rejected");
+    assert!(
+        matches!(
+            err,
+            Error::Decode(RowDecodeError::Column {
+                index: 1,
+                source: ValueDecodeError {
+                    reason: ConversionReason::UnexpectedNull,
+                    ..
+                }
+            })
+        ),
+        "{err}"
+    );
     Ok(())
 }
 
 #[test]
 fn exec_foreach_ref_rejects_wrong_type_size() -> zero_postgres::Result<()> {
     let mut conn = get_conn()?;
-    let result = conn.exec_foreach_ref::<Stats, _, _, _>(
+    let result = conn.exec_foreach_ref::<Stats, _, _, _, Error>(
         "SELECT 1::int8, 2::int2, 'A'::\"char\"",
         (),
         |_| Ok(()),
     );
-    let err = result
-        .expect_err("int2 must not decode as I32BE")
-        .to_string();
-    assert!(err.contains("column 1 has 2 bytes, expected 4"), "{err}");
+    let err = result.expect_err("int2 must not decode as I32BE");
+    assert!(
+        matches!(
+            &err,
+            Error::Decode(RowDecodeError::Column {
+                index: 1,
+                source: ValueDecodeError {
+                    reason: ConversionReason::Malformed(message),
+                    ..
+                }
+            }) if *message == "RefFromRow: column has an unexpected byte length"
+        ),
+        "{err}"
+    );
     Ok(())
 }
 
 #[test]
 fn exec_foreach_ref_rejects_wrong_column_count() -> zero_postgres::Result<()> {
     let mut conn = get_conn()?;
-    let result = conn.exec_foreach_ref::<Stats, _, _, _>("SELECT 1::int8, 2::int4", (), |_| Ok(()));
-    let err = result
-        .expect_err("missing column must be rejected")
-        .to_string();
-    assert!(err.contains("expects 3 columns, got 2"), "{err}");
+    let result =
+        conn.exec_foreach_ref::<Stats, _, _, _, Error>("SELECT 1::int8, 2::int4", (), |_| Ok(()));
+    let err = result.expect_err("missing column must be rejected");
+    assert!(
+        matches!(&err, Error::Decode(error) if is_shape_error(error, "expects 3 columns, got 2")),
+        "{err}"
+    );
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! Handlers define what to do with received column definition and row packets.
 
 use crate::conversion::{FromRow, TypeRegistry};
-use crate::error::Result;
+use crate::error::Error;
 use crate::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 use crate::state::action::AsyncMessage;
 
@@ -18,8 +18,10 @@ use crate::state::action::AsyncMessage;
 /// result_end                          // UPDATE
 /// ```
 pub trait SimpleHandler {
+    type Error: From<Error>;
+
     /// Called when a result set begins.
-    fn result_start(&mut self, cols: RowDescription<'_>) -> Result<()> {
+    fn result_start(&mut self, cols: RowDescription<'_>) -> Result<(), Self::Error> {
         let _ = cols;
         Ok(())
     }
@@ -30,10 +32,10 @@ pub trait SimpleHandler {
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()>;
+    ) -> Result<(), Self::Error>;
 
     /// Called when a result set ends.
-    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<()> {
+    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<(), Self::Error> {
         let _ = complete;
         Ok(())
     }
@@ -46,8 +48,10 @@ pub trait SimpleHandler {
 /// - SELECT with 0 rows: `result_start` → `result_end`
 /// - INSERT/UPDATE/DELETE: `result_end` only (with affected row count)
 pub trait ExtendedHandler {
+    type Error: From<Error>;
+
     /// Called when a result set begins.
-    fn result_start(&mut self, cols: RowDescription<'_>) -> Result<()> {
+    fn result_start(&mut self, cols: RowDescription<'_>) -> Result<(), Self::Error> {
         let _ = cols;
         Ok(())
     }
@@ -58,10 +62,10 @@ pub trait ExtendedHandler {
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()>;
+    ) -> Result<(), Self::Error>;
 
     /// Called when a result set ends.
-    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<()> {
+    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<(), Self::Error> {
         let _ = complete;
         Ok(())
     }
@@ -86,32 +90,36 @@ impl DropHandler {
 }
 
 impl SimpleHandler for DropHandler {
+    type Error = Error;
+
     fn row(
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
         _types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         Ok(())
     }
 
-    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<()> {
+    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<(), Error> {
         self.rows_affected = complete.rows_affected();
         Ok(())
     }
 }
 
 impl ExtendedHandler for DropHandler {
+    type Error = Error;
+
     fn row(
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
         _types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         Ok(())
     }
 
-    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<()> {
+    fn result_end(&mut self, complete: CommandComplete<'_>) -> Result<(), Error> {
         self.rows_affected = complete.rows_affected();
         Ok(())
     }
@@ -161,12 +169,14 @@ impl<T> CollectHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> SimpleHandler for CollectHandler<T> {
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         let typed_row = T::from_row_text(cols.fields(), row, types)?;
         self.rows.push(typed_row);
         Ok(())
@@ -174,12 +184,14 @@ impl<T: for<'a> FromRow<'a>> SimpleHandler for CollectHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> ExtendedHandler for CollectHandler<T> {
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         let typed_row = T::from_row_binary(cols.fields(), row, types)?;
         self.rows.push(typed_row);
         Ok(())
@@ -210,12 +222,14 @@ impl<T> FirstRowHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> SimpleHandler for FirstRowHandler<T> {
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         if self.row.is_none() {
             let typed_row = T::from_row_text(cols.fields(), row, types)?;
             self.row = Some(typed_row);
@@ -225,12 +239,14 @@ impl<T: for<'a> FromRow<'a>> SimpleHandler for FirstRowHandler<T> {
 }
 
 impl<T: for<'a> FromRow<'a>> ExtendedHandler for FirstRowHandler<T> {
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         if self.row.is_none() {
             let typed_row = T::from_row_binary(cols.fields(), row, types)?;
             self.row = Some(typed_row);
@@ -245,12 +261,12 @@ pub struct ForEachHandler<T, F> {
     _marker: std::marker::PhantomData<T>,
 }
 
-impl<T, F> ForEachHandler<T, F>
-where
-    F: FnMut(T) -> Result<()>,
-{
+impl<T, F> ForEachHandler<T, F> {
     /// Create a new foreach handler.
-    pub fn new(f: F) -> Self {
+    pub fn new<E>(f: F) -> Self
+    where
+        F: FnMut(T) -> Result<(), E>,
+    {
         Self {
             f,
             _marker: std::marker::PhantomData,
@@ -258,27 +274,41 @@ where
     }
 }
 
-impl<T: for<'a> FromRow<'a>, F: FnMut(T) -> Result<()>> SimpleHandler for ForEachHandler<T, F> {
+impl<T, F, E> SimpleHandler for ForEachHandler<T, F>
+where
+    T: for<'a> FromRow<'a>,
+    F: FnMut(T) -> Result<(), E>,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         let typed_row = T::from_row_text(cols.fields(), row, types)?;
-        (self.f)(typed_row)
+        (self.f)(typed_row).map_err(|error| Error::UserClosure(error.into()))
     }
 }
 
-impl<T: for<'a> FromRow<'a>, F: FnMut(T) -> Result<()>> ExtendedHandler for ForEachHandler<T, F> {
+impl<T, F, E> ExtendedHandler for ForEachHandler<T, F>
+where
+    T: for<'a> FromRow<'a>,
+    F: FnMut(T) -> Result<(), E>,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         let typed_row = T::from_row_binary(cols.fields(), row, types)?;
-        (self.f)(typed_row)
+        (self.f)(typed_row).map_err(|error| Error::UserClosure(error.into()))
     }
 }
 
@@ -307,19 +337,22 @@ impl<Row, F> ForEachRefHandler<Row, F> {
     }
 }
 
-impl<Row, F> ExtendedHandler for ForEachRefHandler<Row, F>
+impl<Row, F, E> ExtendedHandler for ForEachRefHandler<Row, F>
 where
     Row: for<'a> crate::conversion::ref_row::RefFromRow<'a>,
-    F: for<'a> FnMut(&'a Row) -> Result<()>,
+    F: for<'a> FnMut(&'a Row) -> Result<(), E>,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
+    type Error = Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         _types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), Error> {
         let parsed = Row::ref_from_row_binary(cols.fields(), row)?;
-        (self.f)(parsed)
+        (self.f)(parsed).map_err(|error| Error::UserClosure(error.into()))
     }
 }
 

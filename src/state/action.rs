@@ -111,7 +111,7 @@ impl AsyncMessage {
                     payload: notification.payload.to_string(),
                 })
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unknown async message type: '{}'",
                 msg.type_byte as char
             ))),

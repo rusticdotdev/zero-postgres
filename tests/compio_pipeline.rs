@@ -601,3 +601,22 @@ async fn pipeline_continue_after_error_batch() -> Result<(), Error> {
     verify_connection(&mut conn).await?;
     Ok(())
 }
+
+#[compio::test]
+async fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let result = conn
+        .pipeline(async |p| {
+            let ticket = p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
+            Ok(p.claim_drop(ticket).await)
+        })
+        .await?;
+
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}

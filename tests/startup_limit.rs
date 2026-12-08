@@ -85,20 +85,20 @@ fn read_startup(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
 }
 
 enum Expected {
-    InvalidData(String),
+    ProtocolBug(String),
     UnexpectedEof,
-    NotInvalidData,
+    NotMessageLength,
 }
 
 fn length_cases() -> Result<[(u32, Expected); 6], Box<dyn std::error::Error>> {
     let limit = u32::try_from(MAX_STARTUP_MESSAGE_LENGTH)?;
     let exceeds = |length: u32| {
-        Expected::InvalidData(format!(
+        Expected::ProtocolBug(format!(
             "message length {length} exceeds the limit of {MAX_STARTUP_MESSAGE_LENGTH}"
         ))
     };
     let shorter = |length: u32| {
-        Expected::InvalidData(format!(
+        Expected::ProtocolBug(format!(
             "message length {length} is shorter than its own 4-byte length field"
         ))
     };
@@ -108,7 +108,7 @@ fn length_cases() -> Result<[(u32, Expected); 6], Box<dyn std::error::Error>> {
         (limit, Expected::UnexpectedEof),
         (0, shorter(0)),
         (3, shorter(3)),
-        (4, Expected::NotInvalidData),
+        (4, Expected::NotMessageLength),
     ])
 }
 
@@ -117,24 +117,24 @@ fn length_cases() -> Result<[(u32, Expected); 6], Box<dyn std::error::Error>> {
 fn assert_error<T>(result: Result<T, Error>, elapsed: Duration, length: u32, expected: Expected) {
     let error = result.err();
     match expected {
-        Expected::InvalidData(message) => {
+        Expected::ProtocolBug(message) => {
             assert!(
-                matches!(&error, Some(Error::Io(io_error)) if io_error.kind() == ErrorKind::InvalidData),
-                "length {length}: expected Error::Io(InvalidData), got {error:?}"
+                matches!(&error, Some(Error::ProtocolBug(_))),
+                "length {length}: expected Error::ProtocolBug, got {error:?}"
             );
             assert_eq!(
                 error.map(|error| error.to_string()),
-                Some(format!("I/O error: {message}"))
+                Some(format!("Protocol bug: {message}"))
             );
         }
         Expected::UnexpectedEof => assert!(
-            matches!(&error, Some(Error::Io(io_error)) if io_error.kind() == ErrorKind::UnexpectedEof),
-            "length {length}: expected Error::Io(UnexpectedEof), got {error:?}"
+            matches!(&error, Some(Error::Network(io_error)) if io_error.kind() == ErrorKind::UnexpectedEof),
+            "length {length}: expected Error::Network(UnexpectedEof), got {error:?}"
         ),
-        Expected::NotInvalidData => assert!(
+        Expected::NotMessageLength => assert!(
             error.is_some()
-                && !matches!(&error, Some(Error::Io(io_error)) if io_error.kind() == ErrorKind::InvalidData),
-            "length {length}: expected an error other than Error::Io(InvalidData), got {error:?}"
+                && !matches!(&error, Some(Error::ProtocolBug(message)) if message.starts_with("message length")),
+            "length {length}: expected an error other than a message length Error::ProtocolBug, got {error:?}"
         ),
     }
     assert!(

@@ -41,7 +41,7 @@ impl Pool {
                     .acquire_owned()
                     .await
                     .map_err(|_unhelpful_err| {
-                        Error::LibraryBug("pool semaphore is closed".into())
+                        Error::ProtocolBug("pool semaphore is closed".into())
                     })?,
             )
         } else {

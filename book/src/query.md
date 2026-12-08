@@ -9,11 +9,11 @@ Use Extended Protocol if you need to send parameters or read typed binary result
 
 ```rust,ignore
 impl Conn {
-    fn query<H: SimpleHandler>(&mut self, sql: &str, handler: &mut H) -> Result<()>;
+    fn query<H: SimpleHandler>(&mut self, sql: &str, handler: &mut H) -> Result<(), H::Error>;
     fn query_drop(&mut self, sql: &str) -> Result<Option<u64>>;
     fn query_first<Row>(&mut self, sql: &str) -> Result<Option<Row>>;
     fn query_collect<Row>(&mut self, sql: &str) -> Result<Vec<Row>>;
-    fn query_foreach<Row, F>(&mut self, sql: &str, f: F) -> Result<()>;
+    fn query_foreach<Row, F, E>(&mut self, sql: &str, f: F) -> Result<()>;
 }
 ```
 
@@ -38,6 +38,7 @@ let user: Option<(i32, String)> = conn.query_first("SELECT id, name FROM users L
 // Process rows one by one
 conn.query_foreach("SELECT id, name FROM users", |row: (i32, String)| {
     println!("{}: {}", row.0, row.1);
+    Ok::<_, Error>(())
 })?;
 ```
 
@@ -51,11 +52,11 @@ impl Conn {
     fn prepare(&mut self, sql: &str) -> Result<PreparedStatement>;
     fn prepare_typed(&mut self, sql: &str, param_oids: &[u32]) -> Result<PreparedStatement>;
     fn prepare_batch(&mut self, queries: &[&str]) -> Result<Vec<PreparedStatement>>;
-    fn exec<S, P, H>(&mut self, statement: S, params: P, handler: &mut H) -> Result<()>;
+    fn exec<S, P, H>(&mut self, statement: S, params: P, handler: &mut H) -> Result<(), H::Error>;
     fn exec_drop<S, P>(&mut self, statement: S, params: P) -> Result<Option<u64>>;
     fn exec_first<Row, S, P>(&mut self, statement: S, params: P) -> Result<Option<Row>>;
     fn exec_collect<Row, S, P>(&mut self, statement: S, params: P) -> Result<Vec<Row>>;
-    fn exec_foreach<Row, S, P, F>(&mut self, statement: S, params: P, f: F) -> Result<()>;
+    fn exec_foreach<Row, S, P, F, E>(&mut self, statement: S, params: P, f: F) -> Result<()>;
     fn exec_batch<S, P>(&mut self, statement: S, params_list: &[P]) -> Result<()>;
     fn exec_portal<S, P, F, T>(&mut self, statement: S, params: P, f: F) -> Result<T>;
     fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()>;
@@ -99,7 +100,7 @@ let user: Option<(i32, String)> = conn.exec_first(
 // Process rows one by one
 conn.exec_foreach(&stmt, (42,), |row: (i32, String)| {
     println!("{}: {}", row.0, row.1);
-    Ok(())
+    Ok::<_, Error>(())
 })?;
 ```
 
@@ -155,7 +156,7 @@ let user: Option<User> = conn.exec_first(&stmt, ())?;
 // Process rows one by one
 conn.exec_foreach(&stmt, (), |user: User| {
     println!("{}: {}", user.id, user.name);
-    Ok(())
+    Ok::<_, Error>(())
 })?;
 ```
 
@@ -194,6 +195,6 @@ conn.exec_foreach(&stmt, (), |row: (i32, String)| {
         display_name: format!("User: {}", row.1),
         name: row.1,
     });
-    Ok(())
+    Ok::<_, Error>(())
 })?;
 ```

@@ -158,9 +158,23 @@ fn bytea_decode_wrong_oid() {
 
 #[test]
 fn bytea_null() {
-    Vec::<u8>::from_null().unwrap_err();
-    <&[u8]>::from_null().unwrap_err();
-    assert_eq!(Option::<Vec<u8>>::from_null().unwrap(), None);
+    assert!(matches!(
+        Vec::<u8>::from_null(oid::BYTEA).unwrap_err(),
+        ValueDecodeError {
+            oid: oid::BYTEA,
+            reason: ConversionReason::UnexpectedNull,
+            ..
+        }
+    ));
+    assert!(matches!(
+        <&[u8]>::from_null(oid::BYTEA).unwrap_err(),
+        ValueDecodeError {
+            oid: oid::BYTEA,
+            reason: ConversionReason::UnexpectedNull,
+            ..
+        }
+    ));
+    assert_eq!(Option::<Vec<u8>>::from_null(oid::BYTEA).unwrap(), None);
     assert_eq!(
         Option::<&[u8]>::from_binary(oid::BYTEA, b"", &TypeRegistry::default()).unwrap(),
         Some(b"".as_slice())

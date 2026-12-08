@@ -4,11 +4,11 @@ mod tests;
 
 use core::ops::{Bound, Range, RangeFrom, RangeInclusive, RangeTo, RangeToInclusive};
 
-use crate::error::{Error, Result};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::PgTypeKind;
 
-use super::{FromWireValue, ToWireValue, TypeRegistry, type_mismatch_of};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const FLAG_EMPTY: u8 = 0x01;
 const FLAG_LOWER_INCLUDED: u8 = 0x02;
@@ -71,12 +71,13 @@ pub(super) fn fill_length_prefix(buf: &mut [u8], length_position: usize) {
     }
 }
 
-fn encode_bound_value<T: ToWireValue>(
+fn encode_bound_value<Target: ?Sized, T: ToWireValue>(
     bound: Bound<&T>,
+    target_oid: Oid,
     element_oid: Oid,
     buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Result<()> {
+) -> Result<(), ValueEncodeError> {
     let (Bound::Included(value) | Bound::Excluded(value)) = bound else {
         return Ok(());
     };
@@ -86,7 +87,10 @@ fn encode_bound_value<T: ToWireValue>(
         .get(value_position..)
         .is_some_and(|encoded| encoded.starts_with(&(-1_i32).to_be_bytes()))
     {
-        return Err(Error::Encode("range bound cannot be NULL".into()));
+        return Err(ValueEncodeError::new::<Target>(
+            target_oid,
+            ConversionReason::UnexpectedNull,
+        ));
     }
     Ok(())
 }
@@ -103,14 +107,14 @@ fn is_integer_max(range_oid: Oid, encoded_bound: &[u8]) -> bool {
     }
 }
 
-fn encode_flags_and_bounds<T: ToWireValue + PartialOrd>(
+fn encode_flags_and_bounds<Target: ?Sized, T: ToWireValue + PartialOrd>(
     lower: Bound<&T>,
     upper: Bound<&T>,
     target_oid: Oid,
     element_oid: Oid,
     buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Result<()> {
+) -> Result<(), ValueEncodeError> {
     let lower_flag = match lower {
         Bound::Included(_) => FLAG_LOWER_INCLUDED,
         Bound::Excluded(_) => 0,
@@ -128,8 +132,9 @@ fn encode_flags_and_bounds<T: ToWireValue + PartialOrd>(
     ) = (lower, upper)
     {
         if lower_value > upper_value {
-            return Err(Error::Encode(
-                "range lower bound must be less than or equal to range upper bound".into(),
+            return Err(ValueEncodeError::malformed::<Target>(
+                target_oid,
+                "range lower bound must be less than or equal to range upper bound",
             ));
         }
         let both_included = lower_flag == FLAG_LOWER_INCLUDED && upper_flag == FLAG_UPPER_INCLUDED;
@@ -138,9 +143,9 @@ fn encode_flags_and_bounds<T: ToWireValue + PartialOrd>(
 
     buf.push(lower_flag | upper_flag);
     let lower_position = buf.len();
-    encode_bound_value(lower, element_oid, buf, types)?;
+    encode_bound_value::<Target, T>(lower, target_oid, element_oid, buf, types)?;
     let upper_position = buf.len();
-    encode_bound_value(upper, element_oid, buf, types)?;
+    encode_bound_value::<Target, T>(upper, target_oid, element_oid, buf, types)?;
 
     let (encoded_lower, encoded_upper) = buf
         .get(lower_position..)
@@ -152,28 +157,31 @@ fn encode_flags_and_bounds<T: ToWireValue + PartialOrd>(
         && ((server_increments_lower && is_integer_max(target_oid, encoded_lower))
             || (server_increments_upper && is_integer_max(target_oid, encoded_upper)))
     {
-        return Err(Error::Encode(
-            "range bound is the largest integer, so the server cannot store the range".into(),
+        return Err(ValueEncodeError::out_of_range::<Target>(
+            target_oid,
+            "range bound is the largest integer, so the server cannot store the range",
         ));
     }
     Ok(())
 }
 
-fn encode_range_parameter<T: ToWireValue + PartialOrd>(
+fn encode_range_parameter<Target: ?Sized, T: ToWireValue + PartialOrd>(
     lower: Bound<&T>,
     upper: Bound<&T>,
     target_oid: Oid,
     buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Result<()> {
+) -> Result<(), ValueEncodeError> {
     let Some(element_oid) = element_oid_of_range(target_oid)
         .or_else(|| element_oid_of_registered_range(target_oid, types))
     else {
-        return Err(type_mismatch_of::<PgRange<T>>(target_oid, types));
+        return Err(ValueEncodeError::type_mismatch::<Target>(target_oid));
     };
     let length_position = buf.len();
     buf.extend_from_slice(&0_i32.to_be_bytes());
-    if let Err(error) = encode_flags_and_bounds(lower, upper, target_oid, element_oid, buf, types) {
+    if let Err(error) =
+        encode_flags_and_bounds::<Target, T>(lower, upper, target_oid, element_oid, buf, types)
+    {
         buf.truncate(length_position);
         return Err(error);
     }
@@ -181,15 +189,15 @@ fn encode_range_parameter<T: ToWireValue + PartialOrd>(
     Ok(())
 }
 
-fn encode_empty_range_parameter<T: ToWireValue + PartialOrd>(
+fn encode_empty_range_parameter<Target: ?Sized>(
     target_oid: Oid,
     buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Result<()> {
+) -> Result<(), ValueEncodeError> {
     if element_oid_of_range(target_oid).is_none()
         && element_oid_of_registered_range(target_oid, types).is_none()
     {
-        return Err(type_mismatch_of::<PgRange<T>>(target_oid, types));
+        return Err(ValueEncodeError::type_mismatch::<Target>(target_oid));
     }
     buf.extend_from_slice(&1_i32.to_be_bytes());
     buf.push(FLAG_EMPTY);
@@ -208,9 +216,9 @@ macro_rules! impl_range_encode {
                 target_oid: Oid,
                 buf: &mut Vec<u8>,
                 types: &TypeRegistry,
-            ) -> Result<()> {
+            ) -> Result<(), ValueEncodeError> {
                 let $value = self;
-                encode_range_parameter($lower, $upper, target_oid, buf, types)
+                encode_range_parameter::<Self, T>($lower, $upper, target_oid, buf, types)
             }
         }
     };
@@ -242,12 +250,17 @@ impl<T: ToWireValue + PartialOrd> ToWireValue for RangeInclusive<T> {
         range_oid_for_element(T::natural_oid(types)?)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         let exhausted_by_iteration = self.is_empty() && self.start() == self.end();
         if exhausted_by_iteration {
-            return encode_empty_range_parameter::<T>(target_oid, buf, types);
+            return encode_empty_range_parameter::<Self>(target_oid, buf, types);
         }
-        encode_range_parameter(
+        encode_range_parameter::<Self, T>(
             Bound::Included(self.start()),
             Bound::Included(self.end()),
             target_oid,
@@ -262,36 +275,47 @@ impl<T: ToWireValue + PartialOrd> ToWireValue for PgRange<T> {
         range_oid_for_element(T::natural_oid(types)?)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match self {
-            PgRange::Empty => encode_empty_range_parameter::<T>(target_oid, buf, types),
-            PgRange::NonEmpty { lower, upper } => {
-                encode_range_parameter(lower.as_ref(), upper.as_ref(), target_oid, buf, types)
-            }
+            PgRange::Empty => encode_empty_range_parameter::<Self>(target_oid, buf, types),
+            PgRange::NonEmpty { lower, upper } => encode_range_parameter::<Self, T>(
+                lower.as_ref(),
+                upper.as_ref(),
+                target_oid,
+                buf,
+                types,
+            ),
         }
     }
 }
 
 // ─── Decoding ────────────────────────────────────────────────────────────────
 
-fn take_bound_from_binary<'a, T: FromWireValue<'a>>(
+fn take_bound_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     unbounded: bool,
     included: bool,
+    oid: Oid,
     element_oid: Oid,
     unread: &mut &'a [u8],
     types: &TypeRegistry,
-) -> Result<Bound<T>> {
+) -> Result<Bound<T>, ValueDecodeError> {
     if unbounded {
         return Ok(Bound::Unbounded);
     }
+    let malformed = |message: &'static str| ValueDecodeError::malformed::<Target>(oid, message);
     let (length, rest) = unread
         .split_first_chunk::<4>()
-        .ok_or_else(|| Error::Decode("range bound length is truncated".into()))?;
+        .ok_or_else(|| malformed("range bound length is truncated"))?;
     let length = usize::try_from(i32::from_be_bytes(*length))
-        .map_err(|_unhelpful_err| Error::Decode("range bound cannot be NULL".into()))?;
+        .map_err(|_unhelpful_err| malformed("range bound cannot be NULL"))?;
     let (value, rest) = rest
         .split_at_checked(length)
-        .ok_or_else(|| Error::Decode("range bound value is truncated".into()))?;
+        .ok_or_else(|| malformed("range bound value is truncated"))?;
     *unread = rest;
     let value = T::from_binary(element_oid, value, types)?;
     Ok(if included {
@@ -301,31 +325,36 @@ fn take_bound_from_binary<'a, T: FromWireValue<'a>>(
     })
 }
 
-fn range_from_binary<'a, T: FromWireValue<'a>>(
+fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     bytes: &'a [u8],
     types: &TypeRegistry,
-) -> Result<PgRange<T>> {
+) -> Result<PgRange<T>, ValueDecodeError> {
     let element_oid = element_oid_of_range(oid)
         .or_else(|| element_oid_of_registered_range(oid, types))
-        .ok_or_else(|| Error::Decode(format!("cannot decode oid {} as range", oid)))?;
+        .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
     let Some((&flags, mut unread)) = bytes.split_first() else {
-        return Err(Error::Decode("range flags are missing".into()));
+        return Err(ValueDecodeError::malformed::<Target>(
+            oid,
+            "range flags are missing",
+        ));
     };
     let range = if flags & FLAG_EMPTY != 0 {
         PgRange::Empty
     } else {
         PgRange::NonEmpty {
-            lower: take_bound_from_binary(
+            lower: take_bound_from_binary::<Target, T>(
                 flags & FLAG_LOWER_UNBOUNDED != 0,
                 flags & FLAG_LOWER_INCLUDED != 0,
+                oid,
                 element_oid,
                 &mut unread,
                 types,
             )?,
-            upper: take_bound_from_binary(
+            upper: take_bound_from_binary::<Target, T>(
                 flags & FLAG_UPPER_UNBOUNDED != 0,
                 flags & FLAG_UPPER_INCLUDED != 0,
+                oid,
                 element_oid,
                 &mut unread,
                 types,
@@ -333,28 +362,32 @@ fn range_from_binary<'a, T: FromWireValue<'a>>(
         }
     };
     if !unread.is_empty() {
-        return Err(Error::Decode(format!(
-            "range has {} trailing bytes",
-            unread.len()
-        )));
+        return Err(ValueDecodeError::malformed::<Target>(
+            oid,
+            "range has trailing bytes",
+        ));
     }
     Ok(range)
 }
 
-fn take_bound_from_text<'a, T: FromWireValue<'a>>(
+fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
     included: bool,
+    oid: Oid,
     element_oid: Oid,
     unread: &mut &'a [u8],
     types: &TypeRegistry,
-) -> Result<Bound<T>> {
+) -> Result<Bound<T>, ValueDecodeError> {
     let value = if let Some(quoted) = unread.strip_prefix(b"\"") {
         let (value, rest) = memchr::memchr(b'"', quoted)
             .and_then(|closing_quote| quoted.split_at_checked(closing_quote))
-            .ok_or_else(|| Error::Decode("range bound has no closing quote".into()))?;
+            .ok_or_else(|| {
+                ValueDecodeError::malformed::<Target>(oid, "range bound has no closing quote")
+            })?;
         let rest = rest.get(1..).unwrap_or_default();
         if memchr::memchr(b'\\', value).is_some() || rest.starts_with(b"\"") {
-            return Err(Error::Decode(
-                "range bound with an escaped character is not supported".into(),
+            return Err(ValueDecodeError::malformed::<Target>(
+                oid,
+                "range bound with an escaped character is not supported",
             ));
         }
         *unread = rest;
@@ -375,14 +408,15 @@ fn take_bound_from_text<'a, T: FromWireValue<'a>>(
     })
 }
 
-fn range_from_text<'a, T: FromWireValue<'a>>(
+fn range_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     text: &'a [u8],
     types: &TypeRegistry,
-) -> Result<PgRange<T>> {
+) -> Result<PgRange<T>, ValueDecodeError> {
+    let malformed = |message: &'static str| ValueDecodeError::malformed::<Target>(oid, message);
     let element_oid = element_oid_of_range(oid)
         .or_else(|| element_oid_of_registered_range(oid, types))
-        .ok_or_else(|| Error::Decode(format!("cannot decode oid {} as range", oid)))?;
+        .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
     if text == b"empty" {
         return Ok(PgRange::Empty);
     }
@@ -391,53 +425,73 @@ fn range_from_text<'a, T: FromWireValue<'a>>(
         [b'[', between_brackets @ .., b')'] => (true, false, between_brackets),
         [b'(', between_brackets @ .., b']'] => (false, true, between_brackets),
         [b'(', between_brackets @ .., b')'] => (false, false, between_brackets),
-        _ => return Err(Error::Decode("range has no enclosing brackets".into())),
+        _ => return Err(malformed("range has no enclosing brackets")),
     };
     let mut unread = between_brackets;
-    let lower = take_bound_from_text(lower_included, element_oid, &mut unread, types)?;
+    let lower =
+        take_bound_from_text::<Target, T>(lower_included, oid, element_oid, &mut unread, types)?;
     unread = unread
         .strip_prefix(b",")
-        .ok_or_else(|| Error::Decode("range has no comma between bounds".into()))?;
-    let upper = take_bound_from_text(upper_included, element_oid, &mut unread, types)?;
+        .ok_or_else(|| malformed("range has no comma between bounds"))?;
+    let upper =
+        take_bound_from_text::<Target, T>(upper_included, oid, element_oid, &mut unread, types)?;
     if !unread.is_empty() {
-        return Err(Error::Decode("range has more than two bounds".into()));
+        return Err(malformed("range has more than two bounds"));
     }
     Ok(PgRange::NonEmpty { lower, upper })
 }
 
 impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgRange<T> {
-    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
-        range_from_text(oid, bytes, types)
+    fn from_text(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
+        range_from_text::<Self, T>(oid, bytes, types)
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
-        range_from_binary(oid, bytes, types)
+    fn from_binary(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
+        range_from_binary::<Self, T>(oid, bytes, types)
     }
 }
 
 macro_rules! impl_range_decode {
     ($range:ident, $lower:pat, $upper:pat => $value:expr) => {
         impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for $range<T> {
-            fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
-                Self::try_from(range_from_text(oid, bytes, types)?)
+            fn from_text(
+                oid: Oid,
+                bytes: &'a [u8],
+                types: &TypeRegistry,
+            ) -> Result<Self, ValueDecodeError> {
+                Self::try_from(range_from_text::<Self, T>(oid, bytes, types)?)
+                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }
 
-            fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
-                Self::try_from(range_from_binary(oid, bytes, types)?)
+            fn from_binary(
+                oid: Oid,
+                bytes: &'a [u8],
+                types: &TypeRegistry,
+            ) -> Result<Self, ValueDecodeError> {
+                Self::try_from(range_from_binary::<Self, T>(oid, bytes, types)?)
+                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }
         }
 
         impl<T> TryFrom<PgRange<T>> for $range<T> {
-            type Error = Error;
+            type Error = ConversionReason;
 
-            fn try_from(range: PgRange<T>) -> Result<Self> {
+            fn try_from(range: PgRange<T>) -> Result<Self, ConversionReason> {
                 match range {
                     PgRange::NonEmpty {
                         lower: $lower,
                         upper: $upper,
                     } => Ok($value),
-                    _ => Err(Error::Decode(format!(
-                        "range does not have the bounds of {}",
+                    _ => Err(ConversionReason::OutOfRange(concat!(
+                        "range does not have the bounds of ",
                         stringify!($range)
                     ))),
                 }

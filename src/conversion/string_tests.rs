@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::ConversionReason;
 use crate::type_registry::PgTypeKind;
 
 #[test]
@@ -462,7 +463,17 @@ fn encode_rejects_other_builtin_oids() {
         ] {
             let mut buf = b"xy".to_vec();
             let error = "1".encode(target_oid, &mut buf, registry).unwrap_err();
-            assert!(matches!(error, Error::Encode(_)), "{error:?}");
+            assert!(
+                matches!(
+                    error,
+                    ValueEncodeError {
+                        rust_type: "str",
+                        reason: ConversionReason::TypeMismatch(_),
+                        ..
+                    }
+                ),
+                "{error:?}"
+            );
             String::from("1")
                 .encode(target_oid, &mut buf, registry)
                 .unwrap_err();
@@ -598,7 +609,17 @@ fn registered_types_without_a_text_wire_format_are_rejected() {
         <&str>::from_binary(oid, b"happy", &types).unwrap_err();
         let mut buf = b"xy".to_vec();
         let error = "happy".encode(oid, &mut buf, &types).unwrap_err();
-        assert!(matches!(error, Error::Encode(_)), "{error:?}");
+        assert!(
+            matches!(
+                error,
+                ValueEncodeError {
+                    rust_type: "str",
+                    reason: ConversionReason::TypeMismatch(_),
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
         assert_eq!(buf, b"xy");
     }
 }

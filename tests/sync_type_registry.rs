@@ -1,4 +1,4 @@
-#![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
+#![allow(clippy::panic, clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use core::ops::Bound;
 use std::env;
@@ -66,11 +66,9 @@ fn type_in_schema<'a>(
     name: &str,
     oid: Oid,
 ) -> Result<&'a PgType, Error> {
-    let pg_type = registry.get(oid).ok_or_else(|| {
-        Error::Decode(format!(
-            "type {schema}.{name} with oid {oid} is not in the registry"
-        ))
-    })?;
+    let pg_type = registry
+        .get(oid)
+        .unwrap_or_else(|| panic!("type {schema}.{name} with oid {oid} is not in the registry"));
     assert_eq!(pg_type.oid, oid);
     assert_eq!(pg_type.schema, schema);
     assert_eq!(pg_type.name, name);
@@ -500,7 +498,7 @@ fn text_like_extension_type_round_trip() -> Result<(), Error> {
     let citext_oid = oid_of(&mut conn, "citext")?;
     let citext = registry
         .get(citext_oid)
-        .ok_or_else(|| Error::Decode("citext is not in the registry".into()))?;
+        .unwrap_or_else(|| panic!("citext is not in the registry"));
     assert_eq!(citext.name, "citext");
     assert_eq!(citext.kind, PgTypeKind::Base);
     assert_eq!(citext.same_wire_format_as, Some(oid::TEXT));

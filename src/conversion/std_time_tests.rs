@@ -76,19 +76,29 @@ fn interval_bytes(months: i32, days: i32, microseconds: i64) -> Vec<u8> {
 #[test]
 fn interval_text_unsupported() {
     for text in ["00:00:00", "1 year 2 mons 3 days 04:05:06.789", "infinity"] {
-        let message = Interval::from_text(oid::INTERVAL, text.as_bytes(), &TypeRegistry::default())
-            .unwrap_err()
-            .to_string();
-        assert!(message.contains(INTERVAL_TEXT_UNSUPPORTED), "{message}");
+        let error = Interval::from_text(oid::INTERVAL, text.as_bytes(), &TypeRegistry::default())
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED)
+            ),
+            "{error}"
+        );
     }
 }
 
 #[test]
 fn duration_text_unsupported() {
-    let message = Duration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default())
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains(INTERVAL_TEXT_UNSUPPORTED), "{message}");
+    let error =
+        Duration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default()).unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED)
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -282,14 +292,21 @@ fn duration_months_or_days() {
         &TypeRegistry::default(),
     )
     .unwrap_err();
-    let message = Duration::from_binary(
+    let error = Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 1, 0),
         &TypeRegistry::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("decode as Interval"), "{message}");
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::OutOfRange(
+                "interval with months and days cannot be decoded as this type; decode as Interval instead"
+            )
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -300,14 +317,21 @@ fn duration_negative() {
         &TypeRegistry::default(),
     )
     .unwrap_err();
-    let message = Duration::from_binary(
+    let error = Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 0, -1),
         &TypeRegistry::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("decode as Interval"), "{message}");
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::OutOfRange(
+                "negative interval cannot be decoded as Duration; decode as Interval instead"
+            )
+        ),
+        "{error}"
+    );
 }
 
 #[test]

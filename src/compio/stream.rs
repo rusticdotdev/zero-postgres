@@ -69,7 +69,7 @@ impl Stream {
         match self.inner {
             StreamInner::Tcp(tcp_stream) => {
                 if unread_len != 0 {
-                    return Err(crate::error::Error::LibraryBug(
+                    return Err(crate::error::Error::ProtocolBug(
                         "Received unencrypted data after the SSL response".into(),
                     ));
                 }
@@ -79,7 +79,8 @@ impl Stream {
                         crate::tls::server_name(host)?,
                         Box::pin(compio::io::compat::AsyncStream::new(tcp_stream)),
                     )
-                    .await?;
+                    .await
+                    .map_err(crate::tls::handshake_error)?;
                 let (_, connection) = tls_stream.get_ref();
                 let tls_server_end_point = connection
                     .peer_certificates()
@@ -94,11 +95,11 @@ impl Stream {
                     tls_server_end_point,
                 })
             }
-            StreamInner::Tls(_) => Err(crate::error::Error::InvalidUsage(
+            StreamInner::Tls(_) => Err(crate::error::Error::ProtocolBug(
                 "Stream is already TLS".into(),
             )),
             #[cfg(unix)]
-            StreamInner::Unix(_) => Err(crate::error::Error::InvalidUsage(
+            StreamInner::Unix(_) => Err(crate::error::Error::ProtocolBug(
                 "Cannot upgrade Unix socket to TLS".into(),
             )),
         }
@@ -168,27 +169,27 @@ impl Stream {
         &mut self,
         buffer_set: &mut crate::buffer_set::BufferSet,
         max_length: Option<usize>,
-    ) -> std::io::Result<()> {
+    ) -> crate::error::Result<()> {
         // Read 5-byte header from buffer
         self.ensure(5).await?;
         buffer_set.type_byte = self.read_buf[self.read_pos];
         let (len_bytes, _) = self.read_buf[self.read_pos + 1..]
             .split_first_chunk::<4>()
-            .ok_or_else(|| std::io::Error::other("protocol: header shorter than 5 bytes"))?;
+            .ok_or_else(|| {
+                crate::error::Error::ProtocolBug("protocol: header shorter than 5 bytes".into())
+            })?;
         let length = u32::from_be_bytes(*len_bytes) as usize;
         if length < 4 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("message length {length} is shorter than its own 4-byte length field"),
-            ));
+            return Err(crate::error::Error::ProtocolBug(format!(
+                "message length {length} is shorter than its own 4-byte length field"
+            )));
         }
         if let Some(max_length) = max_length
             && length > max_length
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("message length {length} exceeds the limit of {max_length}"),
-            ));
+            return Err(crate::error::Error::ProtocolBug(format!(
+                "message length {length} exceeds the limit of {max_length}"
+            )));
         }
         self.read_pos += 5;
 

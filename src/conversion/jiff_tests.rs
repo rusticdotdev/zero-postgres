@@ -460,10 +460,14 @@ fn zoned_encode_errors() {
 
 #[test]
 fn span_text_unsupported() {
-    let message = Span::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default())
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains(INTERVAL_TEXT_UNSUPPORTED), "{message}");
+    let error = Span::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default()).unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED)
+        ),
+        "{error}"
+    );
     Span::from_text(oid::TIME, b"04:05:06", &TypeRegistry::default()).unwrap_err();
 }
 
@@ -506,14 +510,21 @@ fn span_binary() {
 
 #[test]
 fn span_mixed_signs() {
-    let message = Span::from_binary(
+    let error = Span::from_binary(
         oid::INTERVAL,
         &interval_bytes(-1, 0, 1),
         &TypeRegistry::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("decode as Interval"), "{message}");
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::OutOfRange(
+                "interval with mixed signs cannot be decoded as Span; decode as Interval instead"
+            )
+        ),
+        "{error}"
+    );
     Span::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, -1, -1),
@@ -542,14 +553,21 @@ fn span_out_of_range() {
         &TypeRegistry::default(),
     )
     .unwrap_err();
-    let message = Span::from_binary(
+    let error = Span::from_binary(
         oid::INTERVAL,
         &interval_bytes(i32::MAX, i32::MAX, i64::MAX),
         &TypeRegistry::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("decode as Interval"), "{message}");
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::OutOfRange(
+                "interval out of range for Span; decode as Interval instead"
+            )
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -623,10 +641,15 @@ fn span_encode_errors() {
 
 #[test]
 fn signed_duration_text_unsupported() {
-    let message = SignedDuration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default())
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains(INTERVAL_TEXT_UNSUPPORTED), "{message}");
+    let error = SignedDuration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default())
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED)
+        ),
+        "{error}"
+    );
     SignedDuration::from_text(oid::TIME, b"04:05:06", &TypeRegistry::default()).unwrap_err();
 }
 
@@ -681,14 +704,21 @@ fn signed_duration_binary() {
         &TypeRegistry::default(),
     )
     .unwrap_err();
-    let message = SignedDuration::from_binary(
+    let error = SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 1, 0),
         &TypeRegistry::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("decode as Interval"), "{message}");
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::OutOfRange(
+                "interval with months and days cannot be decoded as this type; decode as Interval instead"
+            )
+        ),
+        "{error}"
+    );
 }
 
 #[test]

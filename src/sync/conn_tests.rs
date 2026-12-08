@@ -22,8 +22,12 @@
 use std::env;
 
 use super::*;
-use crate::handler::CollectHandler;
+#[cfg(feature = "lowlevel")]
+use crate::handler::ForEachHandler;
+use crate::handler::{CollectHandler, ExtendedHandler};
+use crate::protocol::backend::query::{DataRow, RowDescription};
 use crate::state::extended::ExecutePortalStateMachine;
+use crate::type_registry::TypeRegistry;
 
 fn get_conn() -> Result<Conn> {
     let db_url =
@@ -49,7 +53,7 @@ fn bind<S: IntoStatement, P: ToParams>(
     state_machine.into_result()
 }
 
-fn execute<H: ExtendedHandler>(
+fn execute<H: ExtendedHandler<Error = Error>>(
     conn: &mut Conn,
     portal: &str,
     max_rows: u32,
@@ -57,8 +61,12 @@ fn execute<H: ExtendedHandler>(
 ) -> Result<bool> {
     let mut state_machine =
         ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, portal, max_rows)?;
-    conn.drive(&mut state_machine)?;
-    state_machine.into_result()
+    let result = conn.drive(&mut state_machine);
+    let handler_error = state_machine.take_handler_error();
+    merge_handler_error(
+        result.and_then(|()| state_machine.into_result()),
+        handler_error,
+    )
 }
 
 fn sync(conn: &mut Conn) -> Result<()> {
@@ -74,7 +82,7 @@ fn portal_exists(conn: &mut Conn, portal: &str) -> bool {
         Ok(_) => true,
         Err(e) => {
             // SQLSTATE 34000 = invalid_cursor_name (portal does not exist)
-            if e.sqlstate() == Some("34000") {
+            if e.sqlstate_code() == Some("34000") {
                 false
             } else {
                 panic!("Unexpected error while checking portal existence: {e}");
@@ -507,7 +515,7 @@ fn p4_named_portal_within_tx_rollback_then_insert() -> Result<()> {
     );
     let err = result.unwrap_err();
     assert_eq!(
-        err.sqlstate(),
+        err.sqlstate_code(),
         Some("34000"),
         "Expected SQLSTATE 34000 (invalid_cursor_name)"
     );
@@ -562,7 +570,7 @@ fn bind_server_error_leaves_connection_usable() -> Result<()> {
     let mut conn = get_conn()?;
 
     let err = bind(&mut conn, "", "SELECT $1::int4", ("abc",)).expect_err("bind should fail");
-    assert_eq!(err.sqlstate(), Some("22P02"), "{err}");
+    assert_eq!(err.sqlstate_code(), Some("22P02"), "{err}");
     assert!(!conn.is_broken());
     sync(&mut conn)?;
     let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (9_i32,))?;
@@ -584,4 +592,237 @@ fn bind_nul_byte_rejection_leaves_connection_usable() -> Result<()> {
     let rows: Vec<(i32,)> = conn.exec_collect(&stmt, (5_i32,))?;
     assert_eq!(rows, [(5,)]);
     Ok(())
+}
+
+#[test]
+fn simple_query_terminated_backend_returns_server_fatal_error() -> Result<()> {
+    let mut conn = get_conn()?;
+
+    let err = conn
+        .query_drop("SELECT pg_terminate_backend(pg_backend_pid())")
+        .expect_err("query should fail");
+    assert!(
+        matches!(&err, Error::Server(server) if server.sqlstate_code() == "57P01"),
+        "{err:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}
+
+#[test]
+fn extended_query_terminated_backend_returns_server_fatal_error() -> Result<()> {
+    let mut conn = get_conn()?;
+
+    let err = conn
+        .exec_drop("SELECT pg_terminate_backend(pg_backend_pid())", ())
+        .expect_err("query should fail");
+    assert!(
+        matches!(&err, Error::Server(server) if server.sqlstate_code() == "57P01"),
+        "{err:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, thiserror::Error)]
+enum UserError {
+    #[error("stopped at row {0}")]
+    Stop(i32),
+}
+
+fn closure_stopped_at<T>(result: &std::result::Result<T, Error>, row: i32) -> bool {
+    matches!(result, Err(Error::UserClosure(source)) if source.downcast_ref::<UserError>() == Some(&UserError::Stop(row)))
+}
+
+fn closure_returned_protocol_bug<T>(result: &std::result::Result<T, Error>) -> bool {
+    matches!(result, Err(Error::UserClosure(source)) if matches!(source.downcast_ref::<Error>(), Some(Error::ProtocolBug(message)) if message == "from closure"))
+}
+
+struct ProtocolBugHandler;
+
+impl ExtendedHandler for ProtocolBugHandler {
+    type Error = Error;
+
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _registry: &TypeRegistry,
+    ) -> std::result::Result<(), Error> {
+        Err(Error::ProtocolBug("from handler".into()))
+    }
+}
+
+fn assert_connection_usable(conn: &mut Conn) -> Result<()> {
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 7")?;
+    assert_eq!(rows, [(7,)]);
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (8_i32,))?;
+    assert_eq!(rows, [(8,)]);
+    Ok(())
+}
+
+#[test]
+fn query_foreach_user_error_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+    let mut calls = 0;
+    let result = conn.query_foreach("SELECT generate_series(1, 3)", |row: (i32,)| {
+        calls += 1;
+        Err(UserError::Stop(row.0))
+    });
+    assert!(closure_stopped_at(&result, 1), "{result:?}");
+    assert_eq!(calls, 1);
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn exec_foreach_user_error_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+    let mut calls = 0;
+    let result = conn.exec_foreach("SELECT generate_series(1, $1)", (3_i32,), |row: (i32,)| {
+        calls += 1;
+        Err(UserError::Stop(row.0))
+    });
+    assert!(closure_stopped_at(&result, 1), "{result:?}");
+    assert_eq!(calls, 1);
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn query_foreach_closure_protocol_bug_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+    let mut calls = 0;
+    let result = conn.query_foreach("SELECT generate_series(1, 3)", |_row: (i32,)| {
+        calls += 1;
+        Err(Error::ProtocolBug("from closure".into()))
+    });
+    assert!(closure_returned_protocol_bug(&result), "{result:?}");
+    assert_eq!(calls, 1);
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn exec_foreach_closure_protocol_bug_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+    let mut calls = 0;
+    let result = conn.exec_foreach("SELECT generate_series(1, $1)", (3_i32,), |_row: (i32,)| {
+        calls += 1;
+        Err(Error::ProtocolBug("from closure".into()))
+    });
+    assert!(closure_returned_protocol_bug(&result), "{result:?}");
+    assert_eq!(calls, 1);
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn handler_error_does_not_hide_fatal_server_error() -> Result<()> {
+    let mut conn = get_conn()?;
+    let result = conn.query_foreach(
+        "SELECT 1 UNION ALL SELECT pg_terminate_backend(pg_backend_pid())::int",
+        |row: (i32,)| Err(UserError::Stop(row.0)),
+    );
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}
+
+#[cfg(feature = "lowlevel")]
+#[test]
+fn pipeline_claim_handler_error_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+    let stmt = conn.prepare("SELECT generate_series(1, $1)")?;
+
+    let (user_error, protocol_bug, rest) = conn.pipeline(|p| {
+        let t1 = p.exec("SELECT generate_series(1, 3)", ())?;
+        let t2 = p.exec(&stmt, (3_i32,))?;
+        let t3 = p.exec(&stmt, (2_i32,))?;
+        p.sync()?;
+
+        let mut calls = 0;
+        let mut handler = ForEachHandler::new(|row: (i32,)| {
+            calls += 1;
+            Err(UserError::Stop(row.0))
+        });
+        let user_error = p.claim(t1, &mut handler);
+        assert_eq!(calls, 1);
+
+        let protocol_bug = p.claim(t2, &mut ProtocolBugHandler);
+        assert!(!p.is_aborted());
+
+        let rest: Vec<(i32,)> = p.claim_collect(t3)?;
+        Ok((user_error, protocol_bug, rest))
+    })?;
+
+    assert!(closure_stopped_at(&user_error, 1), "{user_error:?}");
+    assert!(
+        matches!(&protocol_bug, Err(Error::ProtocolBug(message)) if message == "from handler"),
+        "{protocol_bug:?}"
+    );
+    assert_eq!(rest, [(1,), (2,)]);
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn unnamed_portal_handler_error_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+
+    let (user_error, protocol_bug) =
+        conn.exec_portal("SELECT generate_series(1, 5)", (), |portal| {
+            let mut calls = 0;
+            let user_error = portal.exec_foreach(2, |row: (i32,)| {
+                calls += 1;
+                Err(UserError::Stop(row.0))
+            });
+            assert_eq!(calls, 1);
+            let protocol_bug = portal.exec(2, &mut ProtocolBugHandler);
+            let mut handler = CollectHandler::<(i32,)>::new();
+            let has_more = portal.exec(0, &mut handler)?;
+            assert!(!has_more);
+            assert_eq!(handler.into_rows(), [(5,)]);
+            Ok((user_error, protocol_bug))
+        })?;
+
+    assert!(closure_stopped_at(&user_error, 1), "{user_error:?}");
+    assert!(
+        matches!(&protocol_bug, Err(Error::ProtocolBug(message)) if message == "from handler"),
+        "{protocol_bug:?}"
+    );
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn named_portal_handler_error_keeps_connection_usable() -> Result<()> {
+    let mut conn = get_conn()?;
+
+    conn.transaction(|conn, tx| {
+        let mut portal = tx.exec_portal_named(conn, "SELECT generate_series(1, 5)", ())?;
+        let mut calls = 0;
+        let user_error = portal.exec_foreach(conn, 2, |row: (i32,)| {
+            calls += 1;
+            Err(UserError::Stop(row.0))
+        });
+        assert!(closure_stopped_at(&user_error, 1), "{user_error:?}");
+        assert_eq!(calls, 1);
+        assert!(!portal.is_complete());
+
+        let protocol_bug = portal.exec_foreach(conn, 2, |_row: (i32,)| {
+            Err::<(), _>(Error::ProtocolBug("from closure".into()))
+        });
+        assert!(
+            closure_returned_protocol_bug(&protocol_bug),
+            "{protocol_bug:?}"
+        );
+        assert!(!portal.is_complete());
+
+        let rows: Vec<(i32,)> = portal.exec_collect(conn, 0)?;
+        assert_eq!(rows, [(5,)]);
+        assert!(portal.is_complete());
+        portal.close(conn)?;
+        tx.commit(conn)
+    })?;
+
+    assert_connection_usable(&mut conn)
 }

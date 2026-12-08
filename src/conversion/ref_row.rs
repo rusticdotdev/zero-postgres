@@ -20,7 +20,7 @@
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
 use crate::protocol::backend::query::{DataRow, FieldDescription};
-use crate::{Error, Result};
+use crate::{ConversionReason, RowDecodeError, ValueDecodeError};
 
 // Re-export big-endian types for convenience
 pub use zerocopy::big_endian::{
@@ -217,17 +217,24 @@ pub trait RefFromRow<'a>: Sized {
     /// - The column count doesn't match the field count
     /// - Any column is NULL (indicated by length = -1)
     /// - Any column's length differs from its field's value size
-    fn ref_from_row_binary(cols: &[FieldDescription], row: DataRow<'a>) -> Result<&'a Self>;
+    fn ref_from_row_binary(
+        cols: &[FieldDescription],
+        row: DataRow<'a>,
+    ) -> core::result::Result<&'a Self, crate::RowDecodeError>;
 }
 
 /// Checks every column of `row` against `wire_sizes`, then casts the row to `T`.
 #[doc(hidden)]
-pub fn ref_from_data_row<'a, T>(row: DataRow<'a>, wire_sizes: &[usize]) -> Result<&'a T>
+pub fn ref_from_data_row<'a, T>(
+    cols: &[FieldDescription],
+    row: DataRow<'a>,
+    wire_sizes: &[usize],
+) -> Result<&'a T, RowDecodeError>
 where
     T: FromBytes + KnownLayout + Immutable,
 {
     if row.len() != wire_sizes.len() {
-        return Err(Error::Decode(format!(
+        return Err(RowDecodeError::shape::<T>(format!(
             "RefFromRow expects {} columns, got {}",
             wire_sizes.len(),
             row.len()
@@ -237,28 +244,36 @@ where
     let data = row.raw_data();
     let mut rest = data;
     for (index, &wire_size) in wire_sizes.iter().enumerate() {
-        let truncated = || Error::Decode(format!("RefFromRow: column {index} is truncated"));
+        let truncated =
+            || RowDecodeError::shape::<T>(format!("RefFromRow: column {index} is truncated"));
+        let column_error = |reason| RowDecodeError::Column {
+            index,
+            source: ValueDecodeError::new::<T>(
+                cols.get(index).map_or(0, FieldDescription::type_oid),
+                reason,
+            ),
+        };
         let (len, value_and_rest) = rest.split_first_chunk::<4>().ok_or_else(truncated)?;
         let len = i32::from_be_bytes(*len);
         if len == -1 {
-            return Err(Error::Decode(format!("RefFromRow: column {index} is NULL")));
+            return Err(column_error(ConversionReason::UnexpectedNull));
         }
         let value_size = wire_size.saturating_sub(4);
         if usize::try_from(len).ok() != Some(value_size) {
-            return Err(Error::Decode(format!(
-                "RefFromRow: column {index} has {len} bytes, expected {value_size}"
+            return Err(column_error(ConversionReason::Malformed(
+                "RefFromRow: column has an unexpected byte length",
             )));
         }
         rest = value_and_rest.get(value_size..).ok_or_else(truncated)?;
     }
     if !rest.is_empty() {
-        return Err(Error::Decode(format!(
+        return Err(RowDecodeError::shape::<T>(format!(
             "RefFromRow: {} unexpected bytes after the last column",
             rest.len()
         )));
     }
 
-    T::ref_from_bytes(data).map_err(|e| Error::LibraryBug(format!("RefFromRow cast: {e}")))
+    T::ref_from_bytes(data).map_err(|e| RowDecodeError::shape::<T>(format!("RefFromRow cast: {e}")))
 }
 
 #[cfg(test)]

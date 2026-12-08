@@ -35,7 +35,7 @@ conn.transaction(|conn, tx| {
 
 ## Nested Transactions
 
-Nested transactions are not supported. Calling `transaction` while already in a transaction returns `Error::NestedTransaction`.
+Nested transactions are not supported. Calling `transaction` while already in a transaction returns `Error::InvalidUsage`.
 
 ## Async Transactions
 

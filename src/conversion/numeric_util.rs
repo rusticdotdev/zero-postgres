@@ -4,7 +4,7 @@ use core::fmt::Write;
 
 use arrayvec::ArrayString;
 
-use crate::error::{Error, Result};
+use crate::error::ConversionReason;
 
 // NUMERIC sign constants
 const NUMERIC_NEG: u16 = 0x4000;
@@ -36,10 +36,10 @@ const NUMERIC_SCIENTIFIC_TEXT_CAPACITY: usize = 1
 /// - 2 bytes: sign (0x0000=positive, 0x4000=negative, 0xC000=NaN, 0xD000=+Inf, 0xF000=-Inf)
 /// - 2 bytes: dscale (display scale)
 /// - ndigits * 2 bytes: digits (each 0-9999 in base 10000)
-pub fn numeric_to_string(bytes: &[u8]) -> Result<String> {
+pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
     let (header, digit_bytes) = bytes
         .split_first_chunk::<8>()
-        .ok_or_else(|| Error::Decode(format!("invalid NUMERIC length: {}", bytes.len())))?;
+        .ok_or_else(|| ConversionReason::Malformed("invalid NUMERIC length"))?;
 
     let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
     let weight = i16::from_be_bytes([header[2], header[3]]) as i32;
@@ -70,7 +70,7 @@ pub fn numeric_to_string(bytes: &[u8]) -> Result<String> {
     // Read base-10000 digits
     let (digit_pairs, _) = digit_bytes
         .get(..ndigits * 2)
-        .ok_or_else(|| Error::Decode(format!("truncated NUMERIC data: {} bytes", bytes.len())))?
+        .ok_or_else(|| ConversionReason::Malformed("truncated NUMERIC data"))?
         .as_chunks::<2>();
     let mut digits = Vec::with_capacity(ndigits);
     for pair in digit_pairs {
@@ -174,7 +174,7 @@ fn write_numeric_scientific_text(
     weight: i16,
     digit_groups: &[[u8; 2]],
     text: &mut ArrayString<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>,
-) -> Result<()> {
+) -> Result<(), ConversionReason> {
     let mut significant_groups = digit_groups;
     let mut exponent = (i32::from(weight) + 1) * 4;
     while let Some(([0, 0], rest)) = significant_groups.split_first()
@@ -187,7 +187,7 @@ fn write_numeric_scientific_text(
     let (groups_within_cap, groups_beyond_cap) = significant_groups
         .split_at_checked(NUMERIC_SCIENTIFIC_TEXT_DIGIT_GROUPS)
         .unwrap_or((significant_groups, &[]));
-    let text_too_long = |_: core::fmt::Error| Error::Decode("NUMERIC text too long".to_string());
+    let text_too_long = |_: core::fmt::Error| ConversionReason::Malformed("NUMERIC text too long");
 
     text.write_str(if negative { "-0." } else { "0." })
         .map_err(text_too_long)?;
@@ -195,7 +195,7 @@ fn write_numeric_scientific_text(
     for pair in groups_within_cap {
         let group = i16::from_be_bytes(*pair);
         if !(0..=9999).contains(&group) {
-            return Err(Error::Decode(format!("invalid NUMERIC digit: {group}")));
+            return Err(ConversionReason::Malformed("invalid NUMERIC digit"));
         }
         for divisor in [1000, 100, 10, 1] {
             text.write_char(char::from(b'0' + (group / divisor % 10) as u8))
@@ -215,10 +215,10 @@ fn write_numeric_scientific_text(
 }
 
 /// Decode PostgreSQL NUMERIC binary format to f64.
-pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64> {
+pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64, ConversionReason> {
     let (header, digit_bytes) = bytes
         .split_first_chunk::<8>()
-        .ok_or_else(|| Error::Decode(format!("NUMERIC too short: {} bytes", bytes.len())))?;
+        .ok_or_else(|| ConversionReason::Malformed("NUMERIC too short"))?;
 
     let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
     let weight = i16::from_be_bytes([header[2], header[3]]);
@@ -239,27 +239,27 @@ pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64> {
 
     let (digit_groups, _) = digit_bytes
         .get(..ndigits * 2)
-        .ok_or_else(|| Error::Decode(format!("truncated NUMERIC data: {} bytes", bytes.len())))?
+        .ok_or_else(|| ConversionReason::Malformed("truncated NUMERIC data"))?
         .as_chunks::<2>();
 
     let mut text = ArrayString::<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>::new();
     write_numeric_scientific_text(sign == NUMERIC_NEG, weight, digit_groups, &mut text)?;
     let value = text
         .parse::<f64>()
-        .map_err(|error| Error::Decode(format!("invalid NUMERIC text {text:?}: {error}")))?;
+        .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
 
     if value.is_infinite() {
-        return Err(Error::Decode("NUMERIC value overflows f64".to_string()));
+        return Err(ConversionReason::OutOfRange("NUMERIC value overflows f64"));
     }
 
     Ok(value)
 }
 
 /// Decode PostgreSQL NUMERIC binary format to f32.
-pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32> {
+pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32, ConversionReason> {
     let (header, digit_bytes) = bytes
         .split_first_chunk::<8>()
-        .ok_or_else(|| Error::Decode(format!("NUMERIC too short: {} bytes", bytes.len())))?;
+        .ok_or_else(|| ConversionReason::Malformed("NUMERIC too short"))?;
 
     let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
     let weight = i16::from_be_bytes([header[2], header[3]]);
@@ -280,17 +280,17 @@ pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32> {
 
     let (digit_groups, _) = digit_bytes
         .get(..ndigits * 2)
-        .ok_or_else(|| Error::Decode(format!("truncated NUMERIC data: {} bytes", bytes.len())))?
+        .ok_or_else(|| ConversionReason::Malformed("truncated NUMERIC data"))?
         .as_chunks::<2>();
 
     let mut text = ArrayString::<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>::new();
     write_numeric_scientific_text(sign == NUMERIC_NEG, weight, digit_groups, &mut text)?;
     let value = text
         .parse::<f32>()
-        .map_err(|error| Error::Decode(format!("invalid NUMERIC text {text:?}: {error}")))?;
+        .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
 
     if value.is_infinite() {
-        return Err(Error::Decode("NUMERIC value overflows f32".to_string()));
+        return Err(ConversionReason::OutOfRange("NUMERIC value overflows f32"));
     }
 
     Ok(value)
@@ -478,7 +478,7 @@ mod tests {
         for ndigits in [0xFFFF, 0x8000] {
             for digits in [&[][..], &[1], &[1; 0x7FFF]] {
                 let error = numeric_to_string(&with_declared_ndigits(ndigits, digits)).unwrap_err();
-                assert!(matches!(error, Error::Decode(_)));
+                assert!(matches!(error, ConversionReason::Malformed(_)));
             }
         }
     }
@@ -490,11 +490,11 @@ mod tests {
                 let bytes = with_declared_ndigits(ndigits, digits);
                 assert!(matches!(
                     numeric_to_f64(&bytes).unwrap_err(),
-                    Error::Decode(_)
+                    ConversionReason::Malformed(_)
                 ));
                 assert!(matches!(
                     numeric_to_f32(&bytes).unwrap_err(),
-                    Error::Decode(_)
+                    ConversionReason::Malformed(_)
                 ));
             }
         }
@@ -517,14 +517,14 @@ mod tests {
     fn numeric_to_float_32768_digit_groups() {
         let mut overflowing = with_declared_ndigits(0x8000, &[9999; 0x8000]);
         overflowing[2..4].copy_from_slice(&i16::MAX.to_be_bytes());
-        assert_eq!(
-            numeric_to_f64(&overflowing).unwrap_err().to_string(),
-            Error::Decode("NUMERIC value overflows f64".to_string()).to_string()
-        );
-        assert_eq!(
-            numeric_to_f32(&overflowing).unwrap_err().to_string(),
-            Error::Decode("NUMERIC value overflows f32".to_string()).to_string()
-        );
+        assert!(matches!(
+            numeric_to_f64(&overflowing).unwrap_err(),
+            ConversionReason::OutOfRange("NUMERIC value overflows f64")
+        ));
+        assert!(matches!(
+            numeric_to_f32(&overflowing).unwrap_err(),
+            ConversionReason::OutOfRange("NUMERIC value overflows f32")
+        ));
 
         let mut digits = [0; 0x8000];
         digits[0] = 12;
@@ -681,14 +681,14 @@ mod tests {
     fn numeric_to_float_overflow_with_zero_digit_group() {
         for sign in [0x0000, 0x4000] {
             let bytes = make_numeric(3, 100, sign, 0, &[1, 0, 1]);
-            assert_eq!(
-                numeric_to_f64(&bytes).unwrap_err().to_string(),
-                Error::Decode("NUMERIC value overflows f64".to_string()).to_string()
-            );
-            assert_eq!(
-                numeric_to_f32(&bytes).unwrap_err().to_string(),
-                Error::Decode("NUMERIC value overflows f32".to_string()).to_string()
-            );
+            assert!(matches!(
+                numeric_to_f64(&bytes).unwrap_err(),
+                ConversionReason::OutOfRange("NUMERIC value overflows f64")
+            ));
+            assert!(matches!(
+                numeric_to_f32(&bytes).unwrap_err(),
+                ConversionReason::OutOfRange("NUMERIC value overflows f32")
+            ));
         }
     }
 
@@ -787,11 +787,11 @@ mod tests {
                 let bytes = make_numeric(digits.len() as i16, 0, sign, 0, digits);
                 assert!(matches!(
                     numeric_to_f64(&bytes).unwrap_err(),
-                    Error::Decode(_)
+                    ConversionReason::Malformed(_)
                 ));
                 assert!(matches!(
                     numeric_to_f32(&bytes).unwrap_err(),
-                    Error::Decode(_)
+                    ConversionReason::Malformed(_)
                 ));
             }
         }

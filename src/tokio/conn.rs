@@ -21,15 +21,15 @@ use crate::protocol::backend::{BackendKeyData, RawMessage};
 use crate::protocol::frontend::write_terminate;
 use crate::protocol::types::TransactionStatus;
 use crate::reported_parameters::ReportedParameters;
-use crate::state::StateMachine;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
 use crate::state::extended::{
     BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
+use crate::state::{StateMachine, merge_handler_error};
 use crate::statement::{IntoStatement, StatementRef};
-use crate::type_registry::{CatalogPgType, TypeNames};
+use crate::type_registry::{CatalogRow, TypeNames};
 
 use super::stream::Stream;
 
@@ -66,13 +66,13 @@ impl Conn {
             #[cfg(not(unix))]
             {
                 let _ = socket_path;
-                return Err(Error::Unsupported(
+                return Err(Error::InvalidOpts(
                     "Unix sockets are not supported on this platform".into(),
                 ));
             }
         } else {
             if opts.host.is_empty() {
-                return Err(Error::InvalidUsage("host is empty".into()));
+                return Err(Error::InvalidOpts("host is empty".into()));
             }
             let addr = format!("{}:{}", opts.host, opts.port);
             let tcp = TcpStream::connect(&addr).await?;
@@ -133,7 +133,7 @@ impl Conn {
                     }
                     #[cfg(not(feature = "tokio-tls"))]
                     {
-                        return Err(Error::Unsupported(
+                        return Err(Error::ProtocolBug(
                             "TLS requested but tokio-tls feature not enabled".into(),
                         ));
                     }
@@ -142,7 +142,9 @@ impl Conn {
                     let scram_step = state_machine.take_scram_step()?;
                     let scram_step = tokio::task::spawn_blocking(move || scram_step.run())
                         .await
-                        .map_err(|e| Error::LibraryBug(format!("SCRAM step task failed: {e}")))??;
+                        .map_err(|e| {
+                            Error::ProtocolBug(format!("SCRAM step task failed: {e}"))
+                        })??;
                     state_machine.finish_scram_step(scram_step);
                 }
                 #[cfg(feature = "auth-gss")]
@@ -150,7 +152,7 @@ impl Conn {
                     let gss_step = state_machine.take_gss_step()?;
                     let gss_step = tokio::task::spawn_blocking(move || gss_step.run())
                         .await
-                        .map_err(|e| Error::LibraryBug(format!("GSS step task failed: {e}")))??;
+                        .map_err(|e| Error::ProtocolBug(format!("GSS step task failed: {e}")))??;
                     state_machine.finish_gss_step(gss_step);
                 }
                 Action::HandleAsyncMessageAndReadMessage(_) => {
@@ -160,13 +162,13 @@ impl Conn {
                         .await?;
                 }
                 Action::NonFatalError(_) => {
-                    return Err(Error::LibraryBug(
+                    return Err(Error::ProtocolBug(
                         "unexpected server error during connection startup".into(),
                     ));
                 }
                 Action::ReadyForQuery(transaction_status) => break transaction_status,
                 Action::Finished => {
-                    return Err(Error::LibraryBug(
+                    return Err(Error::ProtocolBug(
                         "Unexpected Finished in connection state machine".into(),
                     ));
                 }
@@ -331,16 +333,16 @@ impl Conn {
     }
 
     pub async fn load_all_types(&mut self) -> Result<TypeRegistry> {
-        let catalog_types: Vec<CatalogPgType> =
+        let catalog_rows: Vec<CatalogRow> =
             self.exec_collect(TypeRegistry::LOAD_ALL_SQL, ()).await?;
-        Ok(TypeRegistry::from_catalog(catalog_types))
+        TypeRegistry::from_catalog(catalog_rows)
     }
 
     pub async fn load_types(&mut self, names: &[&str]) -> Result<TypeRegistry> {
-        let catalog_types: Vec<CatalogPgType> = self
+        let catalog_rows: Vec<CatalogRow> = self
             .exec_collect(TypeRegistry::LOAD_NAMED_SQL, (TypeNames(names),))
             .await?;
-        Ok(TypeRegistry::from_catalog(catalog_types))
+        TypeRegistry::from_catalog(catalog_rows)
     }
 
     /// Set the async message handler.
@@ -405,7 +407,7 @@ impl Conn {
 
             match action {
                 Action::WriteAndReadByte => {
-                    return Err(Error::LibraryBug(
+                    return Err(Error::ProtocolBug(
                         "Unexpected WriteAndReadByte in query state machine".into(),
                     ));
                 }
@@ -422,18 +424,18 @@ impl Conn {
                     conn.stream.read_message(&mut conn.buffer_set, None).await?;
                 }
                 Action::TlsHandshake => {
-                    return Err(Error::LibraryBug(
+                    return Err(Error::ProtocolBug(
                         "Unexpected TlsHandshake in query state machine".into(),
                     ));
                 }
                 Action::ScramStep => {
-                    return Err(Error::LibraryBug(
+                    return Err(Error::ProtocolBug(
                         "Unexpected ScramStep in query state machine".into(),
                     ));
                 }
                 #[cfg(feature = "auth-gss")]
                 Action::GssStep => {
-                    return Err(Error::LibraryBug(
+                    return Err(Error::ProtocolBug(
                         "Unexpected GssStep in query state machine".into(),
                     ));
                 }
@@ -463,7 +465,11 @@ impl Conn {
     }
 
     /// Execute a simple query with a handler.
-    pub async fn query<H: SimpleHandler>(&mut self, sql: &str, handler: &mut H) -> Result<()> {
+    pub async fn query<H: SimpleHandler>(
+        &mut self,
+        sql: &str,
+        handler: &mut H,
+    ) -> std::result::Result<(), H::Error> {
         let mut state_machine = SimpleQueryStateMachine::new(handler, &mut self.buffer_set, sql)?;
         let result = timeout(self.query_timeout, self.drive(&mut state_machine)).await;
         if let Err(e) = &result
@@ -471,7 +477,7 @@ impl Conn {
         {
             self.is_broken = true;
         }
-        result
+        merge_handler_error(result, state_machine.take_handler_error())
     }
 
     /// Execute a simple query and discard results.
@@ -508,22 +514,19 @@ impl Conn {
     /// ```ignore
     /// conn.query_foreach("SELECT id, name FROM users", |row: (i32, String)| {
     ///     println!("{}: {}", row.0, row.1);
-    ///     Ok(())
+    ///     Ok::<_, Error>(())
     /// }).await?;
     /// ```
     ///
     /// The closure can return an error to stop iteration early.
-    pub async fn query_foreach<
+    pub async fn query_foreach<T, F, E>(&mut self, sql: &str, f: F) -> Result<()>
+    where
         T: for<'a> crate::conversion::FromRow<'a>,
-        F: FnMut(T) -> Result<()>,
-    >(
-        &mut self,
-        sql: &str,
-        f: F,
-    ) -> Result<()> {
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        F: FnMut(T) -> std::result::Result<(), E>,
+    {
         let mut handler = crate::handler::ForEachHandler::<T, F>::new(f);
-        self.query(sql, &mut handler).await?;
-        Ok(())
+        self.query(sql, &mut handler).await
     }
 
     /// Close the connection gracefully.
@@ -635,7 +638,7 @@ impl Conn {
         self.drive(&mut state_machine).await?;
         state_machine
             .take_prepared_statement()
-            .ok_or_else(|| Error::LibraryBug("No prepared statement".into()))
+            .ok_or_else(|| Error::ProtocolBug("No prepared statement".into()))
     }
 
     /// Execute a statement with a handler.
@@ -648,35 +651,21 @@ impl Conn {
         statement: S,
         params: P,
         handler: &mut H,
-    ) -> Result<()> {
-        let result = timeout(
-            self.query_timeout,
-            self.exec_inner(&statement, &params, handler),
-        )
-        .await;
+    ) -> std::result::Result<(), H::Error> {
+        let mut state_machine = ExtendedQueryStateMachine::execute(
+            handler,
+            &mut self.buffer_set,
+            statement.statement_ref(),
+            &params,
+            &self.type_registry,
+        )?;
+        let result = timeout(self.query_timeout, self.drive(&mut state_machine)).await;
         if let Err(e) = &result
             && e.is_connection_broken()
         {
             self.is_broken = true;
         }
-        result
-    }
-
-    async fn exec_inner<S: IntoStatement, P: ToParams, H: ExtendedHandler>(
-        &mut self,
-        statement: &S,
-        params: &P,
-        handler: &mut H,
-    ) -> Result<()> {
-        let mut state_machine = ExtendedQueryStateMachine::execute(
-            handler,
-            &mut self.buffer_set,
-            statement.statement_ref(),
-            params,
-            &self.type_registry,
-        )?;
-
-        self.drive(&mut state_machine).await
+        merge_handler_error(result, state_machine.take_handler_error())
     }
 
     /// Execute a statement and discard results.
@@ -736,25 +725,21 @@ impl Conn {
     /// let stmt = conn.prepare("SELECT id, name FROM users").await?;
     /// conn.exec_foreach(&stmt, (), |row: (i32, String)| {
     ///     println!("{}: {}", row.0, row.1);
-    ///     Ok(())
+    ///     Ok::<_, Error>(())
     /// }).await?;
     /// ```
     ///
     /// The closure can return an error to stop iteration early.
-    pub async fn exec_foreach<
+    pub async fn exec_foreach<T, S, P, F, E>(&mut self, statement: S, params: P, f: F) -> Result<()>
+    where
         T: for<'a> crate::conversion::FromRow<'a>,
         S: IntoStatement,
         P: ToParams,
-        F: FnMut(T) -> Result<()>,
-    >(
-        &mut self,
-        statement: S,
-        params: P,
-        f: F,
-    ) -> Result<()> {
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        F: FnMut(T) -> std::result::Result<(), E>,
+    {
         let mut handler = crate::handler::ForEachHandler::<T, F>::new(f);
-        self.exec(statement, params, &mut handler).await?;
-        Ok(())
+        self.exec(statement, params, &mut handler).await
     }
 
     /// Execute a statement with multiple parameter sets in a batch.
@@ -1050,7 +1035,7 @@ impl Conn {
                     return Err(error);
                 }
                 _ => {
-                    return Err(Error::LibraryBug(format!(
+                    return Err(Error::ProtocolBug(format!(
                         "Expected CloseComplete or ErrorResponse, got '{}'",
                         type_byte as char
                     )));
@@ -1143,15 +1128,15 @@ impl Conn {
     }
 }
 
-pub(crate) async fn timeout<T>(
+pub(crate) async fn timeout<T, E: From<Error>>(
     duration: Option<Duration>,
-    future: impl Future<Output = Result<T>>,
-) -> Result<T> {
+    future: impl Future<Output = std::result::Result<T, E>>,
+) -> std::result::Result<T, E> {
     let Some(duration) = duration else {
         return future.await;
     };
     match tokio::time::timeout(duration, future).await {
         Ok(result) => result,
-        Err(_elapsed) => Err(Error::Io(std::io::ErrorKind::TimedOut.into())),
+        Err(_elapsed) => Err(Error::Network(std::io::ErrorKind::TimedOut.into()).into()),
     }
 }

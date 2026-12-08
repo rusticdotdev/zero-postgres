@@ -6,6 +6,7 @@ use crate::conversion::FromRow;
 use crate::error::Result;
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
 use crate::state::extended::{ExecutePortalStateMachine, SyncStateMachine};
+use crate::state::merge_handler_error;
 
 use super::Conn;
 use super::conn::timeout;
@@ -66,12 +67,16 @@ impl<'tx> NamedPortal<'tx> {
         conn: &mut Conn,
         max_rows: u32,
         handler: &mut H,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), H::Error> {
         let mut state_machine =
             ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, &self.name, max_rows)?;
-        timeout(conn.query_timeout, conn.drive(&mut state_machine)).await?;
-        self.complete = !state_machine.into_result()?;
-        Ok(())
+        let result = timeout(conn.query_timeout, conn.drive(&mut state_machine)).await;
+        let handler_error = state_machine.take_handler_error();
+        let library_result = result.and_then(|()| state_machine.into_result());
+        if let Ok(has_more) = library_result {
+            self.complete = !has_more;
+        }
+        merge_handler_error(library_result.map(|_| ()), handler_error)
     }
 
     /// Execute the portal and collect typed rows.
@@ -90,12 +95,17 @@ impl<'tx> NamedPortal<'tx> {
     /// Execute the portal and call a closure for each row.
     ///
     /// Fetches up to `max_rows` rows. Pass 0 to fetch all remaining rows.
-    pub async fn exec_foreach<T: for<'a> FromRow<'a>, F: FnMut(T) -> Result<()>>(
+    pub async fn exec_foreach<T, F, E>(
         &mut self,
         conn: &mut Conn,
         max_rows: u32,
         f: F,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        T: for<'a> FromRow<'a>,
+        F: FnMut(T) -> std::result::Result<(), E>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let mut handler = ForEachHandler::<T, F>::new(f);
         self.exec(conn, max_rows, &mut handler).await
     }

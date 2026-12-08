@@ -4,12 +4,12 @@ mod tests;
 
 use arrayvec::ArrayVec;
 
-use crate::error::{Error, Result};
+use crate::error::{ConversionReason, Error, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::PgTypeKind;
 
 use super::range::fill_length_prefix;
-use super::{FromWireValue, ToWireValue, TypeRegistry, type_mismatch_of};
+use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const MAX_DIMENSIONS: usize = 6;
 
@@ -21,7 +21,7 @@ pub struct PgArray<T> {
 }
 
 impl<T> PgArray<T> {
-    pub fn new(shape: &[usize], start_indices: &[i32], elements: Vec<T>) -> Result<Self> {
+    pub fn new(shape: &[usize], start_indices: &[i32], elements: Vec<T>) -> Result<Self, Error> {
         let ndim = shape.len();
         let shape = ArrayVec::try_from(shape).map_err(|_unhelpful_err| {
             Error::InvalidUsage(format!(
@@ -154,12 +154,7 @@ fn encode_header_and_elements<T: ToWireValue>(
     element_oid: Oid,
     buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Result<()> {
-    if element_oid == oid::NUMERIC {
-        return Err(Error::Encode(
-            "numeric array is not supported, because numeric elements are encoded as text".into(),
-        ));
-    }
+) -> Result<(), ValueEncodeError> {
     buf.extend_from_slice(&(array.shape.len() as i32).to_be_bytes());
     let has_null_position = buf.len();
     buf.extend_from_slice(&0_i32.to_be_bytes());
@@ -187,11 +182,25 @@ impl<T: ToWireValue> ToWireValue for PgArray<T> {
         array_oid_for_element(T::natural_oid(types)?)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
-        let Some(element_oid) = element_oid_of_array(target_oid)
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
+        let element_oid = match element_oid_of_array(target_oid)
             .or_else(|| element_oid_of_registered_array(target_oid, types))
-        else {
-            return Err(type_mismatch_of::<Self>(target_oid, types));
+        {
+            Some(oid::NUMERIC) => {
+                return Err(ValueEncodeError::new::<Self>(
+                    target_oid,
+                    ConversionReason::TypeMismatch(
+                        "numeric array is not supported, because numeric elements are encoded as text",
+                    ),
+                ));
+            }
+            None => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
+            Some(element_oid) => element_oid,
         };
         let length_position = buf.len();
         buf.extend_from_slice(&0_i32.to_be_bytes());
@@ -206,10 +215,10 @@ impl<T: ToWireValue> ToWireValue for PgArray<T> {
 
 // ─── Decoding ────────────────────────────────────────────────────────────────
 
-fn take_4_bytes(unread: &mut &[u8]) -> Result<[u8; 4]> {
+fn take_4_bytes(unread: &mut &[u8]) -> Result<[u8; 4], ConversionReason> {
     let (taken, rest) = unread
         .split_first_chunk::<4>()
-        .ok_or_else(|| Error::Decode("array is truncated".into()))?;
+        .ok_or_else(|| ConversionReason::Malformed("array is truncated"))?;
     *unread = rest;
     Ok(*taken)
 }
@@ -218,60 +227,62 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(
     oid: Oid,
     bytes: &'a [u8],
     types: &TypeRegistry,
-) -> Result<PgArray<T>> {
+) -> Result<PgArray<T>, ValueDecodeError> {
+    let malformed = |message: &'static str| ValueDecodeError::malformed::<PgArray<T>>(oid, message);
+    let truncated = |reason| ValueDecodeError::new::<PgArray<T>>(oid, reason);
     let expected_element_oid = element_oid_of_array(oid)
         .or_else(|| element_oid_of_registered_array(oid, types))
-        .ok_or_else(|| Error::Decode(format!("cannot decode oid {} as array", oid)))?;
+        .ok_or_else(|| ValueDecodeError::type_mismatch::<PgArray<T>>(oid))?;
     let mut unread = bytes;
-    let ndim = usize::try_from(i32::from_be_bytes(take_4_bytes(&mut unread)?))
-        .ok()
-        .filter(|ndim| *ndim <= MAX_DIMENSIONS)
-        .ok_or_else(|| Error::Decode("array has an invalid number of dimensions".into()))?;
-    let _has_null = take_4_bytes(&mut unread)?;
-    let element_oid = Oid::from_be_bytes(take_4_bytes(&mut unread)?);
+    let ndim = usize::try_from(i32::from_be_bytes(
+        take_4_bytes(&mut unread).map_err(truncated)?,
+    ))
+    .ok()
+    .filter(|ndim| *ndim <= MAX_DIMENSIONS)
+    .ok_or_else(|| malformed("array has an invalid number of dimensions"))?;
+    let _has_null = take_4_bytes(&mut unread).map_err(truncated)?;
+    let element_oid = Oid::from_be_bytes(take_4_bytes(&mut unread).map_err(truncated)?);
     if element_oid != expected_element_oid {
-        return Err(Error::Decode(format!(
-            "array of oid {} has elements of oid {}, but oid {} is expected",
-            oid, element_oid, expected_element_oid
-        )));
+        return Err(malformed("array elements have an unexpected oid"));
     }
 
     let mut shape = ArrayVec::new();
     let mut start_indices = ArrayVec::new();
     let mut element_count = usize::from(ndim != 0);
     for _ in 0..ndim {
-        let axis_length = usize::try_from(i32::from_be_bytes(take_4_bytes(&mut unread)?))
-            .map_err(|_unhelpful_err| Error::Decode("array has a negative dimension".into()))?;
+        let axis_length = usize::try_from(i32::from_be_bytes(
+            take_4_bytes(&mut unread).map_err(truncated)?,
+        ))
+        .map_err(|_unhelpful_err| malformed("array has a negative dimension"))?;
         shape.push(axis_length);
-        start_indices.push(i32::from_be_bytes(take_4_bytes(&mut unread)?));
+        start_indices.push(i32::from_be_bytes(
+            take_4_bytes(&mut unread).map_err(truncated)?,
+        ));
         element_count = element_count
             .checked_mul(axis_length)
-            .ok_or_else(|| Error::Decode("array dimensions multiply beyond usize".into()))?;
+            .ok_or_else(|| malformed("array dimensions multiply beyond usize"))?;
     }
     if element_count > unread.len() / 4 {
-        return Err(Error::Decode("array is truncated".into()));
+        return Err(malformed("array is truncated"));
     }
 
     let mut elements = Vec::with_capacity(element_count);
     for _ in 0..element_count {
-        let length = i32::from_be_bytes(take_4_bytes(&mut unread)?);
+        let length = i32::from_be_bytes(take_4_bytes(&mut unread).map_err(truncated)?);
         let element = if length == -1 {
-            T::from_null()?
+            T::from_null(element_oid)?
         } else {
             let (value, rest) = usize::try_from(length)
                 .ok()
                 .and_then(|length| unread.split_at_checked(length))
-                .ok_or_else(|| Error::Decode("array element is truncated".into()))?;
+                .ok_or_else(|| malformed("array element is truncated"))?;
             unread = rest;
             T::from_binary(element_oid, value, types)?
         };
         elements.push(element);
     }
     if !unread.is_empty() {
-        return Err(Error::Decode(format!(
-            "array has {} trailing bytes",
-            unread.len()
-        )));
+        return Err(malformed("array has trailing bytes"));
     }
     Ok(PgArray {
         shape,
@@ -280,45 +291,52 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(
     })
 }
 
-fn take_start_indices_from_text(unread: &mut &[u8]) -> Result<([i32; MAX_DIMENSIONS], usize)> {
+fn take_start_indices_from_text(
+    unread: &mut &[u8],
+) -> Result<([i32; MAX_DIMENSIONS], usize), ConversionReason> {
+    let malformed = |message: &'static str| ConversionReason::Malformed(message);
     let mut start_indices = [0; MAX_DIMENSIONS];
     let mut start_index_count = 0;
     while let Some(after_bracket) = unread.strip_prefix(b"[") {
         let (start_index, rest) = memchr::memchr(b':', after_bracket)
             .and_then(|colon| after_bracket.split_at_checked(colon))
-            .ok_or_else(|| Error::Decode("array bounds have no colon".into()))?;
+            .ok_or_else(|| malformed("array bounds have no colon"))?;
         let stored = start_indices
             .get_mut(start_index_count)
-            .ok_or_else(|| Error::Decode("array has too many dimensions".into()))?;
+            .ok_or_else(|| malformed("array has too many dimensions"))?;
         *stored = core::str::from_utf8(start_index)
             .ok()
             .and_then(|start_index| start_index.parse().ok())
-            .ok_or_else(|| Error::Decode("array start index is not an integer".into()))?;
+            .ok_or_else(|| malformed("array start index is not an integer"))?;
         start_index_count += 1;
         *unread = memchr::memchr(b']', rest)
             .and_then(|closing_bracket| rest.get(closing_bracket + 1..))
-            .ok_or_else(|| Error::Decode("array bounds have no closing bracket".into()))?;
+            .ok_or_else(|| malformed("array bounds have no closing bracket"))?;
     }
     if start_index_count != 0 {
         *unread = unread
             .strip_prefix(b"=")
-            .ok_or_else(|| Error::Decode("array bounds are not followed by =".into()))?;
+            .ok_or_else(|| malformed("array bounds are not followed by ="))?;
     }
     Ok((start_indices, start_index_count))
 }
 
 fn take_element_from_text<'a, T: FromWireValue<'a>>(
+    oid: Oid,
     element_oid: Oid,
     unread: &mut &'a [u8],
     types: &TypeRegistry,
-) -> Result<T> {
+) -> Result<T, ValueDecodeError> {
     if let Some(quoted) = unread.strip_prefix(b"\"") {
         let (value, rest) = memchr::memchr(b'"', quoted)
             .and_then(|closing_quote| quoted.split_at_checked(closing_quote))
-            .ok_or_else(|| Error::Decode("array element has no closing quote".into()))?;
+            .ok_or_else(|| {
+                ValueDecodeError::malformed::<PgArray<T>>(oid, "array element has no closing quote")
+            })?;
         if memchr::memchr(b'\\', value).is_some() {
-            return Err(Error::Decode(
-                "array element with an escaped character is not supported".into(),
+            return Err(ValueDecodeError::malformed::<PgArray<T>>(
+                oid,
+                "array element with an escaped character is not supported",
             ));
         }
         *unread = rest.get(1..).unwrap_or_default();
@@ -328,7 +346,7 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
         unread.split_at(memchr::memchr2(b',', b'}', unread).unwrap_or(unread.len()));
     *unread = rest;
     if value.eq_ignore_ascii_case(b"NULL") {
-        T::from_null()
+        T::from_null(element_oid)
     } else {
         T::from_text(element_oid, value, types)
     }
@@ -338,12 +356,14 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
     oid: Oid,
     text: &'a [u8],
     types: &TypeRegistry,
-) -> Result<PgArray<T>> {
+) -> Result<PgArray<T>, ValueDecodeError> {
+    let malformed = |message: &'static str| ValueDecodeError::malformed::<PgArray<T>>(oid, message);
     let element_oid = element_oid_of_array(oid)
         .or_else(|| element_oid_of_registered_array(oid, types))
-        .ok_or_else(|| Error::Decode(format!("cannot decode oid {} as array", oid)))?;
+        .ok_or_else(|| ValueDecodeError::type_mismatch::<PgArray<T>>(oid))?;
     let mut unread = text;
-    let (mut start_indices, start_index_count) = take_start_indices_from_text(&mut unread)?;
+    let (mut start_indices, start_index_count) = take_start_indices_from_text(&mut unread)
+        .map_err(|reason| ValueDecodeError::new::<PgArray<T>>(oid, reason))?;
 
     let mut ndim = 0;
     let mut depth = 0;
@@ -356,7 +376,7 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
             Some((b'{', rest)) => {
                 *item_counts
                     .get_mut(depth)
-                    .ok_or_else(|| Error::Decode("array has too many dimensions".into()))? = 0;
+                    .ok_or_else(|| malformed("array has too many dimensions"))? = 0;
                 depth += 1;
                 ndim = ndim.max(depth);
                 unread = rest;
@@ -364,13 +384,13 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
             Some((b'}', rest)) => {
                 depth = depth
                     .checked_sub(1)
-                    .ok_or_else(|| Error::Decode("array has an unmatched }".into()))?;
+                    .ok_or_else(|| malformed("array has an unmatched }"))?;
                 let item_count = item_counts.get(depth).copied().unwrap_or_default();
                 if let (Some(axis_length), Some(is_known)) =
                     (shape.get_mut(depth), axis_length_is_known.get_mut(depth))
                 {
                     if *is_known && *axis_length != item_count {
-                        return Err(Error::Decode("array is not rectangular".into()));
+                        return Err(malformed("array is not rectangular"));
                     }
                     *axis_length = item_count;
                     *is_known = true;
@@ -388,18 +408,20 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
                 let item_count = depth
                     .checked_sub(1)
                     .and_then(|element_depth| item_counts.get_mut(element_depth))
-                    .ok_or_else(|| Error::Decode("array has no opening {".into()))?;
+                    .ok_or_else(|| malformed("array has no opening {"))?;
                 *item_count += 1;
-                elements.push(take_element_from_text(element_oid, &mut unread, types)?);
+                elements.push(take_element_from_text(
+                    oid,
+                    element_oid,
+                    &mut unread,
+                    types,
+                )?);
             }
-            None => return Err(Error::Decode("array has no closing }".into())),
+            None => return Err(malformed("array has no closing }")),
         }
     }
     if !unread.is_empty() {
-        return Err(Error::Decode(format!(
-            "array has {} trailing bytes",
-            unread.len()
-        )));
+        return Err(malformed("array has trailing bytes"));
     }
 
     if elements.is_empty() {
@@ -414,9 +436,7 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
             *start_index = 1;
         }
     } else if start_index_count != ndim {
-        return Err(Error::Decode(format!(
-            "array has {ndim} dimensions, but {start_index_count} bounds"
-        )));
+        return Err(malformed("array dimensions and bounds differ in number"));
     }
     let mut shape = ArrayVec::from(shape);
     shape.truncate(ndim);
@@ -430,11 +450,19 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
 }
 
 impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgArray<T> {
-    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_text(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         array_from_text(oid, bytes, types)
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         array_from_binary(oid, bytes, types)
     }
 }

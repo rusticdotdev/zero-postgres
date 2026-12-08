@@ -2,34 +2,38 @@
 #[path = "unit_tests.rs"]
 mod tests;
 
-use crate::error::{Error, Result};
+use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
-fn decode_void(oid: Oid, bytes: &[u8]) -> Result<()> {
+fn decode_void(oid: Oid, bytes: &[u8]) -> Result<(), ValueDecodeError> {
     if oid != oid::VOID {
-        return Err(Error::Decode(format!("cannot decode oid {} as ()", oid)));
+        return Err(ValueDecodeError::type_mismatch::<()>(oid));
     }
     if !bytes.is_empty() {
-        return Err(Error::Decode(format!(
-            "invalid void length: {}",
-            bytes.len()
-        )));
+        return Err(ValueDecodeError::malformed::<()>(
+            oid,
+            "invalid void length",
+        ));
     }
     Ok(())
 }
 
 impl FromWireValue<'_> for () {
-    fn from_null() -> Result<Self> {
+    fn from_null(_oid: Oid) -> Result<Self, ValueDecodeError> {
         Ok(())
     }
 
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         decode_void(oid, bytes)
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         decode_void(oid, bytes)
     }
 }
@@ -39,13 +43,18 @@ impl ToWireValue for () {
         Some(oid::VOID)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::VOID => {
                 buf.extend_from_slice(&0_i32.to_be_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::VOID, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }

@@ -1,16 +1,23 @@
 //! Error types for zero-postgres.
 
-use std::collections::HashMap;
+#[cfg(test)]
+#[path = "error_tests.rs"]
+mod tests;
+
+use core::ops::Range;
+
 use thiserror::Error;
+
+use crate::protocol::types::Oid;
 
 /// Result type for zero-postgres operations.
 pub type Result<T> = core::result::Result<T, Error>;
 
 /// PostgreSQL error field type codes.
-pub mod field_type {
+pub mod field_code {
     pub const SEVERITY: u8 = b'S';
     pub const SEVERITY_V: u8 = b'V';
-    pub const CODE: u8 = b'C';
+    pub const SQLSTATE_CODE: u8 = b'C';
     pub const MESSAGE: u8 = b'M';
     pub const DETAIL: u8 = b'D';
     pub const HINT: u8 = b'H';
@@ -28,125 +35,211 @@ pub mod field_type {
     pub const ROUTINE: u8 = b'R';
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Fatal,
+    Panic,
+    Warning,
+    Notice,
+    Debug,
+    Info,
+    Log,
+}
+
+impl Severity {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "ERROR" => Some(Self::Error),
+            "FATAL" => Some(Self::Fatal),
+            "PANIC" => Some(Self::Panic),
+            "WARNING" => Some(Self::Warning),
+            "NOTICE" => Some(Self::Notice),
+            "DEBUG" => Some(Self::Debug),
+            "INFO" => Some(Self::Info),
+            "LOG" => Some(Self::Log),
+            _ => None,
+        }
+    }
+}
+
 /// PostgreSQL server error/notice message.
 #[derive(Debug, Clone)]
-pub struct ServerError(pub(crate) HashMap<u8, String>);
+pub struct ServerError {
+    severity: Severity,
+    sqlstate_code: [u8; 5],
+    severity_localized: Range<u32>,
+    message: Range<u32>,
+    payload: Box<str>,
+}
+
+fn range_in_payload(start: usize, value: &str) -> Result<Range<u32>> {
+    let too_large =
+        |_error| Error::ProtocolBug("error or notice response is too large".to_string());
+    let end = u32::try_from(start + value.len()).map_err(too_large)?;
+    let start = u32::try_from(start).map_err(too_large)?;
+    Ok(start..end)
+}
 
 impl ServerError {
-    /// Create from a HashMap of field codes to values.
-    pub fn new(fields: HashMap<u8, String>) -> Self {
-        Self(fields)
+    pub(crate) fn parse(payload: &[u8]) -> Result<Self> {
+        let payload = simdutf8::compat::from_utf8(payload).map_err(|e| {
+            Error::ProtocolBug(format!("error or notice response: invalid UTF-8: {e}"))
+        })?;
+        let missing = |field: &str| {
+            Error::ProtocolBug(format!("error or notice response has no {field} field"))
+        };
+
+        let mut severity = None;
+        let mut sqlstate_code = None;
+        let mut severity_localized = None;
+        let mut message = None;
+        let mut offset = 0;
+        for field in payload.split('\0') {
+            let mut chars = field.chars();
+            let Some(code) = chars.next() else {
+                break;
+            };
+            let value = chars.as_str();
+            let value_start = offset + code.len_utf8();
+            match u8::try_from(code) {
+                Ok(field_code::SEVERITY) if severity_localized.is_none() => {
+                    severity_localized = Some(range_in_payload(value_start, value)?);
+                }
+                Ok(field_code::SEVERITY_V) if severity.is_none() => {
+                    severity = Some(Severity::parse(value).ok_or_else(|| {
+                        Error::ProtocolBug(format!("unknown severity: {value:?}"))
+                    })?);
+                }
+                Ok(field_code::SQLSTATE_CODE) if sqlstate_code.is_none() => {
+                    sqlstate_code =
+                        Some(<[u8; 5]>::try_from(value.as_bytes()).map_err(|_error| {
+                            Error::ProtocolBug(format!("invalid SQLSTATE code: {value:?}"))
+                        })?);
+                }
+                Ok(field_code::MESSAGE) if message.is_none() => {
+                    message = Some(range_in_payload(value_start, value)?);
+                }
+                _ => {}
+            }
+            offset += field.len() + 1;
+        }
+
+        Ok(Self {
+            severity: severity.ok_or_else(|| missing("non-localized severity"))?,
+            sqlstate_code: sqlstate_code.ok_or_else(|| missing("SQLSTATE code"))?,
+            severity_localized: severity_localized.ok_or_else(|| missing("severity"))?,
+            message: message.ok_or_else(|| missing("message"))?,
+            payload: Box::from(payload),
+        })
+    }
+
+    fn payload_slice(&self, range: &Range<u32>) -> &str {
+        self.payload
+            .get(range.start as usize..range.end as usize)
+            .unwrap_or_default()
     }
 
     // Always present (PostgreSQL 9.6+)
 
     /// Severity (localized): ERROR, FATAL, PANIC, WARNING, NOTICE, DEBUG, INFO, LOG
     pub fn severity_localized(&self) -> &str {
-        self.0
-            .get(&field_type::SEVERITY)
-            .map(|s| s.as_str())
-            .unwrap_or_default()
+        self.payload_slice(&self.severity_localized)
     }
 
     /// Severity (non-localized, never translated)
-    pub fn severity_english(&self) -> &str {
-        self.0
-            .get(&field_type::SEVERITY_V)
-            .map(|s| s.as_str())
-            .unwrap_or_default()
+    pub fn severity(&self) -> Severity {
+        self.severity
     }
 
     /// SQLSTATE error code (5 characters)
-    pub fn code(&self) -> &str {
-        self.0
-            .get(&field_type::CODE)
-            .map(|s| s.as_str())
-            .unwrap_or_default()
+    pub fn sqlstate_code(&self) -> &str {
+        core::str::from_utf8(&self.sqlstate_code).unwrap_or_default()
     }
 
     /// Primary error message
     pub fn message(&self) -> &str {
-        self.0
-            .get(&field_type::MESSAGE)
-            .map(|s| s.as_str())
-            .unwrap_or_default()
+        self.payload_slice(&self.message)
     }
 
     // Optional fields
 
     /// Detailed error explanation
     pub fn detail(&self) -> Option<&str> {
-        self.0.get(&field_type::DETAIL).map(|s| s.as_str())
+        self.get(field_code::DETAIL)
     }
 
     /// Suggestion for fixing the error
     pub fn hint(&self) -> Option<&str> {
-        self.0.get(&field_type::HINT).map(|s| s.as_str())
+        self.get(field_code::HINT)
     }
 
     /// Cursor position in query string (1-based)
     pub fn position(&self) -> Option<u32> {
-        self.0.get(&field_type::POSITION)?.parse().ok()
+        self.get(field_code::POSITION)?.parse().ok()
     }
 
     /// Position in internal query
     pub fn internal_position(&self) -> Option<u32> {
-        self.0.get(&field_type::INTERNAL_POSITION)?.parse().ok()
+        self.get(field_code::INTERNAL_POSITION)?.parse().ok()
     }
 
     /// Failed internal command text
     pub fn internal_query(&self) -> Option<&str> {
-        self.0.get(&field_type::INTERNAL_QUERY).map(|s| s.as_str())
+        self.get(field_code::INTERNAL_QUERY)
     }
 
     /// Context/stack trace
     pub fn where_(&self) -> Option<&str> {
-        self.0.get(&field_type::WHERE).map(|s| s.as_str())
+        self.get(field_code::WHERE)
     }
 
     /// Schema name
     pub fn schema(&self) -> Option<&str> {
-        self.0.get(&field_type::SCHEMA).map(|s| s.as_str())
+        self.get(field_code::SCHEMA)
     }
 
     /// Table name
     pub fn table(&self) -> Option<&str> {
-        self.0.get(&field_type::TABLE).map(|s| s.as_str())
+        self.get(field_code::TABLE)
     }
 
     /// Column name
     pub fn column(&self) -> Option<&str> {
-        self.0.get(&field_type::COLUMN).map(|s| s.as_str())
+        self.get(field_code::COLUMN)
     }
 
     /// Data type name
     pub fn data_type(&self) -> Option<&str> {
-        self.0.get(&field_type::DATA_TYPE).map(|s| s.as_str())
+        self.get(field_code::DATA_TYPE)
     }
 
     /// Constraint name
     pub fn constraint(&self) -> Option<&str> {
-        self.0.get(&field_type::CONSTRAINT).map(|s| s.as_str())
+        self.get(field_code::CONSTRAINT)
     }
 
     /// Source file name
     pub fn file(&self) -> Option<&str> {
-        self.0.get(&field_type::FILE).map(|s| s.as_str())
+        self.get(field_code::FILE)
     }
 
     /// Source line number
     pub fn line(&self) -> Option<u32> {
-        self.0.get(&field_type::LINE)?.parse().ok()
+        self.get(field_code::LINE)?.parse().ok()
     }
 
     /// Source routine name
     pub fn routine(&self) -> Option<&str> {
-        self.0.get(&field_type::ROUTINE).map(|s| s.as_str())
+        self.get(field_code::ROUTINE)
     }
 
     /// Get a field by its type code.
-    pub fn get(&self, field_type: u8) -> Option<&str> {
-        self.0.get(&field_type).map(|s| s.as_str())
+    pub fn get(&self, field_code: u8) -> Option<&str> {
+        self.payload
+            .split('\0')
+            .take_while(|field| !field.is_empty())
+            .find_map(|field| field.strip_prefix(char::from(field_code)))
     }
 }
 
@@ -157,7 +250,7 @@ impl std::fmt::Display for ServerError {
             "{}: {} (SQLSTATE {})",
             self.severity_localized(),
             self.message(),
-            self.code()
+            self.sqlstate_code()
         )?;
         if let Some(detail) = self.detail() {
             write!(f, "\nDETAIL: {}", detail)?;
@@ -172,77 +265,232 @@ impl std::fmt::Display for ServerError {
 /// Error type for zero-postgres.
 #[derive(Debug, Error)]
 pub enum Error {
-    /// Server error response
-    #[error("PostgreSQL error: {0}")]
-    Server(ServerError),
-
-    /// Protocol error (malformed message, unexpected response, etc.)
-    #[error("Library bug: {0}")]
-    LibraryBug(String),
-
-    /// I/O error
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-
-    /// Authentication failed
-    #[error("Authentication failed: {0}")]
-    Auth(String),
-
-    /// TLS error
-    #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
-    #[error("TLS error: {0}")]
-    Tls(#[from] rustls::Error),
-
-    /// Connection is broken and cannot be reused
-    #[error("Connection is broken")]
-    ConnectionBroken,
-
     /// Invalid usage (e.g., nested transactions)
     #[error("Invalid usage: {0}")]
     InvalidUsage(String),
 
-    /// Unsupported feature
-    #[error("Unsupported: {0}")]
-    Unsupported(String),
+    #[error("Invalid options: {0}")]
+    InvalidOpts(String),
 
-    /// Value decode error
-    #[error("Decode error: {0}")]
-    Decode(String),
-
-    /// Value encode error
     #[error("Encode error: {0}")]
-    Encode(String),
+    Encode(#[from] ParamsEncodeError),
+
+    #[error("Decode error: {0}")]
+    Decode(#[from] RowDecodeError),
+
+    #[error("Pipeline aborted due to an earlier error")]
+    PipelineAborted,
+
+    #[error("PostgreSQL error: {0}")]
+    Server(ServerError),
+
+    #[error("Server inconsistent: {0}")]
+    ServerInconsistent(String),
+
+    #[error("User closure failed: {0}")]
+    UserClosure(Box<dyn std::error::Error + Send + Sync>),
+
+    #[error("Network error: {0}")]
+    Network(#[from] std::io::Error),
+
+    #[error("TLS error: {0}")]
+    Tls(TlsError),
+
+    #[error("Authentication failed on the client side: {0}")]
+    ClientSideAuth(ClientSideAuthError),
+
+    #[error("Incompatible server: {0}")]
+    IncompatibleServer(String),
+
+    /// Protocol error (malformed message, unexpected response, etc.)
+    #[error("Protocol bug: {0}")]
+    ProtocolBug(String),
+
+    /// Connection is broken and cannot be reused
+    #[error("Connection is broken")]
+    ConnectionBroken,
+}
+
+#[derive(Debug, Error)]
+pub enum TlsError {
+    #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+    #[error("handshake failed: {0}")]
+    HandshakeFailed(rustls::Error),
+    #[error("requested but not supported by server")]
+    NotOffered,
+    #[error("{0}")]
+    ChannelBindingUnavailable(String),
+}
+
+#[derive(Debug, Error)]
+pub enum ClientSideAuthError {
+    #[error("{0} required but not provided")]
+    CredentialNotProvided(&'static str),
+    #[error("credential callback failed: {0}")]
+    CredentialCallback(Box<dyn std::error::Error + Send + Sync>),
+    #[error("{0}")]
+    Gss(String),
+    #[error("Server signature verification failed")]
+    ServerSignature,
+    #[error("SCRAM iteration count {0} is outside the allowed range")]
+    ScramIterationCount(u32),
+}
+
+#[derive(Debug, Error)]
+pub enum RowDecodeError {
+    #[error("column {index}: {source}")]
+    Column {
+        index: usize,
+        source: ValueDecodeError,
+    },
+    #[error("{rust_type}: {reason}")]
+    Shape {
+        rust_type: &'static str,
+        reason: String,
+    },
+}
+
+impl RowDecodeError {
+    pub fn shape<T: ?Sized>(reason: impl Into<String>) -> Self {
+        RowDecodeError::Shape {
+            rust_type: core::any::type_name::<T>(),
+            reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("cannot decode oid {oid} as {rust_type}: {reason}")]
+pub struct ValueDecodeError {
+    pub oid: Oid,
+    pub rust_type: &'static str,
+    pub reason: ConversionReason,
+}
+
+impl ValueDecodeError {
+    pub fn new<T: ?Sized>(oid: Oid, reason: ConversionReason) -> Self {
+        ValueDecodeError {
+            oid,
+            rust_type: core::any::type_name::<T>(),
+            reason,
+        }
+    }
+
+    pub fn type_mismatch<T: ?Sized>(oid: Oid) -> Self {
+        Self::new::<T>(oid, ConversionReason::TypeMismatch("type mismatch"))
+    }
+
+    pub fn out_of_range<T: ?Sized>(oid: Oid, description: &'static str) -> Self {
+        Self::new::<T>(oid, ConversionReason::OutOfRange(description))
+    }
+
+    pub fn precision_loss<T: ?Sized>(oid: Oid, description: &'static str) -> Self {
+        Self::new::<T>(oid, ConversionReason::PrecisionLoss(description))
+    }
+
+    pub fn malformed<T: ?Sized>(oid: Oid, description: &'static str) -> Self {
+        Self::new::<T>(oid, ConversionReason::Malformed(description))
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ParamsEncodeError {
+    #[error("parameter ${}: {source}", .index + 1)]
+    Parameter {
+        index: usize,
+        source: ValueEncodeError,
+    },
+    #[error("parameter ${} of type {rust_type} has no natural OID; prepare the statement", .index + 1)]
+    NoNaturalOid {
+        index: usize,
+        rust_type: &'static str,
+    },
+}
+
+impl ParamsEncodeError {
+    pub fn no_natural_oid<T: ?Sized>(index: usize) -> Self {
+        ParamsEncodeError::NoNaturalOid {
+            index,
+            rust_type: core::any::type_name::<T>(),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("cannot encode {rust_type} as oid {target_oid}: {reason}")]
+pub struct ValueEncodeError {
+    pub rust_type: &'static str,
+    pub target_oid: Oid,
+    pub reason: ConversionReason,
+}
+
+impl ValueEncodeError {
+    pub fn new<T: ?Sized>(target_oid: Oid, reason: ConversionReason) -> Self {
+        ValueEncodeError {
+            rust_type: core::any::type_name::<T>(),
+            target_oid,
+            reason,
+        }
+    }
+
+    pub fn type_mismatch<T: ?Sized>(target_oid: Oid) -> Self {
+        Self::new::<T>(target_oid, ConversionReason::TypeMismatch("type mismatch"))
+    }
+
+    pub fn out_of_range<T: ?Sized>(target_oid: Oid, description: &'static str) -> Self {
+        Self::new::<T>(target_oid, ConversionReason::OutOfRange(description))
+    }
+
+    pub fn precision_loss<T: ?Sized>(target_oid: Oid, description: &'static str) -> Self {
+        Self::new::<T>(target_oid, ConversionReason::PrecisionLoss(description))
+    }
+
+    pub fn malformed<T: ?Sized>(target_oid: Oid, description: &'static str) -> Self {
+        Self::new::<T>(target_oid, ConversionReason::Malformed(description))
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ConversionReason {
+    #[error("{0}")]
+    TypeMismatch(&'static str),
+    #[error("unexpected NULL value")]
+    UnexpectedNull,
+    #[error("{0}")]
+    OutOfRange(&'static str),
+    #[error("{0}")]
+    PrecisionLoss(&'static str),
+    #[error("{0}")]
+    Malformed(&'static str),
+    #[error("{0}")]
+    Other(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl Error {
-    /// Create an overflow error when a value cannot be converted to a target type.
-    pub fn overflow(from: &str, to: &str) -> Self {
-        Error::Encode(format!("value overflow: cannot convert {} to {}", from, to))
-    }
-
-    /// Create a type mismatch error when encoding to an incompatible OID.
-    pub fn type_mismatch(value_oid: u32, target_oid: u32) -> Self {
-        Error::Encode(format!(
-            "type mismatch: value has OID {} but target expects OID {}",
-            value_oid, target_oid
-        ))
-    }
-
     /// Returns true if the error indicates the connection is broken and cannot be reused.
-    ///
-    /// Conservative: assumes broken unless the error is known to be safe.
     pub fn is_connection_broken(&self) -> bool {
         match self {
-            Error::Server(err) => matches!(err.severity_english(), "FATAL" | "PANIC"),
-            Error::Decode(_) | Error::Encode(_) | Error::InvalidUsage(_) => false,
-            _ => true,
+            Error::Server(err) => matches!(err.severity(), Severity::Fatal | Severity::Panic),
+            Error::InvalidUsage(_)
+            | Error::Encode(_)
+            | Error::Decode(_)
+            | Error::PipelineAborted
+            | Error::ServerInconsistent(_)
+            | Error::UserClosure(_) => false,
+            Error::InvalidOpts(_)
+            | Error::Network(_)
+            | Error::Tls(_)
+            | Error::ClientSideAuth(_)
+            | Error::IncompatibleServer(_)
+            | Error::ProtocolBug(_)
+            | Error::ConnectionBroken => true,
         }
     }
 
     /// Get the SQLSTATE code if this is a server error.
-    pub fn sqlstate(&self) -> Option<&str> {
+    pub fn sqlstate_code(&self) -> Option<&str> {
         match self {
-            Error::Server(err) => Some(err.code()),
+            Error::Server(err) => Some(err.sqlstate_code()),
             _ => None,
         }
     }
@@ -252,7 +500,14 @@ impl<Src: std::fmt::Debug, Dst: std::fmt::Debug + ?Sized> From<zerocopy::error::
     for Error
 {
     fn from(err: zerocopy::error::CastError<Src, Dst>) -> Self {
-        Error::LibraryBug(format!("zerocopy cast error: {err:?}"))
+        Error::ProtocolBug(format!("zerocopy cast error: {err:?}"))
+    }
+}
+
+#[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+impl From<rustls::Error> for Error {
+    fn from(err: rustls::Error) -> Self {
+        Error::Tls(TlsError::HandshakeFailed(err))
     }
 }
 

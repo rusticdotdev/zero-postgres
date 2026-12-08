@@ -13,6 +13,7 @@ use diesel::result::{ConnectionError, ConnectionResult, QueryResult};
 use super::cursor::{CollectRawHandler, Cursor};
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::protocol::types::Oid;
+use crate::{ConversionReason, ParamsEncodeError, ValueEncodeError};
 
 pub struct Connection {
     conn: crate::sync::Conn,
@@ -39,10 +40,8 @@ impl diesel::connection::Connection for Connection {
     type TransactionManager = AnsiTransactionManager;
 
     fn establish(database_url: &str) -> ConnectionResult<Self> {
-        let opts = crate::Opts::try_from(database_url)
-            .map_err(|e| ConnectionError::BadConnection(e.to_string()))?;
-        let conn = crate::sync::Conn::new(opts)
-            .map_err(|e| ConnectionError::BadConnection(e.to_string()))?;
+        let opts = crate::Opts::try_from(database_url).map_err(into_diesel_connection_error)?;
+        let conn = crate::sync::Conn::new(opts).map_err(into_diesel_connection_error)?;
         Ok(Self {
             conn,
             transaction_manager: AnsiTransactionManager::default(),
@@ -142,28 +141,40 @@ impl ToParams for DieselParams<'_> {
         self.binds.binds.len()
     }
 
-    fn natural_oids(&self, _types: &TypeRegistry) -> crate::error::Result<Vec<Oid>> {
+    fn natural_oids(&self, _types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
         self.binds
             .metadata
             .iter()
-            .map(|m| {
-                m.oid()
-                    .map_err(|error| crate::error::Error::Encode(error.to_string()))
+            .enumerate()
+            .map(|(index, m)| {
+                m.oid().map_err(|error| ParamsEncodeError::Parameter {
+                    index,
+                    source: ValueEncodeError::new::<[u8]>(
+                        0,
+                        ConversionReason::Other(Box::new(error)),
+                    ),
+                })
             })
             .collect()
     }
 
     fn encode(
         &self,
-        _target_oids: &[Oid],
+        target_oids: &[Oid],
         buf: &mut Vec<u8>,
         _types: &TypeRegistry,
-    ) -> crate::Result<()> {
-        for bind in &self.binds.binds {
+    ) -> Result<(), ParamsEncodeError> {
+        for (index, bind) in self.binds.binds.iter().enumerate() {
             match bind {
                 Some(bytes) => {
-                    let len = i32::try_from(bytes.len())
-                        .map_err(|_e| crate::Error::Encode("bind value too large".into()))?;
+                    let len =
+                        i32::try_from(bytes.len()).map_err(|_e| ParamsEncodeError::Parameter {
+                            index,
+                            source: ValueEncodeError::out_of_range::<[u8]>(
+                                target_oids.get(index).copied().unwrap_or(0),
+                                "bind value too large",
+                            ),
+                        })?;
                     buf.extend_from_slice(&len.to_be_bytes());
                     buf.extend_from_slice(bytes);
                 }
@@ -176,10 +187,17 @@ impl ToParams for DieselParams<'_> {
     }
 }
 
+fn into_diesel_connection_error(e: crate::Error) -> ConnectionError {
+    match e {
+        crate::Error::InvalidOpts(_) => ConnectionError::InvalidConnectionUrl(e.to_string()),
+        _ => ConnectionError::BadConnection(e.to_string()),
+    }
+}
+
 fn into_diesel_error(e: crate::Error) -> diesel::result::Error {
     match &e {
         crate::Error::Server(server_error) => {
-            let kind = match server_error.code() {
+            let kind = match server_error.sqlstate_code() {
                 "23505" => diesel::result::DatabaseErrorKind::UniqueViolation,
                 "23503" => diesel::result::DatabaseErrorKind::ForeignKeyViolation,
                 "23502" => diesel::result::DatabaseErrorKind::NotNullViolation,

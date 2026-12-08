@@ -1,13 +1,14 @@
 //! Authentication messages.
 
+use crate::error::{ClientSideAuthError, Error, Result};
 use crate::protocol::codec::MessageBuilder;
 
 const MIN_SCRAM_ITERATIONS: u32 = 4096;
 const MAX_SCRAM_ITERATIONS: u32 = 10_000_000;
 
 /// Write a PasswordMessage (cleartext or MD5 hashed password).
-pub fn write_password(buf: &mut Vec<u8>, password: &str) -> crate::error::Result<()> {
-    super::reject_nul_byte(password, "password")?;
+pub fn write_password(buf: &mut Vec<u8>, password: &str) -> Result<()> {
+    super::reject_nul_byte_in_opts(password, "password")?;
     let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD);
     msg.write_cstr(password);
     msg.finish();
@@ -149,7 +150,7 @@ impl ScramClient {
     }
 
     /// Process server-first-message and generate client-final-message.
-    pub fn process_server_first(&mut self, server_first: &str) -> Result<String, String> {
+    pub fn process_server_first(&mut self, server_first: &str) -> Result<String> {
         use base64::Engine;
         use hmac::{Hmac, KeyInit, Mac};
         use pbkdf2::pbkdf2_hmac;
@@ -167,39 +168,44 @@ impl ScramClient {
                 salt_b64 = Some(value);
             } else if let Some(value) = part.strip_prefix("i=") {
                 if !matches!(value.as_bytes().first(), Some(b'1'..=b'9')) {
-                    return Err(format!("Invalid SCRAM iteration count {value:?}"));
+                    return Err(Error::ProtocolBug(format!(
+                        "Invalid SCRAM iteration count {value:?}"
+                    )));
                 }
                 iterations = value.parse().ok();
             }
         }
 
-        let combined_nonce = combined_nonce.ok_or("Missing nonce in server-first-message")?;
-        let salt_b64 = salt_b64.ok_or("Missing salt in server-first-message")?;
-        let iterations: u32 = iterations.ok_or("Missing iterations in server-first-message")?;
-        if iterations < MIN_SCRAM_ITERATIONS {
-            return Err(format!(
-                "SCRAM iteration count {iterations} is below the minimum of {MIN_SCRAM_ITERATIONS}"
-            ));
-        }
+        let combined_nonce = combined_nonce
+            .ok_or_else(|| Error::ProtocolBug("Missing nonce in server-first-message".into()))?;
+        let salt_b64 = salt_b64
+            .ok_or_else(|| Error::ProtocolBug("Missing salt in server-first-message".into()))?;
+        let iterations: u32 = iterations.ok_or_else(|| {
+            Error::ProtocolBug("Missing iterations in server-first-message".into())
+        })?;
         // Prevent DoS
-        if iterations > MAX_SCRAM_ITERATIONS {
-            return Err(format!(
-                "SCRAM iteration count {iterations} exceeds the maximum of {MAX_SCRAM_ITERATIONS}"
+        if !(MIN_SCRAM_ITERATIONS..=MAX_SCRAM_ITERATIONS).contains(&iterations) {
+            return Err(Error::ClientSideAuth(
+                ClientSideAuthError::ScramIterationCount(iterations),
             ));
         }
 
         // Verify nonce starts with our client nonce
         if !combined_nonce.starts_with(&self.nonce) {
-            return Err("Server nonce doesn't start with client nonce".to_string());
+            return Err(Error::ProtocolBug(
+                "Server nonce doesn't start with client nonce".into(),
+            ));
         }
         if combined_nonce.len() == self.nonce.len() {
-            return Err("Server did not append its own nonce to the client nonce".to_string());
+            return Err(Error::ProtocolBug(
+                "Server did not append its own nonce to the client nonce".into(),
+            ));
         }
 
         // Decode salt
         let salt = base64::engine::general_purpose::STANDARD
             .decode(salt_b64)
-            .map_err(|e| format!("Invalid salt: {}", e))?;
+            .map_err(|e| Error::ProtocolBug(format!("Invalid salt: {}", e)))?;
 
         // Compute SaltedPassword = Hi(Normalize(password), salt, iterations)
         let mut salted_password = vec![0u8; 32];
@@ -213,7 +219,7 @@ impl ScramClient {
         // ClientKey = HMAC(SaltedPassword, "Client Key")
         let client_key = {
             let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&salted_password)
-                .map_err(|e| format!("HMAC error: {}", e))?;
+                .map_err(|e| Error::ProtocolBug(format!("HMAC error: {}", e)))?;
             mac.update(b"Client Key");
             mac.finalize().into_bytes()
         };
@@ -239,7 +245,7 @@ impl ScramClient {
         // ClientSignature = HMAC(StoredKey, AuthMessage)
         let client_signature = {
             let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&stored_key)
-                .map_err(|e| format!("HMAC error: {}", e))?;
+                .map_err(|e| Error::ProtocolBug(format!("HMAC error: {}", e)))?;
             mac.update(auth_message.as_bytes());
             mac.finalize().into_bytes()
         };
@@ -258,30 +264,33 @@ impl ScramClient {
     }
 
     /// Verify server-final-message.
-    pub fn verify_server_final(&self, server_final: &str) -> Result<(), String> {
+    pub fn verify_server_final(&self, server_final: &str) -> Result<()> {
         use base64::Engine;
         use hmac::{Hmac, KeyInit, Mac};
 
         // Parse server-final-message: v=<server-signature>
         let server_signature_b64 = server_final
             .strip_prefix("v=")
-            .ok_or("Invalid server-final-message format")?;
+            .ok_or_else(|| Error::ProtocolBug("Invalid server-final-message format".into()))?;
 
         let server_signature = base64::engine::general_purpose::STANDARD
             .decode(server_signature_b64)
-            .map_err(|e| format!("Invalid server signature: {}", e))?;
+            .map_err(|e| Error::ProtocolBug(format!("Invalid server signature: {}", e)))?;
 
         // Compute expected ServerSignature
         let salted_password = self
             .salted_password
             .as_ref()
-            .ok_or("Missing salted password")?;
-        let auth_message = self.auth_message.as_ref().ok_or("Missing auth message")?;
+            .ok_or_else(|| Error::ProtocolBug("Missing salted password".into()))?;
+        let auth_message = self
+            .auth_message
+            .as_ref()
+            .ok_or_else(|| Error::ProtocolBug("Missing auth message".into()))?;
 
         // ServerKey = HMAC(SaltedPassword, "Server Key")
         let server_key = {
             let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(salted_password)
-                .map_err(|e| format!("HMAC error: {}", e))?;
+                .map_err(|e| Error::ProtocolBug(format!("HMAC error: {}", e)))?;
             mac.update(b"Server Key");
             mac.finalize().into_bytes()
         };
@@ -289,13 +298,13 @@ impl ScramClient {
         // ServerSignature = HMAC(ServerKey, AuthMessage)
         let expected_signature = {
             let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&server_key)
-                .map_err(|e| format!("HMAC error: {}", e))?;
+                .map_err(|e| Error::ProtocolBug(format!("HMAC error: {}", e)))?;
             mac.update(auth_message.as_bytes());
             mac.finalize().into_bytes()
         };
 
         if server_signature.as_slice() != expected_signature.as_slice() {
-            return Err("Server signature verification failed".to_string());
+            return Err(Error::ClientSideAuth(ClientSideAuthError::ServerSignature));
         }
 
         Ok(())
@@ -317,11 +326,8 @@ impl ScramStep {
         }
     }
 
-    pub fn run(mut self) -> crate::error::Result<Self> {
-        let client_final = self
-            .client
-            .process_server_first(&self.server_first)
-            .map_err(crate::error::Error::Auth)?;
+    pub fn run(mut self) -> Result<Self> {
+        let client_final = self.client.process_server_first(&self.server_first)?;
         self.client_final = Some(client_final);
         Ok(self)
     }
@@ -370,6 +376,14 @@ mod tests {
         write_gss_response(&mut buf, &[0x60, 0x00, 0xff]);
 
         assert_eq!(buf, [b'p', 0, 0, 0, 7, 0x60, 0x00, 0xff]);
+    }
+
+    fn assert_missing_salted_password(scram: &ScramClient) {
+        let err = scram.verify_server_final("v=AAAA").unwrap_err();
+        assert!(
+            matches!(&err, Error::ProtocolBug(message) if message == "Missing salted password"),
+            "{err}"
+        );
     }
 
     fn encode(bytes: &[u8]) -> String {
@@ -516,14 +530,12 @@ mod tests {
             ),
         ] {
             let server_first = format!("r={server_nonce},s=c2FsdA==,i=4096");
-            assert_eq!(
-                scram.process_server_first(&server_first).unwrap_err(),
-                expected
+            let err = scram.process_server_first(&server_first).unwrap_err();
+            assert!(
+                matches!(&err, Error::ProtocolBug(message) if message == expected),
+                "{err}"
             );
-            assert_eq!(
-                scram.verify_server_final("v=AAAA").unwrap_err(),
-                "Missing salted password"
-            );
+            assert_missing_salted_password(&scram);
         }
 
         let server_first = format!("r={client_nonce}x,s=c2FsdA==,i=4096");
@@ -540,14 +552,16 @@ mod tests {
                 scram.nonce,
                 encode(b"salt")
             );
-            assert_eq!(
-                scram.process_server_first(&server_first).unwrap_err(),
-                format!("SCRAM iteration count {iterations} exceeds the maximum of 10000000")
+            let err = scram.process_server_first(&server_first).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::ScramIterationCount(count))
+                        if count == iterations
+                ),
+                "{err}"
             );
-            assert_eq!(
-                scram.verify_server_final("v=AAAA").unwrap_err(),
-                "Missing salted password"
-            );
+            assert_missing_salted_password(&scram);
 
             let accepted = format!("r={}server,s={},i=4096", scram.nonce, encode(b"salt"));
             let client_final = scram.process_server_first(&accepted).unwrap();
@@ -564,14 +578,16 @@ mod tests {
                 scram.nonce,
                 encode(b"salt")
             );
-            assert_eq!(
-                scram.process_server_first(&server_first).unwrap_err(),
-                format!("SCRAM iteration count {iterations} is below the minimum of 4096")
+            let err = scram.process_server_first(&server_first).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::ScramIterationCount(count))
+                        if count == iterations
+                ),
+                "{err}"
             );
-            assert_eq!(
-                scram.verify_server_final("v=AAAA").unwrap_err(),
-                "Missing salted password"
-            );
+            assert_missing_salted_password(&scram);
         }
     }
 
@@ -593,15 +609,12 @@ mod tests {
                 scram.nonce,
                 encode(b"salt")
             );
-            assert_eq!(
-                scram.process_server_first(&server_first).unwrap_err(),
-                expected,
-                "{iterations:?}"
+            let err = scram.process_server_first(&server_first).unwrap_err();
+            assert!(
+                matches!(&err, Error::ProtocolBug(message) if message == expected),
+                "{iterations:?}: {err}"
             );
-            assert_eq!(
-                scram.verify_server_final("v=AAAA").unwrap_err(),
-                "Missing salted password"
-            );
+            assert_missing_salted_password(&scram);
         }
     }
 
@@ -616,9 +629,13 @@ mod tests {
             );
             let client_final = scram.process_server_first(&server_first).unwrap();
             assert!(client_final.starts_with(&format!("c=biws,r={}server,p=", scram.nonce)));
-            assert_eq!(
-                scram.verify_server_final("v=AAAA").unwrap_err(),
-                "Server signature verification failed"
+            let err = scram.verify_server_final("v=AAAA").unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::ServerSignature)
+                ),
+                "{err}"
             );
         }
     }

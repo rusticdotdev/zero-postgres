@@ -658,3 +658,20 @@ fn pipeline_continue_after_error_batch() -> Result<(), Error> {
     verify_connection(&mut conn)?;
     Ok(())
 }
+
+#[test]
+fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result = conn.pipeline(|p| {
+        let ticket = p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
+        Ok(p.claim_drop(ticket))
+    })?;
+
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}

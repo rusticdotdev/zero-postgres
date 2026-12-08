@@ -80,18 +80,22 @@ enum Operation {
 }
 
 /// Extended query protocol state machine.
-pub struct ExtendedQueryStateMachine<'a, H> {
+pub struct ExtendedQueryStateMachine<'a, H: ExtendedHandler> {
     state: State,
     handler: &'a mut H,
     operation: Operation,
     prepared_stmt: Option<PreparedStatement>,
-    handler_failed: bool,
+    handler_error: Option<H::Error>,
 }
 
 impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
     /// Take the prepared statement (after prepare completes).
     pub fn take_prepared_statement(&mut self) -> Option<PreparedStatement> {
         self.prepared_stmt.take()
+    }
+
+    pub fn take_handler_error(&mut self) -> Option<H::Error> {
+        self.handler_error.take()
     }
 
     /// Prepare a statement.
@@ -119,7 +123,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 param_oids: Vec::new(),
                 row_desc_payload: None,
             }),
-            handler_failed: false,
+            handler_error: None,
         })
     }
 
@@ -166,7 +170,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             handler,
             operation,
             prepared_stmt: None,
-            handler_failed: false,
+            handler_error: None,
         })
     }
 
@@ -187,14 +191,14 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             handler,
             operation: Operation::CloseStatement,
             prepared_stmt: None,
-            handler_failed: false,
+            handler_error: None,
         })
     }
 
     fn handle_parse(&mut self, buffer_set: &BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::PARSE_COMPLETE {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected ParseComplete, got '{}'",
                 type_byte as char
             )));
@@ -207,7 +211,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             Operation::ExecuteSql => State::WaitingBind,
             Operation::Prepare => State::WaitingDescribe,
             _ => {
-                return Err(Error::LibraryBug(
+                return Err(Error::ProtocolBug(
                     "handle_parse called for non-parse operation".into(),
                 ));
             }
@@ -218,7 +222,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
     fn handle_describe(&mut self, buffer_set: &BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::PARAMETER_DESCRIPTION {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected ParameterDescription, got '{}'",
                 type_byte as char
             )));
@@ -251,7 +255,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Expected RowDescription or NoData, got '{}'",
                 type_byte as char
             ))),
@@ -274,13 +278,11 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                     .column_buffer
                     .extend_from_slice(&buffer_set.read_buffer);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                let action = super::call_handler_action(&mut self.handler_failed, || {
-                    self.handler.result_start(cols)
-                })?;
+                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
                 self.state = State::ProcessingRows;
-                Ok(action)
+                Ok(Action::ReadMessage)
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Expected BindComplete, got '{}'",
                 type_byte as char
             ))),
@@ -301,10 +303,8 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 buffer_set.column_buffer.clear();
                 buffer_set.column_buffer.extend_from_slice(payload);
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                let action = super::call_handler_action(&mut self.handler_failed, || {
-                    self.handler.result_start(cols)
-                })?;
-                Ok(action)
+                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+                Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
                 // Statement doesn't return rows (e.g., INSERT without RETURNING)
@@ -314,18 +314,18 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
-                let action = super::call_handler_action(&mut self.handler_failed, || {
+                super::call_handler(&mut self.handler_error, || {
                     self.handler.row(cols, row, registry)
-                })?;
-                Ok(action)
+                });
+                Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(payload)?;
-                let action = super::call_handler_action(&mut self.handler_failed, || {
+                super::call_handler(&mut self.handler_error, || {
                     self.handler.result_end(complete)
-                })?;
+                });
                 self.state = State::WaitingReady;
-                Ok(action)
+                Ok(Action::ReadMessage)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
                 EmptyQueryResponse::parse(payload)?;
@@ -345,7 +345,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 self.state = State::Finished;
                 Ok(Action::ReadyForQuery(transaction_status))
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message in rows: '{}'",
                 type_byte as char
             ))),
@@ -368,7 +368,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 // Continue waiting for ReadyForQuery
                 Ok(Action::ReadMessage)
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Expected ReadyForQuery, got '{}'",
                 type_byte as char
             ))),
@@ -401,9 +401,14 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
         }
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.state = State::WaitingReady;
-            return Ok(Action::NonFatalError(Error::Server(error.0)));
+            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            return match error.is_connection_broken() {
+                true => Err(error),
+                false => {
+                    self.state = State::WaitingReady;
+                    Ok(Action::NonFatalError(error))
+                }
+            };
         }
 
         match self.state {
@@ -413,7 +418,7 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
             State::WaitingBind => self.handle_bind(buffer_set),
             State::ProcessingRows => self.handle_rows(buffer_set, registry),
             State::WaitingReady => self.handle_ready(buffer_set),
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
                 self.state
             ))),
@@ -532,7 +537,7 @@ impl StateMachine for BindStateMachine {
         match self.state {
             BindState::WaitingParse => {
                 if type_byte != msg_type::PARSE_COMPLETE {
-                    return Err(Error::LibraryBug(format!(
+                    return Err(Error::ProtocolBug(format!(
                         "Expected ParseComplete, got '{}'",
                         type_byte as char
                     )));
@@ -543,7 +548,7 @@ impl StateMachine for BindStateMachine {
             }
             BindState::WaitingBind => {
                 if type_byte != msg_type::BIND_COMPLETE {
-                    return Err(Error::LibraryBug(format!(
+                    return Err(Error::ProtocolBug(format!(
                         "Expected BindComplete, got '{}'",
                         type_byte as char
                     )));
@@ -552,7 +557,7 @@ impl StateMachine for BindStateMachine {
                 self.state = BindState::Finished;
                 Ok(Action::Finished)
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
                 self.state
             ))),
@@ -618,15 +623,20 @@ impl StateMachine for BatchStateMachine {
         }
         // Handle error response - continue reading until ReadyForQuery
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            self.state = BatchState::Processing;
-            return Ok(Action::NonFatalError(Error::Server(error.0)));
+            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            return match error.is_connection_broken() {
+                true => Err(error),
+                false => {
+                    self.state = BatchState::Processing;
+                    Ok(Action::NonFatalError(error))
+                }
+            };
         }
 
         match self.state {
             BatchState::WaitingParse => {
                 if type_byte != msg_type::PARSE_COMPLETE {
-                    return Err(Error::LibraryBug(format!(
+                    return Err(Error::ProtocolBug(format!(
                         "Expected ParseComplete, got '{}'",
                         type_byte as char
                     )));
@@ -668,13 +678,13 @@ impl StateMachine for BatchStateMachine {
                         self.state = BatchState::Finished;
                         Ok(Action::ReadyForQuery(transaction_status))
                     }
-                    _ => Err(Error::LibraryBug(format!(
+                    _ => Err(Error::ProtocolBug(format!(
                         "Unexpected message in batch: '{}'",
                         type_byte as char
                     ))),
                 }
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
                 self.state
             ))),
@@ -726,8 +736,11 @@ impl StateMachine for SyncStateMachine {
                 Ok(Action::ReadyForQuery(ready.transaction_status()?))
             }
             msg_type::ERROR_RESPONSE => {
-                let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-                Ok(Action::NonFatalError(error.into_error()))
+                let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+                match error.is_connection_broken() {
+                    true => Err(error),
+                    false => Ok(Action::NonFatalError(error)),
+                }
             }
             _ => Ok(Action::ReadMessage),
         }
@@ -742,10 +755,11 @@ enum ExecutePortalState {
     Processing,
 }
 
-pub struct ExecutePortalStateMachine<'a, H> {
+pub struct ExecutePortalStateMachine<'a, H: ExtendedHandler> {
     state: ExecutePortalState,
     handler: &'a mut H,
     pending_error: Option<Error>,
+    handler_error: Option<H::Error>,
     has_more: bool,
 }
 
@@ -765,8 +779,13 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
             state: ExecutePortalState::Initial,
             handler,
             pending_error: None,
+            handler_error: None,
             has_more: false,
         })
+    }
+
+    pub fn take_handler_error(&mut self) -> Option<H::Error> {
+        self.handler_error.take()
     }
 
     pub fn into_result(self) -> Result<bool> {
@@ -797,7 +816,7 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
             msg_type::ROW_DESCRIPTION => {
                 buffer_set.save_column_buffer();
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.pending_error, || self.handler.result_start(cols))?;
+                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
                 Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
@@ -807,16 +826,16 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(&buffer_set.read_buffer)?;
-                super::call_handler(&mut self.pending_error, || {
+                super::call_handler(&mut self.handler_error, || {
                     self.handler.row(cols, row, registry)
-                })?;
+                });
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
                 let complete = CommandComplete::parse(&buffer_set.read_buffer)?;
-                super::call_handler(&mut self.pending_error, || {
+                super::call_handler(&mut self.handler_error, || {
                     self.handler.result_end(complete)
-                })?;
+                });
                 self.has_more = false;
                 Ok(Action::Finished)
             }
@@ -840,7 +859,7 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                     }
                 }
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message in execute: '{}'",
                 type_byte as char
             ))),

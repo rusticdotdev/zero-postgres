@@ -192,11 +192,16 @@ fn interval_bytes(months: i32, days: i32, microseconds: i64) -> Vec<u8> {
 
 #[test]
 fn signed_duration_text_unsupported() {
-    let message =
+    let error =
         time::SignedDuration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default())
-            .unwrap_err()
-            .to_string();
-    assert!(message.contains(INTERVAL_TEXT_UNSUPPORTED), "{message}");
+            .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED)
+        ),
+        "{error}"
+    );
     time::SignedDuration::from_text(oid::TIME, b"04:05:06", &TypeRegistry::default()).unwrap_err();
 }
 
@@ -252,14 +257,21 @@ fn signed_duration_binary() {
         &TypeRegistry::default(),
     )
     .unwrap_err();
-    let message = time::SignedDuration::from_binary(
+    let error = time::SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 1, 0),
         &TypeRegistry::default(),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(message.contains("decode as Interval"), "{message}");
+    .unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::OutOfRange(
+                "interval with months and days cannot be decoded as this type; decode as Interval instead"
+            )
+        ),
+        "{error}"
+    );
 }
 
 #[test]

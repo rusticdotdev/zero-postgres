@@ -37,7 +37,7 @@ mod time;
 #[cfg(feature = "with-uuid")]
 mod uuid;
 
-use crate::error::{Error, Result};
+use crate::error::{ConversionReason, ParamsEncodeError, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::Oid;
 pub use crate::type_registry::{PgType, PgTypeKind, TypeRegistry};
 pub use row::FromRow;
@@ -59,21 +59,29 @@ pub trait FromWireValue<'a>: Sized {
     ///
     /// Default implementation returns an error. Override for types that can
     /// represent NULL (like `Option<T>`).
-    fn from_null() -> Result<Self> {
-        Err(Error::Decode("unexpected NULL value".into()))
+    fn from_null(oid: Oid) -> Result<Self, ValueDecodeError> {
+        Err(ValueDecodeError::new::<Self>(
+            oid,
+            ConversionReason::UnexpectedNull,
+        ))
     }
 
     /// Decode from text format bytes.
     ///
     /// Text format is the default for simple queries. Values are UTF-8 encoded
     /// string representations.
-    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self>;
+    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry)
+    -> Result<Self, ValueDecodeError>;
 
     /// Decode from binary format bytes.
     ///
     /// Binary format uses PostgreSQL's internal representation. Integers are
     /// big-endian, floats are IEEE 754, etc.
-    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self>;
+    fn from_binary(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError>;
 }
 
 /// Trait for encoding Rust values as PostgreSQL parameters.
@@ -106,7 +114,12 @@ pub trait ToWireValue {
     /// - followed by the encoded data
     ///
     /// For NULL values, write -1 as the length (no data follows).
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()>;
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError>;
 }
 
 /// Trait for encoding multiple parameters.
@@ -115,27 +128,40 @@ pub trait ToParams {
     fn param_count(&self) -> usize;
 
     /// Get natural OIDs for all parameters (for exec_* with SQL string).
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>>;
+    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError>;
 
     /// Encode all parameters using specified target OIDs.
     ///
     /// The target_oids slice must have the same length as param_count().
     /// Each parameter is encoded using its preferred format based on the OID.
-    fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()>;
+    fn encode(
+        &self,
+        target_oids: &[Oid],
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ParamsEncodeError>;
 }
 
 // === Option<T> - NULL handling ===
 
 impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for Option<T> {
-    fn from_null() -> Result<Self> {
+    fn from_null(_oid: Oid) -> Result<Self, ValueDecodeError> {
         Ok(None)
     }
 
-    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_text(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         T::from_text(oid, bytes, types).map(Some)
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         T::from_binary(oid, bytes, types).map(Some)
     }
 }
@@ -145,7 +171,12 @@ impl<T: ToWireValue> ToWireValue for Option<T> {
         T::natural_oid(types)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match self {
             Some(v) => v.encode(target_oid, buf, types),
             None => {
@@ -164,36 +195,33 @@ impl<T: ToWireValue + ?Sized> ToWireValue for &T {
         T::natural_oid(types)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         (*self).encode(target_oid, buf, types)
     }
 }
 
 fn natural_oid_of_parameter<T: ToWireValue + ?Sized>(
-    position: usize,
+    index: usize,
     types: &TypeRegistry,
-) -> Result<Oid> {
-    T::natural_oid(types).ok_or_else(|| {
-        Error::Encode(format!(
-            "parameter ${} of type {} has no natural OID; prepare the statement",
-            position,
-            core::any::type_name::<T>()
-        ))
-    })
+) -> Result<Oid, ParamsEncodeError> {
+    T::natural_oid(types).ok_or_else(|| ParamsEncodeError::no_natural_oid::<T>(index))
 }
 
-pub(crate) fn type_mismatch_of<T: ToWireValue + ?Sized>(
+fn encode_parameter<T: ToWireValue + ?Sized>(
+    index: usize,
+    value: &T,
     target_oid: Oid,
+    buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Error {
-    match T::natural_oid(types) {
-        Some(natural_oid) => Error::type_mismatch(natural_oid, target_oid),
-        None => Error::Encode(format!(
-            "cannot encode {} as oid {}",
-            core::any::type_name::<T>(),
-            target_oid
-        )),
-    }
+) -> Result<(), ParamsEncodeError> {
+    value
+        .encode(target_oid, buf, types)
+        .map_err(|source| ParamsEncodeError::Parameter { index, source })
 }
 
 // === ToParams implementations ===
@@ -203,7 +231,7 @@ impl ToParams for () {
         0
     }
 
-    fn natural_oids(&self, _types: &TypeRegistry) -> Result<Vec<Oid>> {
+    fn natural_oids(&self, _types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
         Ok(Vec::new())
     }
 
@@ -212,7 +240,7 @@ impl ToParams for () {
         _target_oids: &[Oid],
         _buf: &mut Vec<u8>,
         _types: &TypeRegistry,
-    ) -> Result<()> {
+    ) -> Result<(), ParamsEncodeError> {
         Ok(())
     }
 }
@@ -222,11 +250,16 @@ impl<T: ToParams + ?Sized> ToParams for &T {
         (*self).param_count()
     }
 
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>> {
+    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
         (*self).natural_oids(types)
     }
 
-    fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oids: &[Oid],
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ParamsEncodeError> {
         (*self).encode(target_oids, buf, types)
     }
 }
@@ -236,16 +269,21 @@ impl<T: ToWireValue> ToParams for [T] {
         self.len()
     }
 
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>> {
+    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
         if self.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(vec![natural_oid_of_parameter::<T>(1, types)?; self.len()])
+        Ok(vec![natural_oid_of_parameter::<T>(0, types)?; self.len()])
     }
 
-    fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
-        for (v, &oid) in self.iter().zip(target_oids) {
-            v.encode(oid, buf, types)?;
+    fn encode(
+        &self,
+        target_oids: &[Oid],
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ParamsEncodeError> {
+        for (index, (v, &oid)) in self.iter().zip(target_oids).enumerate() {
+            encode_parameter(index, v, oid, buf, types)?;
         }
         Ok(())
     }
@@ -256,11 +294,16 @@ impl<T: ToWireValue> ToParams for Vec<T> {
         self.as_slice().param_count()
     }
 
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>> {
+    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
         self.as_slice().natural_oids(types)
     }
 
-    fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oids: &[Oid],
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ParamsEncodeError> {
         self.as_slice().encode(target_oids, buf, types)
     }
 }
@@ -273,14 +316,14 @@ macro_rules! impl_to_params {
                 $count
             }
 
-            fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>> {
-                Ok(vec![$(natural_oid_of_parameter::<$T>($idx + 1, types)?),+])
+            fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
+                Ok(vec![$(natural_oid_of_parameter::<$T>($idx, types)?),+])
             }
 
-            fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+            fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<(), ParamsEncodeError> {
                 let mut _idx = 0;
                 $(
-                    self.$idx.encode(target_oids[_idx], buf, types)?;
+                    encode_parameter($idx, &self.$idx, target_oids[_idx], buf, types)?;
                     _idx += 1;
                 )+
                 Ok(())
@@ -309,7 +352,7 @@ mod tests {
 
     #[test]
     fn option_null() {
-        assert_eq!(Option::<i32>::from_null().unwrap(), None);
+        assert_eq!(Option::<i32>::from_null(oid::INT4).unwrap(), None);
     }
 
     #[test]
@@ -387,9 +430,52 @@ mod tests {
         let error = (1_i32, [0_u8; 6])
             .natural_oids(&TypeRegistry::default())
             .unwrap_err();
+        assert!(matches!(
+            error,
+            ParamsEncodeError::NoNaturalOid {
+                index: 1,
+                rust_type: "[u8; 6]"
+            }
+        ));
         assert!(error.to_string().contains("parameter $2"));
 
         let macaddrs: &[[u8; 6]] = &[[0; 6]];
-        macaddrs.natural_oids(&TypeRegistry::default()).unwrap_err();
+        let slice_error = macaddrs.natural_oids(&TypeRegistry::default()).unwrap_err();
+        assert!(matches!(
+            slice_error,
+            ParamsEncodeError::NoNaturalOid { index: 0, .. }
+        ));
+    }
+
+    #[test]
+    fn non_null_value_rejects_null() {
+        let error = i32::from_null(oid::INT4).unwrap_err();
+        assert!(matches!(
+            error,
+            ValueDecodeError {
+                oid: oid::INT4,
+                rust_type: "i32",
+                reason: ConversionReason::UnexpectedNull,
+            }
+        ));
+    }
+
+    #[test]
+    fn encode_reports_the_failing_parameter_index() {
+        let mut buf = Vec::new();
+        let error = (1_i32, 2_i32)
+            .encode(&[oid::INT4, oid::BOOL], &mut buf, &TypeRegistry::default())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ParamsEncodeError::Parameter {
+                index: 1,
+                source: ValueEncodeError {
+                    rust_type: "i32",
+                    target_oid: oid::BOOL,
+                    reason: ConversionReason::TypeMismatch(_),
+                },
+            }
+        ));
     }
 }

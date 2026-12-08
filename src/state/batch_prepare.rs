@@ -90,8 +90,11 @@ impl StateMachine for BatchPrepareStateMachine {
 
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
-            return Ok(Action::NonFatalError(Error::Server(error.0)));
+            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            return match error.is_connection_broken() {
+                true => Err(error),
+                false => Ok(Action::NonFatalError(error)),
+            };
         }
 
         match self.state {
@@ -127,12 +130,12 @@ impl StateMachine for BatchPrepareStateMachine {
                     self.state = State::Finished;
                     Ok(Action::ReadyForQuery(transaction_status))
                 }
-                _ => Err(Error::LibraryBug(format!(
+                _ => Err(Error::ProtocolBug(format!(
                     "Unexpected message in batch prepare: '{}'",
                     type_byte as char
                 ))),
             },
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
                 self.state
             ))),

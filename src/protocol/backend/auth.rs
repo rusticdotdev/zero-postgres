@@ -56,7 +56,7 @@ impl<'a> AuthenticationMessage<'a> {
             auth_type::CLEARTEXT_PASSWORD => Ok(AuthenticationMessage::CleartextPassword),
             auth_type::MD5_PASSWORD => {
                 if rest.len() < 4 {
-                    return Err(Error::LibraryBug("MD5Password: missing salt".into()));
+                    return Err(Error::ProtocolBug("MD5Password: missing salt".into()));
                 }
                 let mut salt = [0u8; 4];
                 salt.copy_from_slice(&rest[..4]);
@@ -77,7 +77,7 @@ impl<'a> AuthenticationMessage<'a> {
             }
             auth_type::SASL_CONTINUE => Ok(AuthenticationMessage::SaslContinue { data: rest }),
             auth_type::SASL_FINAL => Ok(AuthenticationMessage::SaslFinal { data: rest }),
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::IncompatibleServer(format!(
                 "Unknown authentication type: {}",
                 auth_type
             ))),
@@ -101,13 +101,13 @@ impl BackendKeyData {
     /// Parse a BackendKeyData message from payload bytes.
     pub fn parse(payload: &[u8]) -> Result<Self> {
         if payload.len() < 4 {
-            return Err(Error::LibraryBug(
+            return Err(Error::ProtocolBug(
                 "BackendKeyData: payload too short".into(),
             ));
         }
         let (pid, rest) = read_u32(payload)?;
         if rest.len() < 4 || rest.len() > 256 {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "BackendKeyData: invalid secret key length {}",
                 rest.len()
             )));
@@ -159,13 +159,13 @@ impl ReadyForQuery {
     /// Parse a ReadyForQuery message from payload bytes.
     pub fn parse(payload: &[u8]) -> Result<&Self> {
         Self::ref_from_bytes(payload)
-            .map_err(|e| Error::LibraryBug(format!("ReadyForQuery: {e:?}")))
+            .map_err(|e| Error::ProtocolBug(format!("ReadyForQuery: {e:?}")))
     }
 
     /// Get the transaction status.
     pub fn transaction_status(&self) -> Result<TransactionStatus> {
         TransactionStatus::from_byte(self.status).ok_or_else(|| {
-            Error::LibraryBug(format!(
+            Error::ProtocolBug(format!(
                 "ReadyForQuery: invalid transaction status byte {}",
                 self.status
             ))
@@ -213,7 +213,7 @@ impl<'a> NegotiateProtocolVersion<'a> {
         let (newest_version, rest) = read_i32(payload)?;
         let (num_options, mut rest) = read_u32(rest)?;
         if num_options as usize > sent_option_count {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "NegotiateProtocolVersion: server rejected {num_options} protocol options but only {sent_option_count} were sent"
             )));
         }
@@ -225,7 +225,7 @@ impl<'a> NegotiateProtocolVersion<'a> {
             rest = remaining;
         }
         if !rest.is_empty() {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "NegotiateProtocolVersion: {} trailing bytes after the protocol options",
                 rest.len()
             )));
@@ -266,7 +266,7 @@ mod tests {
     }
 
     fn is_option_count_rejection(err: &Error) -> bool {
-        matches!(err, Error::LibraryBug(message) if message.starts_with("NegotiateProtocolVersion: server rejected"))
+        matches!(err, Error::ProtocolBug(message) if message.starts_with("NegotiateProtocolVersion: server rejected"))
     }
 
     #[test]
@@ -338,7 +338,7 @@ mod tests {
         ];
         for (payload, sent_option_count) in cases {
             let err = NegotiateProtocolVersion::parse(&payload, sent_option_count).unwrap_err();
-            assert!(matches!(err, Error::LibraryBug(_)), "{payload:?}: {err}");
+            assert!(matches!(err, Error::ProtocolBug(_)), "{payload:?}: {err}");
             assert!(!is_option_count_rejection(&err), "{payload:?}: {err}");
         }
     }
@@ -356,7 +356,7 @@ mod tests {
             for sent_option_count in [1, 2] {
                 let err = NegotiateProtocolVersion::parse(&payload, sent_option_count).unwrap_err();
                 assert!(
-                    matches!(&err, Error::LibraryBug(message) if message.contains(&format!("{} trailing bytes", trailing.len()))),
+                    matches!(&err, Error::ProtocolBug(message) if message.contains(&format!("{} trailing bytes", trailing.len()))),
                     "{payload:?}: {err}"
                 );
             }
@@ -381,7 +381,7 @@ mod tests {
             let ready = ReadyForQuery::parse(payload).unwrap();
             let err = ready.transaction_status().unwrap_err();
             assert!(
-                matches!(&err, Error::LibraryBug(message) if message.starts_with("ReadyForQuery: invalid transaction status byte")),
+                matches!(&err, Error::ProtocolBug(message) if message.starts_with("ReadyForQuery: invalid transaction status byte")),
                 "{payload:?}: {err}"
             );
         }

@@ -5,7 +5,7 @@ mod tests;
 use bigdecimal::BigDecimal;
 use bigdecimal::num_bigint::{BigInt, Sign};
 
-use crate::error::{Error, Result};
+use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
@@ -18,40 +18,52 @@ const NUMERIC_NINF: u16 = 0xF000;
 const NBASE: u16 = 10000;
 const DEC_DIGITS: i64 = 4;
 
-fn not_representable(value: &str) -> Error {
-    Error::Decode(format!("{} cannot be represented as BigDecimal", value))
-}
-
 impl FromWireValue<'_> for BigDecimal {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as BigDecimal",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let text = simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?;
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
 
-        if matches!(text, "NaN" | "Infinity" | "-Infinity") {
-            return Err(not_representable(text));
+        match text {
+            "NaN" => {
+                return Err(ValueDecodeError::out_of_range::<Self>(
+                    oid,
+                    "NaN cannot be represented as BigDecimal",
+                ));
+            }
+            "Infinity" => {
+                return Err(ValueDecodeError::out_of_range::<Self>(
+                    oid,
+                    "Infinity cannot be represented as BigDecimal",
+                ));
+            }
+            "-Infinity" => {
+                return Err(ValueDecodeError::out_of_range::<Self>(
+                    oid,
+                    "-Infinity cannot be represented as BigDecimal",
+                ));
+            }
+            _ => {}
         }
 
         text.parse()
-            .map_err(|e| Error::Decode(format!("invalid decimal: {}", e)))
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid decimal"))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as BigDecimal",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
 
         let (header, digit_bytes) = bytes
             .split_first_chunk::<8>()
-            .ok_or_else(|| Error::Decode(format!("invalid NUMERIC length: {}", bytes.len())))?;
+            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?;
 
         let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
         let weight = i16::from_be_bytes([header[2], header[3]]);
@@ -61,26 +73,35 @@ impl FromWireValue<'_> for BigDecimal {
         let sign = match sign {
             NUMERIC_POS => Sign::Plus,
             NUMERIC_NEG => Sign::Minus,
-            NUMERIC_NAN => return Err(not_representable("NaN")),
-            NUMERIC_PINF => return Err(not_representable("Infinity")),
-            NUMERIC_NINF => return Err(not_representable("-Infinity")),
+            NUMERIC_NAN => {
+                return Err(ValueDecodeError::out_of_range::<Self>(
+                    oid,
+                    "NaN cannot be represented as BigDecimal",
+                ));
+            }
+            NUMERIC_PINF => {
+                return Err(ValueDecodeError::out_of_range::<Self>(
+                    oid,
+                    "Infinity cannot be represented as BigDecimal",
+                ));
+            }
+            NUMERIC_NINF => {
+                return Err(ValueDecodeError::out_of_range::<Self>(
+                    oid,
+                    "-Infinity cannot be represented as BigDecimal",
+                ));
+            }
             _ => {
-                return Err(Error::Decode(format!(
-                    "invalid NUMERIC sign: {:#06x}",
-                    sign
-                )));
+                return Err(ValueDecodeError::malformed::<Self>(
+                    oid,
+                    "invalid NUMERIC sign",
+                ));
             }
         };
 
         let (digits, _) = digit_bytes
             .get(..ndigits * 2)
-            .ok_or_else(|| {
-                Error::Decode(format!(
-                    "invalid NUMERIC length: {} (expected {})",
-                    bytes.len(),
-                    8 + ndigits * 2
-                ))
-            })?
+            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?
             .as_chunks::<2>();
 
         if digits.is_empty() {
@@ -91,7 +112,10 @@ impl FromWireValue<'_> for BigDecimal {
         for digit in digits {
             let digit = u16::from_be_bytes(*digit);
             if digit >= NBASE {
-                return Err(Error::Decode(format!("invalid NUMERIC digit: {}", digit)));
+                return Err(ValueDecodeError::malformed::<Self>(
+                    oid,
+                    "invalid NUMERIC digit",
+                ));
             }
             decimal_digits.extend_from_slice(&[
                 (digit / 1000) as u8,
@@ -108,7 +132,7 @@ impl FromWireValue<'_> for BigDecimal {
         }
 
         let unscaled = BigInt::from_radix_be(sign, &decimal_digits, 10)
-            .ok_or_else(|| Error::Decode("invalid NUMERIC digits".into()))?;
+            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC digits"))?;
         let decimal = BigDecimal::new(unscaled, scale);
 
         if scale < dscale {
@@ -124,7 +148,12 @@ impl ToWireValue for BigDecimal {
         Some(oid::NUMERIC)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::NUMERIC => {
                 let scale = self.fractional_digit_count();
@@ -137,7 +166,7 @@ impl ToWireValue for BigDecimal {
                 buf.extend_from_slice(text.as_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::NUMERIC, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }

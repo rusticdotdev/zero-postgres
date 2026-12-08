@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::error::{Error, Result};
+use crate::error::{ClientSideAuthError, Error, Result, TlsError};
 #[cfg(feature = "auth-gss")]
 use crate::gss::{GssClient, GssStep};
 use crate::opts::Opts;
@@ -14,7 +14,7 @@ use crate::protocol::frontend::auth::{ScramClient, ScramStep};
 #[cfg(feature = "auth-gss")]
 use crate::protocol::frontend::write_gss_response;
 use crate::protocol::frontend::{
-    reject_nul_byte,
+    reject_nul_byte_in_opts,
     startup::{PROTOCOL_VERSION_3_0, PROTOCOL_VERSION_3_2, write_ssl_request},
     write_md5_password, write_password, write_sasl_initial_response, write_sasl_response,
     write_startup,
@@ -113,7 +113,7 @@ impl<'a> ConnectionStateMachine<'a> {
         buffer_set.write_buffer.clear();
 
         if self.options.tls_mode.requires_tls() && !self.tls_supported {
-            return Err(Error::Unsupported(
+            return Err(Error::InvalidOpts(
                 "TLS requested but TLS feature not enabled".into(),
             ));
         }
@@ -138,9 +138,7 @@ impl<'a> ConnectionStateMachine<'a> {
             }
             b'N' => {
                 if self.options.tls_mode.requires_tls() {
-                    return Err(Error::Auth(
-                        "TLS requested but not supported by server".into(),
-                    ));
+                    return Err(Error::Tls(TlsError::NotOffered));
                 }
                 // SSL not supported, continue with plain connection
                 buffer_set.write_buffer.clear();
@@ -148,7 +146,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::WaitingAuth;
                 Ok(Action::WriteAndReadMessage)
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected SSL response: {}",
                 self.ssl_response
             ))),
@@ -165,11 +163,11 @@ impl<'a> ConnectionStateMachine<'a> {
     fn write_startup_message(&self, write_buffer: &mut Vec<u8>) -> Result<()> {
         for (name, _) in &self.options.params {
             if name.is_empty() {
-                return Err(Error::InvalidUsage(
+                return Err(Error::InvalidOpts(
                     "Empty parameter name in Opts::params".into(),
                 ));
             }
-            reject_nul_byte(name, "a parameter name in Opts::params")?;
+            reject_nul_byte_in_opts(name, "a parameter name in Opts::params")?;
         }
 
         let params = [
@@ -200,8 +198,13 @@ impl<'a> ConnectionStateMachine<'a> {
 
     fn required_password(&self) -> Result<Cow<'_, str>> {
         self.options
-            .get_password()?
-            .ok_or_else(|| Error::Auth("Password required but not provided".into()))
+            .get_password()
+            .map_err(|error| {
+                Error::ClientSideAuth(ClientSideAuthError::CredentialCallback(Box::new(error)))
+            })?
+            .ok_or(Error::ClientSideAuth(
+                ClientSideAuthError::CredentialNotProvided("Password"),
+            ))
     }
 
     fn start_scram(
@@ -238,14 +241,14 @@ impl<'a> ConnectionStateMachine<'a> {
                 negotiate.newest_version,
                 PROTOCOL_VERSION_3_0 | PROTOCOL_VERSION_3_2
             ) {
-                return Err(Error::Unsupported(format!(
+                return Err(Error::IncompatibleServer(format!(
                     "Server offered protocol version {}.{}; only 3.0 and 3.2 are supported",
                     negotiate.newest_version >> 16,
                     negotiate.newest_version & 0xFFFF
                 )));
             }
             if !negotiate.unrecognized_options.is_empty() {
-                return Err(Error::Unsupported(format!(
+                return Err(Error::IncompatibleServer(format!(
                     "Server rejected protocol options: {:?}",
                     negotiate.unrecognized_options
                 )));
@@ -255,7 +258,7 @@ impl<'a> ConnectionStateMachine<'a> {
         }
 
         if type_byte != msg_type::AUTHENTICATION {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected Authentication message, got '{}'",
                 type_byte as char
             )));
@@ -266,10 +269,10 @@ impl<'a> ConnectionStateMachine<'a> {
         if self.options.tls_mode.requires_channel_binding()
             && !matches!(auth, AuthenticationMessage::Sasl { .. })
         {
-            return Err(Error::Auth(format!(
+            return Err(Error::Tls(TlsError::ChannelBindingUnavailable(format!(
                 "Channel binding is required but the server requested {:?}",
                 auth
-            )));
+            ))));
         }
 
         match auth {
@@ -309,14 +312,16 @@ impl<'a> ConnectionStateMachine<'a> {
                 }
 
                 if self.options.tls_mode.requires_channel_binding() {
-                    return Err(Error::Auth(if mechanisms.contains(&"SCRAM-SHA-256-PLUS") {
-                        "Channel binding is required but tls-server-end-point is undefined for the server certificate".into()
-                    } else {
-                        format!(
-                            "Channel binding is required but the server does not offer SCRAM-SHA-256-PLUS. Server offers: {:?}",
-                            mechanisms
-                        )
-                    }));
+                    return Err(Error::Tls(TlsError::ChannelBindingUnavailable(
+                        if mechanisms.contains(&"SCRAM-SHA-256-PLUS") {
+                            "Channel binding is required but tls-server-end-point is undefined for the server certificate".into()
+                        } else {
+                            format!(
+                                "Channel binding is required but the server does not offer SCRAM-SHA-256-PLUS. Server offers: {:?}",
+                                mechanisms
+                            )
+                        },
+                    )));
                 }
 
                 if mechanisms.contains(&"SCRAM-SHA-256") {
@@ -332,9 +337,13 @@ impl<'a> ConnectionStateMachine<'a> {
                 if mechanisms.contains(&"OAUTHBEARER") {
                     let initial_response = match &self.options.oauth_bearer_token_fn {
                         Some(oauth_bearer_token_fn) => {
-                            let token = oauth_bearer_token_fn()?;
+                            let token = oauth_bearer_token_fn().map_err(|error| {
+                                Error::ClientSideAuth(ClientSideAuthError::CredentialCallback(
+                                    Box::new(error),
+                                ))
+                            })?;
                             if memchr::memchr(0x01, token.as_bytes()).is_some() {
-                                return Err(Error::InvalidUsage(
+                                return Err(Error::InvalidOpts(
                                     "0x01 byte in OAuth bearer token".into(),
                                 ));
                             }
@@ -344,8 +353,8 @@ impl<'a> ConnectionStateMachine<'a> {
                             "n,,\x01auth=\x01\x01".to_string()
                         }
                         None => {
-                            return Err(Error::Auth(
-                                "OAuth bearer token required but not provided".into(),
+                            return Err(Error::ClientSideAuth(
+                                ClientSideAuthError::CredentialNotProvided("OAuth bearer token"),
                             ));
                         }
                     };
@@ -360,7 +369,7 @@ impl<'a> ConnectionStateMachine<'a> {
                     return Ok(Action::WriteAndReadMessage);
                 }
 
-                Err(Error::Auth(format!(
+                Err(Error::IncompatibleServer(format!(
                     "No supported SASL mechanism. Server offers: {:?}",
                     mechanisms
                 )))
@@ -375,7 +384,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 let gss = GssClient::for_sspi_request(self.gss_target_host()?)?;
                 Ok(self.request_gss_step(gss, None))
             }
-            _ => Err(Error::Unsupported(format!(
+            _ => Err(Error::IncompatibleServer(format!(
                 "Unsupported authentication method: {:?}",
                 auth
             ))),
@@ -385,7 +394,7 @@ impl<'a> ConnectionStateMachine<'a> {
     #[cfg(feature = "auth-gss")]
     fn gss_target_host(&self) -> Result<&str> {
         if self.options.host.is_empty() {
-            return Err(Error::Auth(
+            return Err(Error::InvalidOpts(
                 "Host name required for GSS authentication".into(),
             ));
         }
@@ -402,11 +411,11 @@ impl<'a> ConnectionStateMachine<'a> {
     #[cfg(feature = "auth-gss")]
     pub(crate) fn take_gss_step(&mut self) -> Result<GssStep> {
         if self.state != State::GssStepPending {
-            return Err(Error::LibraryBug("No GSS step is pending".into()));
+            return Err(Error::ProtocolBug("No GSS step is pending".into()));
         }
         self.gss_step
             .take()
-            .ok_or_else(|| Error::LibraryBug("GSS step already taken".into()))
+            .ok_or_else(|| Error::ProtocolBug("GSS step already taken".into()))
     }
 
     #[cfg(feature = "auth-gss")]
@@ -422,7 +431,7 @@ impl<'a> ConnectionStateMachine<'a> {
         } = self
             .gss_step
             .take()
-            .ok_or_else(|| Error::LibraryBug("GSS step not finished".into()))?;
+            .ok_or_else(|| Error::ProtocolBug("GSS step not finished".into()))?;
         let complete = client.is_complete();
         self.gss_client = Some(client);
 
@@ -437,9 +446,9 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::GssInProgress;
                 Ok(Action::ReadMessage)
             }
-            None => Err(Error::Auth(
+            None => Err(Error::ClientSideAuth(ClientSideAuthError::Gss(
                 "GSS context is incomplete but produced no token".into(),
-            )),
+            ))),
         }
     }
 
@@ -447,7 +456,7 @@ impl<'a> ConnectionStateMachine<'a> {
     fn handle_gss_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected Authentication message, got '{}'",
                 type_byte as char
             )));
@@ -459,7 +468,7 @@ impl<'a> ConnectionStateMachine<'a> {
             AuthenticationMessage::Ok => {
                 let complete = self.gss_client.as_ref().is_some_and(GssClient::is_complete);
                 if !complete {
-                    return Err(Error::Auth(
+                    return Err(Error::ProtocolBug(
                         "Server accepted authentication before the GSS context was established"
                             .into(),
                     ));
@@ -471,17 +480,20 @@ impl<'a> ConnectionStateMachine<'a> {
                 let gss = self
                     .gss_client
                     .take()
-                    .ok_or_else(|| Error::LibraryBug("GSS client not initialized".into()))?;
+                    .ok_or_else(|| Error::ProtocolBug("GSS client not initialized".into()))?;
                 Ok(self.request_gss_step(gss, Some(data.to_vec())))
             }
-            _ => Err(Error::Auth(format!("Unexpected GSS message: {:?}", auth))),
+            _ => Err(Error::ProtocolBug(format!(
+                "Unexpected GSS message: {:?}",
+                auth
+            ))),
         }
     }
 
     fn handle_oauth_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected Authentication message, got '{}'",
                 type_byte as char
             )));
@@ -496,7 +508,7 @@ impl<'a> ConnectionStateMachine<'a> {
             }
             AuthenticationMessage::SaslContinue { data } => {
                 let error_json = simdutf8::compat::from_utf8(data)
-                    .map_err(|e| Error::Auth(format!("Invalid OAUTHBEARER error: {}", e)))?;
+                    .map_err(|e| Error::ProtocolBug(format!("Invalid OAUTHBEARER error: {}", e)))?;
 
                 if let Some(oauth_discovery_fn) = &self.options.oauth_discovery_fn {
                     oauth_discovery_fn(error_json);
@@ -507,7 +519,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::OauthFailed;
                 Ok(Action::WriteAndReadMessage)
             }
-            _ => Err(Error::Auth(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected OAUTHBEARER message: {:?}",
                 auth
             ))),
@@ -516,11 +528,11 @@ impl<'a> ConnectionStateMachine<'a> {
 
     pub fn take_scram_step(&mut self) -> Result<ScramStep> {
         if self.state != State::ScramStepPending {
-            return Err(Error::LibraryBug("No SCRAM step is pending".into()));
+            return Err(Error::ProtocolBug("No SCRAM step is pending".into()));
         }
         self.scram_step
             .take()
-            .ok_or_else(|| Error::LibraryBug("SCRAM step already taken".into()))
+            .ok_or_else(|| Error::ProtocolBug("SCRAM step already taken".into()))
     }
 
     pub fn finish_scram_step(&mut self, scram_step: ScramStep) {
@@ -532,10 +544,10 @@ impl<'a> ConnectionStateMachine<'a> {
         let (client, client_final) = self
             .scram_step
             .take()
-            .ok_or_else(|| Error::LibraryBug("SCRAM step not finished".into()))?
+            .ok_or_else(|| Error::ProtocolBug("SCRAM step not finished".into()))?
             .into_client_and_client_final();
         let client_final = client_final.ok_or_else(|| {
-            Error::LibraryBug("SCRAM step finished without a client-final-message".into())
+            Error::ProtocolBug("SCRAM step finished without a client-final-message".into())
         })?;
         self.scram_client = Some(client);
 
@@ -548,7 +560,7 @@ impl<'a> ConnectionStateMachine<'a> {
     fn handle_sasl_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected Authentication message, got '{}'",
                 type_byte as char
             )));
@@ -558,13 +570,14 @@ impl<'a> ConnectionStateMachine<'a> {
 
         match auth {
             AuthenticationMessage::SaslContinue { data } => {
-                let server_first = simdutf8::compat::from_utf8(data)
-                    .map_err(|e| Error::Auth(format!("Invalid server-first-message: {}", e)))?;
+                let server_first = simdutf8::compat::from_utf8(data).map_err(|e| {
+                    Error::ProtocolBug(format!("Invalid server-first-message: {}", e))
+                })?;
 
                 let scram = self
                     .scram_client
                     .take()
-                    .ok_or_else(|| Error::LibraryBug("SCRAM client not initialized".into()))?;
+                    .ok_or_else(|| Error::ProtocolBug("SCRAM client not initialized".into()))?;
 
                 self.scram_step = Some(ScramStep::new(scram, server_first.to_owned()));
                 self.state = State::ScramStepPending;
@@ -574,19 +587,18 @@ impl<'a> ConnectionStateMachine<'a> {
                 let scram = self
                     .scram_client
                     .as_ref()
-                    .ok_or_else(|| Error::LibraryBug("SCRAM client not initialized".into()))?;
+                    .ok_or_else(|| Error::ProtocolBug("SCRAM client not initialized".into()))?;
 
-                let server_final = simdutf8::compat::from_utf8(data)
-                    .map_err(|e| Error::Auth(format!("Invalid server-final-message: {}", e)))?;
+                let server_final = simdutf8::compat::from_utf8(data).map_err(|e| {
+                    Error::ProtocolBug(format!("Invalid server-final-message: {}", e))
+                })?;
 
-                scram
-                    .verify_server_final(server_final)
-                    .map_err(Error::Auth)?;
+                scram.verify_server_final(server_final)?;
 
                 self.state = State::WaitingAuthResult;
                 Ok(Action::ReadMessage)
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected SASL message: {:?}",
                 auth
             ))),
@@ -596,7 +608,7 @@ impl<'a> ConnectionStateMachine<'a> {
     fn handle_auth_result(&mut self, buffer_set: &BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
-            return Err(Error::LibraryBug(format!(
+            return Err(Error::ProtocolBug(format!(
                 "Expected AuthenticationOk, got '{}'",
                 type_byte as char
             )));
@@ -609,7 +621,10 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
             }
-            _ => Err(Error::Auth(format!("Unexpected auth result: {:?}", auth))),
+            _ => Err(Error::ProtocolBug(format!(
+                "Unexpected auth result: {:?}",
+                auth
+            ))),
         }
     }
 
@@ -634,7 +649,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::Finished;
                 Ok(Action::ReadyForQuery(transaction_status))
             }
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message during startup: '{}'",
                 type_byte as char
             ))),
@@ -650,14 +665,14 @@ impl ConnectionStateMachine<'_> {
             State::WaitingSslResponse => return self.handle_ssl_response(buffer_set),
             State::WaitingTlsHandshake => return self.handle_tls_handshake_complete(buffer_set),
             State::ScramStepPending => {
-                return Err(Error::LibraryBug(
+                return Err(Error::ProtocolBug(
                     "step() called before the SCRAM step finished".into(),
                 ));
             }
             State::ScramStepFinished => return self.handle_scram_step_finished(buffer_set),
             #[cfg(feature = "auth-gss")]
             State::GssStepPending => {
-                return Err(Error::LibraryBug(
+                return Err(Error::ProtocolBug(
                     "step() called before the GSS step finished".into(),
                 ));
             }
@@ -689,7 +704,7 @@ impl ConnectionStateMachine<'_> {
             State::WaitingAuth => self.handle_auth_message(buffer_set),
             State::SaslInProgress => self.handle_sasl_message(buffer_set),
             State::OauthInProgress => self.handle_oauth_message(buffer_set),
-            State::OauthFailed => Err(Error::Auth(format!(
+            State::OauthFailed => Err(Error::ProtocolBug(format!(
                 "Expected ErrorResponse after OAUTHBEARER failure, got '{}'",
                 type_byte as char
             ))),
@@ -697,7 +712,7 @@ impl ConnectionStateMachine<'_> {
             State::GssInProgress => self.handle_gss_message(buffer_set),
             State::WaitingAuthResult => self.handle_auth_result(buffer_set),
             State::WaitingReady => self.handle_ready_message(buffer_set),
-            _ => Err(Error::LibraryBug(format!(
+            _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
                 self.state
             ))),
@@ -782,7 +797,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::Unsupported(message) if message.starts_with("Server rejected protocol options") && message.contains("_pq_.unknown")),
+                matches!(&err, Error::IncompatibleServer(message) if message.starts_with("Server rejected protocol options") && message.contains("_pq_.unknown")),
                 "{sent:?}: {err}"
             );
         }
@@ -814,7 +829,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::LibraryBug(message) if message.starts_with("NegotiateProtocolVersion: server rejected")),
+                matches!(&err, Error::ProtocolBug(message) if message.starts_with("NegotiateProtocolVersion: server rejected")),
                 "{sent:?} {options:?}: {err}"
             );
         }
@@ -835,7 +850,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::LibraryBug(message) if message.starts_with("NegotiateProtocolVersion: server rejected")),
+            matches!(&err, Error::ProtocolBug(message) if message.starts_with("NegotiateProtocolVersion: server rejected")),
             "{err}"
         );
     }
@@ -917,7 +932,7 @@ mod tests {
                 );
             } else {
                 let err = result.unwrap_err();
-                assert!(matches!(err, Error::Unsupported(_)), "{tls_mode:?}: {err}");
+                assert!(matches!(err, Error::InvalidOpts(_)), "{tls_mode:?}: {err}");
                 assert_eq!(machine.state, State::Initial, "{tls_mode:?}");
                 assert!(buffer_set.write_buffer.is_empty(), "{tls_mode:?}");
             }
@@ -971,7 +986,7 @@ mod tests {
     }
 
     fn is_empty_parameter_name_error(err: &Error) -> bool {
-        matches!(err, Error::InvalidUsage(message) if message == "Empty parameter name in Opts::params")
+        matches!(err, Error::InvalidOpts(message) if message == "Empty parameter name in Opts::params")
     }
 
     #[test]
@@ -1054,7 +1069,7 @@ mod tests {
             buffer_set.write_buffer.extend_from_slice(b"stale");
             let err = machine.step(&mut buffer_set).unwrap_err();
             assert!(
-                matches!(&err, Error::InvalidUsage(message) if message == expected),
+                matches!(&err, Error::InvalidOpts(message) if message == expected),
                 "{expected}: {err}"
             );
             assert!(buffer_set.write_buffer.is_empty(), "{expected}");
@@ -1159,7 +1174,7 @@ mod tests {
             } else {
                 let err = result.unwrap_err();
                 assert!(
-                    matches!(&err, Error::Auth(message) if message.contains("not supported by server")),
+                    matches!(err, Error::Tls(TlsError::NotOffered)),
                     "{tls_mode:?}: {err}"
                 );
                 assert_eq!(machine.state, State::WaitingSslResponse, "{tls_mode:?}");
@@ -1195,7 +1210,7 @@ mod tests {
                 machine.set_ssl_response(response);
                 let err = machine.step(&mut buffer_set).unwrap_err();
                 assert!(
-                    matches!(err, Error::LibraryBug(_)),
+                    matches!(err, Error::ProtocolBug(_)),
                     "{tls_mode:?} {response}: {err}"
                 );
             }
@@ -1284,7 +1299,7 @@ mod tests {
                 &sasl_payload(mechanisms),
             )
             .unwrap_err();
-            assert!(matches!(err, Error::Auth(_)), "{err}");
+            assert!(matches!(err, Error::IncompatibleServer(_)), "{err}");
             assert!(
                 err.to_string().contains("No supported SASL mechanism"),
                 "{err}"
@@ -1337,7 +1352,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::InvalidUsage(message) if message == "NUL byte in password"),
+            matches!(&err, Error::InvalidOpts(message) if message == "NUL byte in password"),
             "{err}"
         );
         assert!(buffer_set.write_buffer.is_empty());
@@ -1424,7 +1439,9 @@ mod tests {
     fn password_fn_error_propagates() {
         let options = Opts {
             password: Some("static".into()),
-            password_fn: Some(Arc::new(|| Err(Error::Auth("vault unavailable".into())))),
+            password_fn: Some(Arc::new(|| {
+                Err(Error::Network(std::io::Error::other("vault unavailable")))
+            })),
             ..Opts::default()
         };
         let payloads = [
@@ -1443,7 +1460,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::Auth(message) if message == "vault unavailable"),
+                matches!(&err, Error::ClientSideAuth(ClientSideAuthError::CredentialCallback(source)) if source.to_string().contains("vault unavailable")),
                 "{err}"
             );
             assert!(buffer_set.write_buffer.is_empty());
@@ -1506,7 +1523,10 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::Auth(message) if message.contains("Password required")),
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::CredentialNotProvided("Password"))
+                ),
                 "{err}"
             );
         }
@@ -1526,7 +1546,7 @@ mod tests {
                 &auth_payload(code, &[]),
             )
             .unwrap_err();
-            assert!(matches!(err, Error::Unsupported(_)), "{err}");
+            assert!(matches!(err, Error::IncompatibleServer(_)), "{err}");
             assert!(buffer_set.write_buffer.is_empty());
         }
     }
@@ -1546,7 +1566,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::Auth(message) if message.contains("Host name required")),
+                matches!(&err, Error::InvalidOpts(message) if message.contains("Host name required")),
                 "{err}"
             );
             assert!(buffer_set.write_buffer.is_empty());
@@ -1575,7 +1595,7 @@ mod tests {
             assert!(buffer_set.write_buffer.is_empty());
 
             let err = machine.step(&mut buffer_set).unwrap_err();
-            assert!(matches!(err, Error::LibraryBug(_)), "{err}");
+            assert!(matches!(err, Error::ProtocolBug(_)), "{err}");
 
             let gss_step = machine.take_gss_step().unwrap();
             assert!(gss_step.server_token.is_none());
@@ -1597,7 +1617,12 @@ mod tests {
 
     fn error_response_payload(code: &str, message: &str) -> Vec<u8> {
         let mut payload = Vec::new();
-        for (field, value) in [(b'S', "FATAL"), (b'C', code), (b'M', message)] {
+        for (field, value) in [
+            (b'S', "FATAL"),
+            (b'V', "FATAL"),
+            (b'C', code),
+            (b'M', message),
+        ] {
             payload.push(field);
             payload.extend_from_slice(value.as_bytes());
             payload.push(0);
@@ -1705,7 +1730,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::Server(server) if server.code() == "28000"
+            matches!(&err, Error::Server(server) if server.sqlstate_code() == "28000"
                 && server.message() == "OAuth bearer authentication failed"),
             "{err}"
         );
@@ -1753,7 +1778,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::Auth(message) if message.contains("Expected ErrorResponse")),
+            matches!(&err, Error::ProtocolBug(message) if message.contains("Expected ErrorResponse")),
             "{err}"
         );
         assert_ne!(machine.state, State::WaitingReady);
@@ -1771,7 +1796,7 @@ mod tests {
             let mut buffer_set = BufferSet::new();
             let (_, action) = oauth_rejected_machine(&options, &mut buffer_set, error_json);
             let err = action.unwrap_err();
-            assert!(matches!(&err, Error::Auth(_)), "{err}");
+            assert!(matches!(&err, Error::ProtocolBug(_)), "{err}");
         }
         assert!(discovery_calls.lock().unwrap().is_empty());
     }
@@ -1780,7 +1805,9 @@ mod tests {
     fn oauth_bearer_token_fn_error_propagates() {
         let options = Opts {
             password: Some("static".into()),
-            oauth_bearer_token_fn: Some(Arc::new(|| Err(Error::Auth("issuer unreachable".into())))),
+            oauth_bearer_token_fn: Some(Arc::new(|| {
+                Err(Error::Network(std::io::Error::other("issuer unreachable")))
+            })),
             ..Opts::default()
         };
         let mut machine = auth_machine(&options);
@@ -1793,7 +1820,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::Auth(message) if message == "issuer unreachable"),
+            matches!(&err, Error::ClientSideAuth(ClientSideAuthError::CredentialCallback(source)) if source.to_string().contains("issuer unreachable")),
             "{err}"
         );
         assert!(buffer_set.write_buffer.is_empty());
@@ -1911,7 +1938,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::InvalidUsage(message) if message == "0x01 byte in OAuth bearer token"),
+            matches!(&err, Error::InvalidOpts(message) if message == "0x01 byte in OAuth bearer token"),
             "{err}"
         );
         assert!(buffer_set.write_buffer.is_empty());
@@ -1936,7 +1963,12 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::Auth(message) if message.contains("OAuth bearer token required")),
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::CredentialNotProvided(
+                        "OAuth bearer token"
+                    ))
+                ),
                 "{err}"
             );
             assert!(buffer_set.write_buffer.is_empty());
@@ -2055,7 +2087,7 @@ mod tests {
 
             assert!(matches!(
                 machine.take_scram_step(),
-                Err(Error::LibraryBug(_))
+                Err(Error::ProtocolBug(_))
             ));
             assert_eq!(machine.state, State::SaslInProgress);
 
@@ -2074,19 +2106,19 @@ mod tests {
             assert_eq!(machine.state, State::ScramStepPending);
 
             let step_err = machine.step(&mut buffer_set).unwrap_err();
-            assert!(matches!(step_err, Error::LibraryBug(_)), "{step_err}");
+            assert!(matches!(step_err, Error::ProtocolBug(_)), "{step_err}");
             assert_eq!(machine.state, State::ScramStepPending);
 
             let scram_step = machine.take_scram_step().ok().unwrap();
             assert!(matches!(
                 machine.take_scram_step(),
-                Err(Error::LibraryBug(_))
+                Err(Error::ProtocolBug(_))
             ));
 
             if iterations < 4096 {
                 let run_err = scram_step.run().err().unwrap();
                 assert!(
-                    matches!(&run_err, Error::Auth(message) if message.contains("below the minimum of 4096")),
+                    matches!(run_err, Error::ClientSideAuth(ClientSideAuthError::ScramIterationCount(count)) if count == iterations),
                     "{run_err}"
                 );
                 continue;
@@ -2106,7 +2138,7 @@ mod tests {
 
             assert!(matches!(
                 machine.take_scram_step(),
-                Err(Error::LibraryBug(_))
+                Err(Error::ProtocolBug(_))
             ));
         }
     }
@@ -2183,7 +2215,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&err, Error::Auth(message) if message.contains("No supported SASL mechanism")),
+            matches!(&err, Error::IncompatibleServer(message) if message.contains("No supported SASL mechanism")),
             "{err}"
         );
         assert!(buffer_set.write_buffer.is_empty());
@@ -2264,7 +2296,7 @@ mod tests {
     ) {
         let err = result.unwrap_err();
         assert!(
-            matches!(&err, Error::Auth(message) if message.contains(expected)),
+            matches!(&err, Error::Tls(TlsError::ChannelBindingUnavailable(message)) if message.contains(expected)),
             "{err}"
         );
         assert!(buffer_set.write_buffer.is_empty());
@@ -2537,7 +2569,13 @@ mod tests {
                 &auth_payload(12, b"v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
             )
             .unwrap_err();
-            assert!(matches!(err, Error::Auth(_)), "{err}");
+            assert!(
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::ServerSignature)
+                ),
+                "{err}"
+            );
             assert_ne!(machine.state, State::WaitingReady);
         }
     }
@@ -2555,13 +2593,23 @@ mod tests {
             let mut machine = auth_machine(&options);
             set_server_certificate(&mut machine, ECDSA_SHA256_CERTIFICATE);
             let mut buffer_set = BufferSet::new();
-            let result = feed(
+            let err = feed(
                 &mut machine,
                 &mut buffer_set,
                 msg_type::AUTHENTICATION,
                 &sasl_payload(&["SCRAM-SHA-256-PLUS"]),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    Error::ClientSideAuth(ClientSideAuthError::CredentialNotProvided("Password"))
+                ),
+                "{err}"
             );
-            assert_channel_binding_error(&machine, &buffer_set, result, "Password required");
+            assert!(buffer_set.write_buffer.is_empty());
+            assert!(machine.scram_client.is_none());
+            assert_eq!(machine.state, State::WaitingAuth);
         }
     }
 
@@ -2720,7 +2768,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                matches!(&err, Error::LibraryBug(message) if message.starts_with("ReadyForQuery: invalid transaction status byte")),
+                matches!(&err, Error::ProtocolBug(message) if message.starts_with("ReadyForQuery: invalid transaction status byte")),
                 "{status}: {err}"
             );
             assert_ne!(machine.state, State::Finished);

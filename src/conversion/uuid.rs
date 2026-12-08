@@ -1,25 +1,31 @@
 //! UUID type implementation (uuid crate).
 
-use crate::error::{Error, Result};
+use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 impl FromWireValue<'_> for uuid::Uuid {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::UUID {
-            return Err(Error::Decode(format!("cannot decode oid {} as UUID", oid)));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))?;
-        uuid::Uuid::parse_str(s).map_err(|e| Error::Decode(format!("invalid UUID: {}", e)))
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
+        uuid::Uuid::parse_str(s)
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UUID"))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::UUID {
-            return Err(Error::Decode(format!("cannot decode oid {} as UUID", oid)));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        uuid::Uuid::from_slice(bytes).map_err(|e| Error::Decode(format!("invalid UUID: {}", e)))
+        uuid::Uuid::from_slice(bytes)
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UUID"))
     }
 }
 
@@ -28,14 +34,19 @@ impl ToWireValue for uuid::Uuid {
         Some(oid::UUID)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::UUID => {
                 buf.extend_from_slice(&16_i32.to_be_bytes());
                 buf.extend_from_slice(self.as_bytes());
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::UUID, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }

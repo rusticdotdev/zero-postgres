@@ -45,6 +45,7 @@ use crate::protocol::frontend::{
     write_bind, write_describe_portal, write_execute, write_flush, write_parse, write_sync,
 };
 use crate::state::extended::PreparedStatement;
+use crate::state::{call_handler, merge_handler_error};
 use crate::statement::{IntoStatement, StatementRef};
 
 use super::conn::Conn;
@@ -144,9 +145,14 @@ impl<'a> Pipeline<'a> {
     /// Drain a single expectation.
     fn drain_expectation(&mut self, expectation: Expectation) {
         let mut handler = crate::handler::DropHandler::new();
+        let mut handler_error = None;
         let _ = match expectation {
-            Expectation::ParseBindExecute => self.claim_parse_bind_exec_inner(&mut handler),
-            Expectation::BindExecute => self.claim_bind_exec_inner(&mut handler, None),
+            Expectation::ParseBindExecute => {
+                self.claim_parse_bind_exec_inner(&mut handler, &mut handler_error)
+            }
+            Expectation::BindExecute => {
+                self.claim_bind_exec_inner(&mut handler, &mut handler_error, None)
+            }
             Expectation::Sync => self.consume_ready_for_query(),
         };
     }
@@ -323,7 +329,11 @@ impl<'a> Pipeline<'a> {
     ///
     /// Results must be claimed in the same order they were queued.
     #[cfg(feature = "lowlevel")]
-    pub fn claim<H: ExtendedHandler>(&mut self, ticket: Ticket<'_>, handler: &mut H) -> Result<()> {
+    pub fn claim<H: ExtendedHandler>(
+        &mut self,
+        ticket: Ticket<'_>,
+        handler: &mut H,
+    ) -> std::result::Result<(), H::Error> {
         self.claim_with_handler(ticket, handler)
     }
 
@@ -331,7 +341,7 @@ impl<'a> Pipeline<'a> {
         &mut self,
         ticket: Ticket<'_>,
         handler: &mut H,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), H::Error> {
         self.check_sequence(ticket.seq)?;
 
         // Auto-sync if buffer has unsent data
@@ -344,29 +354,39 @@ impl<'a> Pipeline<'a> {
             // Pop but don't process the exec expectation (server skipped it)
             self.expectations.pop_front();
             self.consume_pending_syncs()?;
-            return Err(Error::LibraryBug(
-                "pipeline aborted due to earlier error".into(),
-            ));
+            return Err(Error::PipelineAborted.into());
         }
 
         let expectation = self.expectations.pop_front();
 
+        let mut handler_error = None;
         let result = match expectation {
-            Some(Expectation::ParseBindExecute) => self.claim_parse_bind_exec_inner(handler),
-            Some(Expectation::BindExecute) => self.claim_bind_exec_inner(handler, ticket.stmt),
-            Some(Expectation::Sync) => Err(Error::LibraryBug("unexpected Sync expectation".into())),
-            None => Err(Error::LibraryBug("no expectation in queue".into())),
+            Some(Expectation::ParseBindExecute) => {
+                self.claim_parse_bind_exec_inner(handler, &mut handler_error)
+            }
+            Some(Expectation::BindExecute) => {
+                self.claim_bind_exec_inner(handler, &mut handler_error, ticket.stmt)
+            }
+            Some(Expectation::Sync) => {
+                Err(Error::ProtocolBug("unexpected Sync expectation".into()))
+            }
+            None => Err(Error::ProtocolBug("no expectation in queue".into())),
         };
 
-        if let Err(e) = &result {
-            if e.is_connection_broken() {
-                self.conn.is_broken = true;
-            }
-            self.aborted = true;
-        }
         self.claim_seq += 1;
-        self.consume_pending_syncs()?;
-        result
+        let result = match result {
+            Err(error) if error.is_connection_broken() => {
+                self.conn.is_broken = true;
+                self.aborted = true;
+                Err(error)
+            }
+            Err(error) => {
+                self.aborted = true;
+                self.consume_pending_syncs().and(Err(error))
+            }
+            Ok(()) => self.consume_pending_syncs(),
+        };
+        merge_handler_error(result, handler_error)
     }
 
     /// Claim and collect all rows.
@@ -407,7 +427,11 @@ impl<'a> Pipeline<'a> {
     }
 
     /// Claim Parse + Bind + Execute (for raw SQL exec() calls).
-    fn claim_parse_bind_exec_inner<H: ExtendedHandler>(&mut self, handler: &mut H) -> Result<()> {
+    fn claim_parse_bind_exec_inner<H: ExtendedHandler>(
+        &mut self,
+        handler: &mut H,
+        handler_error: &mut Option<H::Error>,
+    ) -> Result<()> {
         // Expect: ParseComplete
         self.read_next_message()?;
         if self.conn.buffer_set.type_byte != msg_type::PARSE_COMPLETE {
@@ -423,13 +447,14 @@ impl<'a> Pipeline<'a> {
         BindComplete::parse(&self.conn.buffer_set.read_buffer)?;
 
         // Now read rows
-        self.claim_rows_inner(handler)
+        self.claim_rows_inner(handler, handler_error)
     }
 
     /// Claim Bind + Execute (for prepared statement exec() calls).
     fn claim_bind_exec_inner<H: ExtendedHandler>(
         &mut self,
         handler: &mut H,
+        handler_error: &mut Option<H::Error>,
         stmt: Option<&PreparedStatement>,
     ) -> Result<()> {
         // Expect: BindComplete
@@ -443,11 +468,15 @@ impl<'a> Pipeline<'a> {
         let row_desc = stmt.and_then(|s| s.row_desc_payload());
 
         // Now read rows (no RowDescription/NoData expected from server)
-        self.claim_rows_cached_inner(handler, row_desc)
+        self.claim_rows_cached_inner(handler, handler_error, row_desc)
     }
 
     /// Common row reading logic (reads RowDescription from server).
-    fn claim_rows_inner<H: ExtendedHandler>(&mut self, handler: &mut H) -> Result<()> {
+    fn claim_rows_inner<H: ExtendedHandler>(
+        &mut self,
+        handler: &mut H,
+        handler_error: &mut Option<H::Error>,
+    ) -> Result<()> {
         // Expect RowDescription or NoData
         self.read_next_message()?;
         let has_rows = match self.conn.buffer_set.type_byte {
@@ -461,7 +490,7 @@ impl<'a> Pipeline<'a> {
                 false
             }
             _ => {
-                return Err(Error::LibraryBug(format!(
+                return Err(Error::ProtocolBug(format!(
                     "expected RowDescription or NoData, got '{}'",
                     self.conn.buffer_set.type_byte as char
                 )));
@@ -476,17 +505,19 @@ impl<'a> Pipeline<'a> {
             match type_byte {
                 msg_type::DATA_ROW => {
                     if !has_rows {
-                        return Err(Error::LibraryBug(
+                        return Err(Error::ProtocolBug(
                             "received DataRow but no RowDescription".into(),
                         ));
                     }
                     let cols = RowDescription::parse(&self.conn.buffer_set.column_buffer)?;
                     let row = DataRow::parse(&self.conn.buffer_set.read_buffer)?;
-                    handler.row(cols, row, &self.conn.type_registry)?;
+                    call_handler(handler_error, || {
+                        handler.row(cols, row, &self.conn.type_registry)
+                    });
                 }
                 msg_type::COMMAND_COMPLETE => {
                     let cmd = CommandComplete::parse(&self.conn.buffer_set.read_buffer)?;
-                    handler.result_end(cmd)?;
+                    call_handler(handler_error, || handler.result_end(cmd));
                     return Ok(());
                 }
                 msg_type::EMPTY_QUERY_RESPONSE => {
@@ -494,7 +525,7 @@ impl<'a> Pipeline<'a> {
                     return Ok(());
                 }
                 _ => {
-                    return Err(Error::LibraryBug(format!(
+                    return Err(Error::ProtocolBug(format!(
                         "unexpected message type in pipeline claim: '{}'",
                         type_byte as char
                     )));
@@ -507,6 +538,7 @@ impl<'a> Pipeline<'a> {
     fn claim_rows_cached_inner<H: ExtendedHandler>(
         &mut self,
         handler: &mut H,
+        handler_error: &mut Option<H::Error>,
         row_desc: Option<&[u8]>,
     ) -> Result<()> {
         // Read data rows until terminal message
@@ -517,15 +549,17 @@ impl<'a> Pipeline<'a> {
             match type_byte {
                 msg_type::DATA_ROW => {
                     let row_desc = row_desc.ok_or_else(|| {
-                        Error::LibraryBug("received DataRow but no RowDescription cached".into())
+                        Error::ProtocolBug("received DataRow but no RowDescription cached".into())
                     })?;
                     let cols = RowDescription::parse(row_desc)?;
                     let row = DataRow::parse(&self.conn.buffer_set.read_buffer)?;
-                    handler.row(cols, row, &self.conn.type_registry)?;
+                    call_handler(handler_error, || {
+                        handler.row(cols, row, &self.conn.type_registry)
+                    });
                 }
                 msg_type::COMMAND_COMPLETE => {
                     let cmd = CommandComplete::parse(&self.conn.buffer_set.read_buffer)?;
-                    handler.result_end(cmd)?;
+                    call_handler(handler_error, || handler.result_end(cmd));
                     return Ok(());
                 }
                 msg_type::EMPTY_QUERY_RESPONSE => {
@@ -533,7 +567,7 @@ impl<'a> Pipeline<'a> {
                     return Ok(());
                 }
                 _ => {
-                    return Err(Error::LibraryBug(format!(
+                    return Err(Error::ProtocolBug(format!(
                         "unexpected message type in pipeline claim: '{}'",
                         type_byte as char
                     )));
@@ -569,7 +603,7 @@ impl<'a> Pipeline<'a> {
 
     /// Create an error for unexpected message type.
     fn unexpected_message<T>(&self, expected: &str) -> Result<T> {
-        Err(Error::LibraryBug(format!(
+        Err(Error::ProtocolBug(format!(
             "expected {}, got '{}'",
             expected, self.conn.buffer_set.type_byte as char
         )))

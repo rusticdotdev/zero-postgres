@@ -38,7 +38,7 @@ impl Stream {
         match self {
             Stream::Tcp(buf_reader) => {
                 if !buf_reader.buffer().is_empty() {
-                    return Err(crate::error::Error::LibraryBug(
+                    return Err(crate::error::Error::ProtocolBug(
                         "Received unencrypted data after the SSL response".into(),
                     ));
                 }
@@ -46,14 +46,15 @@ impl Stream {
                 let connector = tokio_rustls::TlsConnector::from(config);
                 let tls_stream = connector
                     .connect(crate::tls::server_name(host)?, tcp_stream)
-                    .await?;
+                    .await
+                    .map_err(crate::tls::handshake_error)?;
                 Ok(Stream::Tls(BufReader::new(Box::new(tls_stream))))
             }
-            Stream::Tls(_) => Err(crate::error::Error::InvalidUsage(
+            Stream::Tls(_) => Err(crate::error::Error::ProtocolBug(
                 "Stream is already TLS".into(),
             )),
             #[cfg(unix)]
-            Stream::Unix(_) => Err(crate::error::Error::InvalidUsage(
+            Stream::Unix(_) => Err(crate::error::Error::ProtocolBug(
                 "Cannot upgrade Unix socket to TLS".into(),
             )),
         }
@@ -87,25 +88,23 @@ impl Stream {
         &mut self,
         buffer_set: &mut crate::buffer_set::BufferSet,
         max_length: Option<usize>,
-    ) -> std::io::Result<()> {
+    ) -> crate::error::Result<()> {
         buffer_set.type_byte = self.read_u8().await?;
 
         let mut length_bytes = [0u8; 4];
         self.read_exact(&mut length_bytes).await?;
         let length = u32::from_be_bytes(length_bytes) as usize;
         if length < 4 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("message length {length} is shorter than its own 4-byte length field"),
-            ));
+            return Err(crate::error::Error::ProtocolBug(format!(
+                "message length {length} is shorter than its own 4-byte length field"
+            )));
         }
         if let Some(max_length) = max_length
             && length > max_length
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("message length {length} exceeds the limit of {max_length}"),
-            ));
+            return Err(crate::error::Error::ProtocolBug(format!(
+                "message length {length} exceeds the limit of {max_length}"
+            )));
         }
 
         let payload_len = length - 4;

@@ -4,7 +4,7 @@
 #[path = "string_tests.rs"]
 mod tests;
 
-use crate::error::{Error, Result};
+use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
@@ -18,14 +18,10 @@ fn from_binary_for_non_builtin_oid<'a, T: FromWireValue<'a>>(
     oid: Oid,
     bytes: &'a [u8],
     types: &TypeRegistry,
-    rust_type: &str,
-) -> Result<T> {
+) -> Result<T, ValueDecodeError> {
     let wire_oid = types.wire_oid(oid);
     if wire_oid == oid {
-        return Err(Error::Decode(format!(
-            "cannot decode oid {} as {}",
-            oid, rust_type
-        )));
+        return Err(ValueDecodeError::type_mismatch::<T>(oid));
     }
     T::from_binary(wire_oid, bytes, types)
 }
@@ -37,31 +33,39 @@ fn encode_for_non_builtin_oid(
     target_oid: Oid,
     buf: &mut Vec<u8>,
     types: &TypeRegistry,
-) -> Result<()> {
+) -> Result<(), ValueEncodeError> {
     let wire_oid = types.wire_oid(target_oid);
     if wire_oid == target_oid {
-        return Err(Error::type_mismatch(oid::TEXT, target_oid));
+        return Err(ValueEncodeError::type_mismatch::<str>(target_oid));
     }
     text.encode(wire_oid, buf, types)
 }
 
 impl<'a> FromWireValue<'a> for &'a str {
-    fn from_text(_oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(
+        oid: Oid,
+        bytes: &'a [u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &'a [u8],
+        types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         match (oid, bytes.split_first()) {
             (oid::JSONB, Some((&JSONB_VERSION, text)))
             | (oid::JSONPATH, Some((&JSONPATH_VERSION, text))) => {
                 return Self::from_binary(oid::TEXT, text, types);
             }
             (oid::JSONB | oid::JSONPATH, _) => {
-                return Err(Error::Decode(format!(
-                    "unsupported binary version for oid {}",
-                    oid
-                )));
+                return Err(ValueDecodeError::malformed::<Self>(
+                    oid,
+                    "unsupported binary version",
+                ));
             }
             _ => {}
         }
@@ -70,31 +74,31 @@ impl<'a> FromWireValue<'a> for &'a str {
             oid,
             oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML
         ) {
-            return from_binary_for_non_builtin_oid(oid, bytes, types, "str");
+            return from_binary_for_non_builtin_oid(oid, bytes, types);
         }
         simdutf8::compat::from_utf8(bytes)
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))
     }
 }
 
 impl FromWireValue<'_> for String {
-    fn from_text(_oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         simdutf8::compat::from_utf8(bytes)
             .map(|s| s.to_owned())
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         match (oid, bytes.split_first()) {
             (oid::JSONB, Some((&JSONB_VERSION, text)))
             | (oid::JSONPATH, Some((&JSONPATH_VERSION, text))) => {
                 return Self::from_binary(oid::TEXT, text, types);
             }
             (oid::JSONB | oid::JSONPATH, _) => {
-                return Err(Error::Decode(format!(
-                    "unsupported binary version for oid {}",
-                    oid
-                )));
+                return Err(ValueDecodeError::malformed::<Self>(
+                    oid,
+                    "unsupported binary version",
+                ));
             }
             _ => {}
         }
@@ -103,11 +107,11 @@ impl FromWireValue<'_> for String {
             oid,
             oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML
         ) {
-            return from_binary_for_non_builtin_oid(oid, bytes, types, "String");
+            return from_binary_for_non_builtin_oid(oid, bytes, types);
         }
         simdutf8::compat::from_utf8(bytes)
             .map(|s| s.to_owned())
-            .map_err(|e| Error::Decode(format!("invalid UTF-8: {}", e)))
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))
     }
 }
 
@@ -116,7 +120,12 @@ impl ToWireValue for str {
         Some(oid::TEXT)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TEXT
             | oid::VARCHAR
@@ -142,12 +151,17 @@ impl ToWireValue for String {
         Some(oid::TEXT)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         self.as_str().encode(target_oid, buf, types)
     }
 }
 
-fn encode_with_version(version: u8, text: &str, buf: &mut Vec<u8>) -> Result<()> {
+fn encode_with_version(version: u8, text: &str, buf: &mut Vec<u8>) -> Result<(), ValueEncodeError> {
     let bytes = text.as_bytes();
     buf.extend_from_slice(&((bytes.len() + 1) as i32).to_be_bytes());
     buf.push(version);

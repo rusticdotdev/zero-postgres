@@ -24,8 +24,8 @@ fn void_decode_wrong_oid() {
 
 #[test]
 fn void_decode_null() {
-    <()>::from_null().unwrap();
-    assert_eq!(Option::<()>::from_null().unwrap(), None);
+    <()>::from_null(oid::VOID).unwrap();
+    assert_eq!(Option::<()>::from_null(oid::VOID).unwrap(), None);
     assert_eq!(
         Option::<()>::from_text(oid::VOID, b"", &TypeRegistry::default()).unwrap(),
         Some(())

@@ -9,7 +9,7 @@ use windows_sys::Win32::Security::Authentication::Identity::{
 };
 use windows_sys::Win32::Security::Credentials::SecHandle;
 
-use crate::error::{Error, Result};
+use crate::error::{ClientSideAuthError, Error, Result};
 
 const KERBEROS_PACKAGE: &str = "kerberos";
 const NEGOTIATE_PACKAGE: &str = "negotiate";
@@ -67,9 +67,9 @@ impl GssClient {
             )
         };
         if status != SEC_E_OK {
-            return Err(Error::Auth(format!(
+            return Err(Error::ClientSideAuth(ClientSideAuthError::Gss(format!(
                 "could not acquire SSPI credentials: {status:#010x}"
-            )));
+            ))));
         }
 
         self.credentials = Some(credentials);
@@ -80,8 +80,11 @@ impl GssClient {
         let credentials = self.acquire_credentials()?;
         let mut input_buffer = match server_token {
             Some(token) => Some(SecBuffer {
-                cbBuffer: u32::try_from(token.len())
-                    .map_err(|e| Error::Auth(format!("SSPI token too large: {e}")))?,
+                cbBuffer: u32::try_from(token.len()).map_err(|e| {
+                    Error::ClientSideAuth(ClientSideAuthError::Gss(format!(
+                        "SSPI token too large: {e}"
+                    )))
+                })?,
                 BufferType: SECBUFFER_TOKEN,
                 pvBuffer: token.as_ptr().cast_mut().cast::<c_void>(),
             }),
@@ -128,9 +131,9 @@ impl GssClient {
             )
         };
         if status != SEC_E_OK && status != SEC_I_CONTINUE_NEEDED {
-            return Err(Error::Auth(format!(
+            return Err(Error::ClientSideAuth(ClientSideAuthError::Gss(format!(
                 "SSPI continuation error: {status:#010x}"
-            )));
+            ))));
         }
         self.context = Some(new_context);
         self.complete = status == SEC_E_OK;

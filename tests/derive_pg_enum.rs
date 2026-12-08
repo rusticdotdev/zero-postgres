@@ -4,7 +4,12 @@ use core::fmt::Debug;
 use zero_postgres::conversion::{FromWireValue, PgArray, ToParams, ToWireValue};
 use zero_postgres::r#macro::PgEnum;
 use zero_postgres::protocol::types::{Oid, oid};
-use zero_postgres::{Error, PgType, PgTypeKind, TypeRegistry};
+use zero_postgres::{
+    ConversionReason, ParamsEncodeError, PgType, PgTypeKind, TypeRegistry, ValueDecodeError,
+    ValueEncodeError,
+};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const MOOD_OID: Oid = 40001;
 const MOOD_ARRAY_OID: Oid = 40002;
@@ -214,40 +219,69 @@ fn encoded<T: ToWireValue>(
     value: &T,
     target_oid: Oid,
     types: &TypeRegistry,
-) -> Result<Vec<u8>, Error> {
+) -> Result<Vec<u8>, ValueEncodeError> {
     let mut buf = Vec::new();
     value.encode(target_oid, &mut buf, types)?;
     Ok(buf)
 }
 
-fn assert_decode_error<T: Debug + for<'a> FromWireValue<'a>>(
+fn registry_mismatch_description(pg_type_name: &str) -> String {
+    format!("the TypeRegistry does not have this oid as PostgreSQL type \"{pg_type_name}\"")
+}
+
+fn assert_decode_type_mismatch<T: Debug + for<'a> FromWireValue<'a>>(
+    oid: Oid,
+    bytes: &[u8],
+    types: &TypeRegistry,
+    pg_type_name: &str,
+) {
+    let expected = registry_mismatch_description(pg_type_name);
+    let text = T::from_text(oid, bytes, types);
+    assert!(
+        matches!(text, Err(ValueDecodeError { oid: error_oid, reason: ConversionReason::TypeMismatch(description), .. }) if error_oid == oid && description == expected),
+        "from_text({oid}, {bytes:?}) = {text:?}"
+    );
+    let binary = T::from_binary(oid, bytes, types);
+    assert!(
+        matches!(binary, Err(ValueDecodeError { oid: error_oid, reason: ConversionReason::TypeMismatch(description), .. }) if error_oid == oid && description == expected),
+        "from_binary({oid}, {bytes:?}) = {binary:?}"
+    );
+}
+
+fn assert_decode_unknown_label<T: Debug + for<'a> FromWireValue<'a>>(
     oid: Oid,
     bytes: &[u8],
     types: &TypeRegistry,
 ) {
     let text = T::from_text(oid, bytes, types);
     assert!(
-        matches!(text, Err(Error::Decode(_))),
+        matches!(&text, Err(ValueDecodeError { oid: error_oid, reason: ConversionReason::Malformed(message), .. }) if *error_oid == oid && message.starts_with("unknown label")),
         "from_text({oid}, {bytes:?}) = {text:?}"
     );
     let binary = T::from_binary(oid, bytes, types);
     assert!(
-        matches!(binary, Err(Error::Decode(_))),
+        matches!(&binary, Err(ValueDecodeError { oid: error_oid, reason: ConversionReason::Malformed(message), .. }) if *error_oid == oid && message.starts_with("unknown label")),
         "from_binary({oid}, {bytes:?}) = {binary:?}"
     );
 }
 
-fn assert_encode_error<T: Debug + ToWireValue>(value: &T, target_oid: Oid, types: &TypeRegistry) {
+fn assert_encode_error<T: Debug + ToWireValue>(
+    value: &T,
+    target_oid: Oid,
+    types: &TypeRegistry,
+    pg_type_name: &str,
+) {
+    let expected = registry_mismatch_description(pg_type_name);
     let mut buf = b"prefix".to_vec();
     let result = value.encode(target_oid, &mut buf, types);
     assert!(
-        matches!(result, Err(Error::Encode(_))),
+        matches!(result, Err(ValueEncodeError { target_oid: error_oid, reason: ConversionReason::TypeMismatch(description), .. }) if error_oid == target_oid && description == expected),
         "encode({value:?}, {target_oid}) = {result:?}"
     );
     assert_eq!(buf, b"prefix");
 }
 
-fn assert_labels<T>(name: &str, labels: &[(T, &[u8])]) -> Result<(), Error>
+fn assert_labels<T>(name: &str, labels: &[(T, &[u8])]) -> TestResult
 where
     T: Debug + PartialEq + ToWireValue + for<'a> FromWireValue<'a>,
 {
@@ -265,7 +299,7 @@ where
 }
 
 #[test]
-fn explicit_name_round_trip() -> Result<(), Error> {
+fn explicit_name_round_trip() -> TestResult {
     let types = mood_registry();
     assert_eq!(Mood::natural_oid(&types), Some(MOOD_OID));
     assert_eq!(Mood::from_text(MOOD_OID, b"Happy", &types)?, Mood::Happy);
@@ -284,7 +318,7 @@ fn explicit_name_round_trip() -> Result<(), Error> {
 }
 
 #[test]
-fn encode_appends_to_existing_buffer() -> Result<(), Error> {
+fn encode_appends_to_existing_buffer() -> TestResult {
     let types = mood_registry();
     let mut buf = b"xy".to_vec();
     Mood::Happy.encode(MOOD_OID, &mut buf, &types)?;
@@ -294,7 +328,7 @@ fn encode_appends_to_existing_buffer() -> Result<(), Error> {
 }
 
 #[test]
-fn inferred_name_is_snake_case_of_ident() -> Result<(), Error> {
+fn inferred_name_is_snake_case_of_ident() -> TestResult {
     let types = registry_of(&[(CASED_OID, "order_status")]);
     assert_eq!(OrderStatus::natural_oid(&types), Some(CASED_OID));
     assert_eq!(
@@ -308,14 +342,24 @@ fn inferred_name_is_snake_case_of_ident() -> Result<(), Error> {
 
     let wrong_cases = registry_of(&[(CASED_OID, "OrderStatus"), (CASED_OID + 1, "orderstatus")]);
     assert_eq!(OrderStatus::natural_oid(&wrong_cases), None);
-    assert_decode_error::<OrderStatus>(CASED_OID, b"Pending", &wrong_cases);
-    assert_decode_error::<OrderStatus>(CASED_OID + 1, b"Pending", &wrong_cases);
-    assert_encode_error(&OrderStatus::Pending, CASED_OID, &wrong_cases);
+    assert_decode_type_mismatch::<OrderStatus>(CASED_OID, b"Pending", &wrong_cases, "order_status");
+    assert_decode_type_mismatch::<OrderStatus>(
+        CASED_OID + 1,
+        b"Pending",
+        &wrong_cases,
+        "order_status",
+    );
+    assert_encode_error(
+        &OrderStatus::Pending,
+        CASED_OID,
+        &wrong_cases,
+        "order_status",
+    );
     Ok(())
 }
 
 #[test]
-fn default_case_keeps_variant_ident() -> Result<(), Error> {
+fn default_case_keeps_variant_ident() -> TestResult {
     assert_labels(
         "order_status",
         &[
@@ -325,13 +369,13 @@ fn default_case_keeps_variant_ident() -> Result<(), Error> {
         ],
     )?;
     let types = registry_of(&[(CASED_OID, "order_status")]);
-    assert_decode_error::<OrderStatus>(CASED_OID, b"pending", &types);
-    assert_decode_error::<OrderStatus>(CASED_OID, b"in_progress", &types);
+    assert_decode_unknown_label::<OrderStatus>(CASED_OID, b"pending", &types);
+    assert_decode_unknown_label::<OrderStatus>(CASED_OID, b"in_progress", &types);
     Ok(())
 }
 
 #[test]
-fn every_case_value() -> Result<(), Error> {
+fn every_case_value() -> TestResult {
     assert_labels(
         "cased",
         &[
@@ -402,17 +446,17 @@ fn every_case_value() -> Result<(), Error> {
 #[test]
 fn case_labels_reject_other_spellings() {
     let types = registry_of(&[(CASED_OID, "cased")]);
-    assert_decode_error::<SnakeLabels>(CASED_OID, b"InProgress", &types);
-    assert_decode_error::<SnakeLabels>(CASED_OID, b"in-progress", &types);
-    assert_decode_error::<SnakeLabels>(CASED_OID, b"IN_PROGRESS", &types);
-    assert_decode_error::<KebabLabels>(CASED_OID, b"in_progress", &types);
-    assert_decode_error::<CamelLabels>(CASED_OID, b"InProgress", &types);
-    assert_decode_error::<UpperLabels>(CASED_OID, b"inprogress", &types);
-    assert_decode_error::<LowerLabels>(CASED_OID, b"INPROGRESS", &types);
+    assert_decode_unknown_label::<SnakeLabels>(CASED_OID, b"InProgress", &types);
+    assert_decode_unknown_label::<SnakeLabels>(CASED_OID, b"in-progress", &types);
+    assert_decode_unknown_label::<SnakeLabels>(CASED_OID, b"IN_PROGRESS", &types);
+    assert_decode_unknown_label::<KebabLabels>(CASED_OID, b"in_progress", &types);
+    assert_decode_unknown_label::<CamelLabels>(CASED_OID, b"InProgress", &types);
+    assert_decode_unknown_label::<UpperLabels>(CASED_OID, b"inprogress", &types);
+    assert_decode_unknown_label::<LowerLabels>(CASED_OID, b"INPROGRESS", &types);
 }
 
 #[test]
-fn name_and_case_in_one_attribute() -> Result<(), Error> {
+fn name_and_case_in_one_attribute() -> TestResult {
     let types = registry_of(&[(CASED_OID, "cased")]);
     assert_eq!(KebabLabels::natural_oid(&types), Some(CASED_OID));
     assert_eq!(
@@ -430,7 +474,7 @@ fn name_and_case_in_one_attribute() -> Result<(), Error> {
 }
 
 #[test]
-fn raw_ident_variants_and_enum_name() -> Result<(), Error> {
+fn raw_ident_variants_and_enum_name() -> TestResult {
     assert_labels(
         "keyword_labels",
         &[
@@ -447,15 +491,15 @@ fn raw_ident_variants_and_enum_name() -> Result<(), Error> {
         ],
     )?;
     let types = registry_of(&[(CASED_OID, "keyword_labels")]);
-    assert_decode_error::<RawIdentLabels>(CASED_OID, b"r#type", &types);
+    assert_decode_unknown_label::<RawIdentLabels>(CASED_OID, b"r#type", &types);
     Ok(())
 }
 
 #[test]
-fn single_variant() -> Result<(), Error> {
+fn single_variant() -> TestResult {
     assert_labels("one_label", &[(Single::Only, b"Only".as_slice())])?;
     let types = registry_of(&[(CASED_OID, "one_label")]);
-    assert_decode_error::<Single>(CASED_OID, b"", &types);
+    assert_decode_unknown_label::<Single>(CASED_OID, b"", &types);
     Ok(())
 }
 
@@ -476,24 +520,24 @@ fn unknown_label_is_decode_error() {
         b"\x00\x00\x00\x05Happy",
         b"Sad,Happy",
     ] {
-        assert_decode_error::<Mood>(MOOD_OID, label, &types);
+        assert_decode_unknown_label::<Mood>(MOOD_OID, label, &types);
     }
 }
 
 #[test]
 fn decode_rejects_oid_not_named_like_the_enum() {
     let types = mood_registry();
-    assert_decode_error::<Mood>(OTHER_ENUM_OID, b"Happy", &types);
-    assert_decode_error::<Mood>(MOOD_ARRAY_OID, b"Happy", &types);
-    assert_decode_error::<Mood>(oid::TEXT, b"Happy", &types);
-    assert_decode_error::<Mood>(oid::VARCHAR, b"Happy", &types);
-    assert_decode_error::<Mood>(0, b"Happy", &types);
-    assert_decode_error::<Mood>(Oid::MAX, b"Happy", &types);
-    assert_decode_error::<Mood>(MOOD_OID + 1000, b"Happy", &types);
+    assert_decode_type_mismatch::<Mood>(OTHER_ENUM_OID, b"Happy", &types, "mood");
+    assert_decode_type_mismatch::<Mood>(MOOD_ARRAY_OID, b"Happy", &types, "mood");
+    assert_decode_type_mismatch::<Mood>(oid::TEXT, b"Happy", &types, "mood");
+    assert_decode_type_mismatch::<Mood>(oid::VARCHAR, b"Happy", &types, "mood");
+    assert_decode_type_mismatch::<Mood>(0, b"Happy", &types, "mood");
+    assert_decode_type_mismatch::<Mood>(Oid::MAX, b"Happy", &types, "mood");
+    assert_decode_type_mismatch::<Mood>(MOOD_OID + 1000, b"Happy", &types, "mood");
 
     let empty = TypeRegistry::default();
-    assert_decode_error::<Mood>(MOOD_OID, b"Happy", &empty);
-    assert_decode_error::<Mood>(oid::TEXT, b"Happy", &empty);
+    assert_decode_type_mismatch::<Mood>(MOOD_OID, b"Happy", &empty, "mood");
+    assert_decode_type_mismatch::<Mood>(oid::TEXT, b"Happy", &empty, "mood");
 }
 
 #[test]
@@ -525,7 +569,7 @@ fn natural_oid_known_unknown_and_ambiguous() {
 }
 
 #[test]
-fn same_name_in_two_schemas_still_decodes_and_encodes_by_oid() -> Result<(), Error> {
+fn same_name_in_two_schemas_still_decodes_and_encodes_by_oid() -> TestResult {
     let two_schemas: TypeRegistry = [
         enum_type(MOOD_OID, "public", "mood"),
         enum_type(OTHER_SCHEMA_MOOD_OID, "other", "mood"),
@@ -554,14 +598,14 @@ fn encode_rejects_target_oid_not_named_like_the_enum() {
         0,
         Oid::MAX,
     ] {
-        assert_encode_error(&Mood::Happy, target_oid, &types);
-        assert_encode_error(&Some(Mood::Happy), target_oid, &types);
+        assert_encode_error(&Mood::Happy, target_oid, &types, "mood");
+        assert_encode_error(&Some(Mood::Happy), target_oid, &types, "mood");
     }
-    assert_encode_error(&Mood::Happy, MOOD_OID, &TypeRegistry::default());
+    assert_encode_error(&Mood::Happy, MOOD_OID, &TypeRegistry::default(), "mood");
 }
 
 #[test]
-fn option_round_trip() -> Result<(), Error> {
+fn option_round_trip() -> TestResult {
     let types = mood_registry();
     assert_eq!(
         <Option<Mood>>::from_text(MOOD_OID, b"Sad", &types)?,
@@ -571,10 +615,17 @@ fn option_round_trip() -> Result<(), Error> {
         <Option<Mood>>::from_binary(MOOD_OID, b"Happy", &types)?,
         Some(Mood::Happy)
     );
-    assert_eq!(<Option<Mood>>::from_null()?, None);
-    assert!(matches!(Mood::from_null(), Err(Error::Decode(_))));
-    assert_decode_error::<Option<Mood>>(MOOD_OID, b"sad", &types);
-    assert_decode_error::<Option<Mood>>(oid::TEXT, b"Sad", &types);
+    assert_eq!(<Option<Mood>>::from_null(MOOD_OID)?, None);
+    assert!(matches!(
+        Mood::from_null(MOOD_OID),
+        Err(ValueDecodeError {
+            oid: MOOD_OID,
+            reason: ConversionReason::UnexpectedNull,
+            ..
+        })
+    ));
+    assert_decode_unknown_label::<Option<Mood>>(MOOD_OID, b"sad", &types);
+    assert_decode_type_mismatch::<Option<Mood>>(oid::TEXT, b"Sad", &types, "mood");
 
     assert_eq!(
         encoded(&Some(Mood::Sad), MOOD_OID, &types)?,
@@ -592,7 +643,7 @@ fn option_round_trip() -> Result<(), Error> {
 }
 
 #[test]
-fn params_mixing_enum_and_builtin_types() -> Result<(), Error> {
+fn params_mixing_enum_and_builtin_types() -> TestResult {
     let types = mood_registry();
     let params = (Mood::Happy, Some(Mood::Sad), None::<Mood>, 7_i32, "x");
     assert_eq!(params.param_count(), 5);
@@ -616,11 +667,24 @@ fn params_mixing_enum_and_builtin_types() -> Result<(), Error> {
     let params = (Mood::Happy, 7_i32);
     assert!(matches!(
         params.natural_oids(&TypeRegistry::default()),
-        Err(Error::Encode(_))
+        Err(ParamsEncodeError::NoNaturalOid { index: 0, .. })
     ));
     let mut buf = Vec::new();
     let result = params.encode(&[oid::TEXT, oid::INT4], &mut buf, &types);
-    assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(ParamsEncodeError::Parameter {
+                index: 0,
+                source: ValueEncodeError {
+                    target_oid: oid::TEXT,
+                    reason: ConversionReason::TypeMismatch(_),
+                    ..
+                }
+            })
+        ),
+        "{result:?}"
+    );
 
     let list = vec![Mood::Sad, Mood::Ok];
     assert_eq!(list.natural_oids(&types)?, vec![MOOD_OID, MOOD_OID]);
@@ -631,7 +695,7 @@ fn params_mixing_enum_and_builtin_types() -> Result<(), Error> {
 }
 
 #[test]
-fn array_of_enum_round_trip() -> Result<(), Error> {
+fn array_of_enum_round_trip() -> TestResult {
     let types = mood_registry();
     let array = PgArray::new(&[3], &[1], vec![Mood::Sad, Mood::Happy, Mood::Ok])?;
     let bytes = encoded(&array, MOOD_ARRAY_OID, &types)?;
@@ -670,7 +734,17 @@ fn array_of_enum_round_trip() -> Result<(), Error> {
     .collect();
     let mut buf = b"prefix".to_vec();
     let result = array.encode(MOOD_ARRAY_OID, &mut buf, &wrong_element);
-    assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(ValueEncodeError {
+                target_oid: OTHER_ENUM_OID,
+                reason: ConversionReason::TypeMismatch(_),
+                ..
+            })
+        ),
+        "{result:?}"
+    );
     assert_eq!(buf, b"prefix");
 
     assert_eq!(<PgArray<Mood>>::natural_oid(&types), None);
@@ -678,7 +752,7 @@ fn array_of_enum_round_trip() -> Result<(), Error> {
 }
 
 #[test]
-fn non_strict_decodes_any_oid_with_any_registry() -> Result<(), Error> {
+fn non_strict_decodes_any_oid_with_any_registry() -> TestResult {
     let empty = TypeRegistry::default();
     let types = mood_registry();
     for registry in [&empty, &types] {
@@ -729,16 +803,16 @@ fn non_strict_unknown_label_is_decode_error() {
             b"\xff",
             b"Ok",
         ] {
-            assert_decode_error::<NonStrictMood>(MOOD_OID, label, registry);
-            assert_decode_error::<NonStrictMood>(oid::TEXT, label, registry);
+            assert_decode_unknown_label::<NonStrictMood>(MOOD_OID, label, registry);
+            assert_decode_unknown_label::<NonStrictMood>(oid::TEXT, label, registry);
         }
-        assert_decode_error::<NonStrictKebab>(oid::TEXT, b"InProgress", registry);
-        assert_decode_error::<NonStrictKebab>(oid::TEXT, b"in_progress", registry);
+        assert_decode_unknown_label::<NonStrictKebab>(oid::TEXT, b"InProgress", registry);
+        assert_decode_unknown_label::<NonStrictKebab>(oid::TEXT, b"in_progress", registry);
     }
 }
 
 #[test]
-fn non_strict_encodes_to_any_oid() -> Result<(), Error> {
+fn non_strict_encodes_to_any_oid() -> TestResult {
     let empty = TypeRegistry::default();
     let types = mood_registry();
     for registry in [&empty, &types] {
@@ -769,14 +843,14 @@ fn non_strict_encodes_to_any_oid() -> Result<(), Error> {
 }
 
 #[test]
-fn non_strict_natural_oid_still_uses_registry() -> Result<(), Error> {
+fn non_strict_natural_oid_still_uses_registry() -> TestResult {
     let empty = TypeRegistry::default();
     assert_eq!(NonStrictMood::natural_oid(&empty), None);
     assert_eq!(NonStrictKebab::natural_oid(&empty), None);
     assert_eq!(NonStrictInferred::natural_oid(&empty), None);
     assert!(matches!(
         (NonStrictMood::Happy,).natural_oids(&empty),
-        Err(Error::Encode(_))
+        Err(ParamsEncodeError::NoNaturalOid { index: 0, .. })
     ));
 
     assert_eq!(NonStrictMood::natural_oid(&mood_registry()), Some(MOOD_OID));
@@ -814,12 +888,12 @@ fn non_strict_natural_oid_still_uses_registry() -> Result<(), Error> {
 #[test]
 fn strict_default_is_unaffected_by_non_strict_sibling_with_same_name() {
     let empty = TypeRegistry::default();
-    assert_decode_error::<Mood>(oid::TEXT, b"Happy", &empty);
-    assert_encode_error(&Mood::Happy, oid::TEXT, &empty);
+    assert_decode_type_mismatch::<Mood>(oid::TEXT, b"Happy", &empty, "mood");
+    assert_encode_error(&Mood::Happy, oid::TEXT, &empty, "mood");
 }
 
 #[test]
-fn enum_name_on_non_enum_type_kind() -> Result<(), Error> {
+fn enum_name_on_non_enum_type_kind() -> TestResult {
     let types: TypeRegistry = [PgType {
         oid: BASE_MOOD_OID,
         schema: "public".into(),
@@ -839,7 +913,7 @@ fn enum_name_on_non_enum_type_kind() -> Result<(), Error> {
 }
 
 #[test]
-fn strict_true_behaves_like_default() -> Result<(), Error> {
+fn strict_true_behaves_like_default() -> TestResult {
     let types = mood_registry();
     assert_eq!(StrictMood::natural_oid(&types), Mood::natural_oid(&types));
     assert_eq!(
@@ -854,22 +928,22 @@ fn strict_true_behaves_like_default() -> Result<(), Error> {
         encoded(&StrictMood::Sad, MOOD_OID, &types)?,
         encoded(&Mood::Sad, MOOD_OID, &types)?
     );
-    assert_decode_error::<StrictMood>(MOOD_OID, b"happy", &types);
+    assert_decode_unknown_label::<StrictMood>(MOOD_OID, b"happy", &types);
     let empty = TypeRegistry::default();
     for oid in [OTHER_ENUM_OID, MOOD_ARRAY_OID, oid::TEXT, 0] {
-        assert_decode_error::<StrictMood>(oid, b"Happy", &types);
-        assert_encode_error(&StrictMood::Happy, oid, &types);
-        assert_decode_error::<StrictMood>(oid, b"Happy", &empty);
-        assert_encode_error(&StrictMood::Happy, oid, &empty);
+        assert_decode_type_mismatch::<StrictMood>(oid, b"Happy", &types, "mood");
+        assert_encode_error(&StrictMood::Happy, oid, &types, "mood");
+        assert_decode_type_mismatch::<StrictMood>(oid, b"Happy", &empty, "mood");
+        assert_encode_error(&StrictMood::Happy, oid, &empty, "mood");
     }
-    assert_decode_error::<StrictMood>(MOOD_OID, b"Happy", &empty);
-    assert_encode_error(&StrictMood::Happy, MOOD_OID, &empty);
+    assert_decode_type_mismatch::<StrictMood>(MOOD_OID, b"Happy", &empty, "mood");
+    assert_encode_error(&StrictMood::Happy, MOOD_OID, &empty, "mood");
     assert_eq!(StrictMood::natural_oid(&empty), None);
     Ok(())
 }
 
 #[test]
-fn attributes_split_over_several_pg_enum_attributes() -> Result<(), Error> {
+fn attributes_split_over_several_pg_enum_attributes() -> TestResult {
     assert_labels(
         "split",
         &[
@@ -890,7 +964,7 @@ fn attributes_split_over_several_pg_enum_attributes() -> Result<(), Error> {
 }
 
 #[test]
-fn acronyms_split_before_every_uppercase_letter() -> Result<(), Error> {
+fn acronyms_split_before_every_uppercase_letter() -> TestResult {
     assert_labels(
         "h_t_t_p_status",
         &[
@@ -901,11 +975,11 @@ fn acronyms_split_before_every_uppercase_letter() -> Result<(), Error> {
     )?;
     let types = registry_of(&[(CASED_OID, "http_status")]);
     assert_eq!(HTTPStatus::natural_oid(&types), None);
-    assert_decode_error::<HTTPStatus>(CASED_OID, b"not_found", &types);
+    assert_decode_type_mismatch::<HTTPStatus>(CASED_OID, b"not_found", &types, "h_t_t_p_status");
 
     let types = registry_of(&[(CASED_OID, "h_t_t_p_status")]);
-    assert_decode_error::<HTTPStatus>(CASED_OID, b"io_error", &types);
-    assert_decode_error::<HTTPStatus>(CASED_OID, b"44", &types);
-    assert_decode_error::<HTTPStatus>(CASED_OID, &[44], &types);
+    assert_decode_unknown_label::<HTTPStatus>(CASED_OID, b"io_error", &types);
+    assert_decode_unknown_label::<HTTPStatus>(CASED_OID, b"44", &types);
+    assert_decode_unknown_label::<HTTPStatus>(CASED_OID, &[44], &types);
     Ok(())
 }

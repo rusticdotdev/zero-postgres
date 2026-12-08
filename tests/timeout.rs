@@ -150,8 +150,8 @@ fn write_command_complete(stream: &mut TcpStream, tag: &str) -> std::io::Result<
 fn assert_timed_out<T>(result: Result<T, Error>, elapsed: Duration, timeout: Duration) {
     let error = result.err();
     assert!(
-        matches!(&error, Some(Error::Io(io_error)) if io_error.kind() == ErrorKind::TimedOut),
-        "expected Error::Io(TimedOut), got {error:?}"
+        matches!(&error, Some(Error::Network(io_error)) if io_error.kind() == ErrorKind::TimedOut),
+        "expected Error::Network(TimedOut), got {error:?}"
     );
     assert!(
         elapsed >= timeout.saturating_sub(TIMEOUT_TOLERANCE),
@@ -361,7 +361,7 @@ fn url_rejects_invalid_timeout_options() {
     ] {
         let result = Opts::try_from(format!("postgres://u@localhost/db?{query}").as_str());
         assert!(
-            matches!(result, Err(Error::InvalidUsage(_))),
+            matches!(result, Err(Error::InvalidOpts(_))),
             "{query} gave {:?}",
             result.map(|opts| opts.params)
         );

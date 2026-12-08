@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::ConversionReason;
 
 fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -375,7 +376,14 @@ fn binary_decode_ndigits_exceeds_digit_bytes() {
             bytes[..2].copy_from_slice(&ndigits.to_be_bytes());
             let error = BigDecimal::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default())
                 .unwrap_err();
-            assert!(matches!(error, Error::Decode(_)));
+            assert!(matches!(
+                error,
+                ValueDecodeError {
+                    oid: oid::NUMERIC,
+                    reason: ConversionReason::Malformed(_),
+                    ..
+                }
+            ));
         }
     }
 }

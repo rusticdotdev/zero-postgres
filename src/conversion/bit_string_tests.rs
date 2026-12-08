@@ -180,3 +180,15 @@ fn bit_string_at_byte_boundaries() {
         );
     }
 }
+
+#[test]
+fn encode_error_names_the_maximum_bit_length() {
+    let mut buf = Vec::new();
+    let reason =
+        encode_length_prefix_and_bit_length(MAX_BIT_LENGTH + 1, oid::VARBIT, &mut buf).unwrap_err();
+    assert!(matches!(
+        reason,
+        ConversionReason::OutOfRange(description)
+            if description == format!("bit string exceeds the maximum bit length {MAX_BIT_LENGTH}")
+    ));
+}

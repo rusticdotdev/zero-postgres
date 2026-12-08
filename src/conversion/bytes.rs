@@ -4,54 +4,64 @@
 #[path = "bytes_tests.rs"]
 mod tests;
 
-use crate::error::{Error, Result};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 impl<'a> FromWireValue<'a> for &'a [u8] {
-    fn from_text(oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(
+        oid: Oid,
+        bytes: &'a [u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
-            return Err(Error::Decode(format!("cannot decode oid {} as bytes", oid)));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         match memchr::memchr(b'\\', bytes) {
             None => Ok(bytes),
             Some(0) if bytes == b"\\x" => Ok(&bytes[2..]),
-            Some(_) => Err(Error::Decode(
-                "cannot borrow bytea in text format as bytes; decode as Vec<u8>".into(),
+            Some(_) => Err(ValueDecodeError::new::<Self>(
+                oid,
+                ConversionReason::TypeMismatch(
+                    "cannot borrow bytea in text format as bytes; decode as Vec<u8>",
+                ),
             )),
         }
     }
 
-    fn from_binary(oid: Oid, bytes: &'a [u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &'a [u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
-            return Err(Error::Decode(format!("cannot decode oid {} as bytes", oid)));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         Ok(bytes)
     }
 }
 
 impl FromWireValue<'_> for Vec<u8> {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as Vec<u8>",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         if bytes.starts_with(b"\\x") {
             decode_hex(&bytes[2..])
         } else {
             decode_escape(bytes)
         }
+        .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        _types: &TypeRegistry,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
-            return Err(Error::Decode(format!(
-                "cannot decode oid {} as Vec<u8>",
-                oid
-            )));
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         Ok(bytes.to_vec())
     }
@@ -62,14 +72,19 @@ impl ToWireValue for [u8] {
         Some(oid::BYTEA)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::BYTEA => {
                 buf.extend_from_slice(&(self.len() as i32).to_be_bytes());
                 buf.extend_from_slice(self);
                 Ok(())
             }
-            _ => Err(Error::type_mismatch(oid::BYTEA, target_oid)),
+            _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
     }
 }
@@ -79,7 +94,12 @@ impl ToWireValue for Vec<u8> {
         Some(oid::BYTEA)
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<()> {
+    fn encode(
+        &self,
+        target_oid: Oid,
+        buf: &mut Vec<u8>,
+        types: &TypeRegistry,
+    ) -> Result<(), ValueEncodeError> {
         self.as_slice().encode(target_oid, buf, types)
     }
 }
@@ -101,9 +121,9 @@ pub(super) static HEX_LOOKUP: [u8; 256] = {
 };
 
 /// Decode hex string to bytes
-fn decode_hex(hex: &[u8]) -> Result<Vec<u8>> {
+fn decode_hex(hex: &[u8]) -> Result<Vec<u8>, ConversionReason> {
     if !hex.len().is_multiple_of(2) {
-        return Err(Error::Decode("invalid hex length".into()));
+        return Err(ConversionReason::Malformed("invalid hex length"));
     }
 
     let mut result = Vec::with_capacity(hex.len() >> 1);
@@ -111,14 +131,14 @@ fn decode_hex(hex: &[u8]) -> Result<Vec<u8>> {
         let high = HEX_LOOKUP[hi as usize];
         let low = HEX_LOOKUP[lo as usize];
         if (high | low) > 0x0F {
-            return Err(Error::Decode("invalid hex digit".into()));
+            return Err(ConversionReason::Malformed("invalid hex digit"));
         }
         result.push((high << 4) | low);
     }
     Ok(result)
 }
 
-fn decode_escape(text: &[u8]) -> Result<Vec<u8>> {
+fn decode_escape(text: &[u8]) -> Result<Vec<u8>, ConversionReason> {
     let mut result = Vec::with_capacity(text.len());
     let mut rest = text;
     while let Some(position) = memchr::memchr(b'\\', rest) {
@@ -137,7 +157,7 @@ fn decode_escape(text: &[u8]) -> Result<Vec<u8>> {
                 result.push(((high - b'0') << 6) | ((middle - b'0') << 3) | (low - b'0'));
                 rest = &rest[position + 4..];
             }
-            _ => return Err(Error::Decode("invalid bytea escape".into())),
+            _ => return Err(ConversionReason::Malformed("invalid bytea escape")),
         }
     }
     result.extend_from_slice(rest);

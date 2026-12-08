@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::ConversionReason;
 
 use fraction::{BigFraction, DynaFraction, Fraction};
 
@@ -545,12 +546,20 @@ fn binary_decode_ndigits_exceeds_digit_bytes() {
             bytes[..2].copy_from_slice(&ndigits.to_be_bytes());
             assert!(matches!(
                 Fraction::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err(),
-                Error::Decode(_)
+                ValueDecodeError {
+                    oid: oid::NUMERIC,
+                    reason: ConversionReason::Malformed(_),
+                    ..
+                }
             ));
             assert!(matches!(
                 BigFraction::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default())
                     .unwrap_err(),
-                Error::Decode(_)
+                ValueDecodeError {
+                    oid: oid::NUMERIC,
+                    reason: ConversionReason::Malformed(_),
+                    ..
+                }
             ));
         }
     }

@@ -32,7 +32,7 @@ async fn server_errors_leave_connection_usable() -> Result<(), Error> {
 
     for (sql, sqlstate) in REJECTED {
         let err = conn.exec_drop(sql, (0_i32,)).await.expect_err(sql);
-        assert_eq!(err.sqlstate(), Some(sqlstate), "{sql}: {err}");
+        assert_eq!(err.sqlstate_code(), Some(sqlstate), "{sql}: {err}");
         let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (7_i32,)).await?;
         assert_eq!(rows, [(7,)]);
     }
@@ -41,14 +41,14 @@ async fn server_errors_leave_connection_usable() -> Result<(), Error> {
         .query_drop("SELECT * FROM missing_table")
         .await
         .expect_err("simple query should fail");
-    assert_eq!(err.sqlstate(), Some("42P01"), "{err}");
+    assert_eq!(err.sqlstate_code(), Some("42P01"), "{err}");
     conn.query_drop("SELECT 1").await?;
 
     let err = conn
         .exec_portal("SELECT $1::int4", ("abc",), async |_portal| Ok(()))
         .await
         .expect_err("bind should fail");
-    assert_eq!(err.sqlstate(), Some("22P02"), "{err}");
+    assert_eq!(err.sqlstate_code(), Some("22P02"), "{err}");
     assert!(!conn.is_broken());
     let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (8_i32,)).await?;
     assert_eq!(rows, [(8,)]);
@@ -132,7 +132,11 @@ async fn portal_decode_errors_leave_connection_usable() -> Result<(), Error> {
             .exec_portal(
                 "SELECT 'x'::text FROM generate_series(1, 100)",
                 (),
-                async |portal| portal.exec_foreach(max_rows, |_: (i32,)| Ok(())).await,
+                async |portal| {
+                    portal
+                        .exec_foreach(max_rows, |_: (i32,)| Ok::<_, Error>(()))
+                        .await
+                },
             )
             .await;
         assert!(matches!(&result, Err(Error::Decode(_))), "{result:?}");
@@ -151,7 +155,7 @@ async fn prepare_batch_server_error_leaves_connection_usable() -> Result<(), Err
         .prepare_batch(&["SELECT 1", "SELECT FROM WHERE", "SELECT 2"])
         .await;
     assert!(
-        matches!(&result, Err(Error::Server(error)) if error.code() == "42601"),
+        matches!(&result, Err(Error::Server(error)) if error.sqlstate_code() == "42601"),
         "{result:?}"
     );
     assert!(!conn.is_broken());

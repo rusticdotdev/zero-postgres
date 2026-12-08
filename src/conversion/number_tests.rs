@@ -1487,7 +1487,7 @@ fn u64_xid8_oid8_and_pg_lsn() {
     u64::from_text(oid::PG_LSN, b"16", &TypeRegistry::default()).unwrap_err();
 }
 
-fn encoded<T: ToWireValue>(value: T, target_oid: Oid) -> Result<Vec<u8>> {
+fn encoded<T: ToWireValue>(value: T, target_oid: Oid) -> Result<Vec<u8>, ValueEncodeError> {
     let mut buf = Vec::new();
     value.encode(target_oid, &mut buf, &TypeRegistry::default())?;
     Ok(buf)
@@ -1932,7 +1932,14 @@ fn f64_text_overflow() {
     ] {
         let err = f64::from_text(oid::NUMERIC, text.as_bytes(), &types).unwrap_err();
         assert!(
-            matches!(&err, Error::Decode(message) if message == "NUMERIC value overflows f64"),
+            matches!(
+                &err,
+                ValueDecodeError {
+                    oid: oid::NUMERIC,
+                    rust_type: "f64",
+                    reason: ConversionReason::OutOfRange("NUMERIC value overflows f64")
+                }
+            ),
             "{} {:?}",
             text,
             err
