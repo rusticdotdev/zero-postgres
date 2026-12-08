@@ -62,7 +62,7 @@ impl Conn {
     fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()>;
 }
 
-impl Transaction<'_> {
+impl Transaction {
     fn exec_portal_named<S, P>(&self, conn: &mut Conn, statement: S, params: P) -> Result<NamedPortal<'_>>;
 }
 ```

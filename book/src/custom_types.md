@@ -12,14 +12,15 @@ Because of this, a user should not hardcode the OID of a custom type.
 The OIDs should be read from the `pg_type` table in runtime with `conn.load_all_types()` or `conn.load_types()`.
 
 ```rust
-fn run(opts: Opts) -> Result<()> {
-    let mut conn = Con::new(opts)?;
+fn run(mut opts: Opts) -> Result<()> {
+    let mut conn = Conn::new(opts.clone())?;
     let registry1: TypeRegistry = conn.load_all_types()?;
-    let registry2: TypeRegistry = conn.load_types(&["pgvector"])?;
+    let registry2: TypeRegistry = conn.load_types(&["vector"])?;
 
-    opts.registry = registry1;
+    opts.type_registry = Arc::new(registry1);
     let pool = Pool::new(opts);
     run_app(pool);
+    Ok(())
 }
 ```
 

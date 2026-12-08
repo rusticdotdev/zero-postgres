@@ -25,7 +25,7 @@ An unnamed portal lives till
 
 ## Named Portal
 
-A named portal is created by `Conn::exec_portal_named`.
+A named portal is created by `Transaction::exec_portal_named`.
 
 A named portal lives till
 - the end of transaction
@@ -40,9 +40,13 @@ For large result sets, use `exec_portal` to fetch rows incrementally with a hand
 let stmt = conn.prepare("SELECT * FROM large_table")?;
 
 conn.exec_portal(&stmt, (), |portal| {
-    let mut handler = RowCollector::new();
-    while portal.exec(100, &mut handler)? {
-        // process handler.rows and clear for next batch
+    loop {
+        let mut handler = CollectHandler::<(i32, String)>::new();
+        let has_more = portal.exec(100, &mut handler)?;
+        process(handler.into_rows());
+        if !has_more {
+            break;
+        }
     }
     Ok(())
 })?;
