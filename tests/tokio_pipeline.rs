@@ -379,7 +379,7 @@ async fn pipeline_read_first_empty() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn pipeline_auto_sync_basic() -> Result<(), Error> {
+async fn pipeline_auto_flush_basic() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
     let (r1, r2) = conn
@@ -590,6 +590,7 @@ async fn pipeline_continue_after_error_batch() -> Result<(), Error> {
             let result3: Result<Vec<(i32,)>, _> = p.read_collect().await;
             result3.unwrap_err();
 
+            p.sync().await?;
             p.exec("SELECT $1::int", (4,))?;
             p.exec("SELECT $1::int", (5,))?;
 
@@ -962,5 +963,102 @@ async fn pipeline_unfinished_closure_marks_connection_broken() -> Result<(), Err
     assert!(conn.is_broken());
     let next = conn.query_drop("SELECT 1").await;
     assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_read_does_not_commit() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_read_commit_test_async (id int)")
+        .await?;
+
+    let failed = conn
+        .pipeline(async |p| {
+            p.exec(
+                "INSERT INTO _pipeline_read_commit_test_async VALUES (1)",
+                (),
+            )?;
+            p.read_drop().await?;
+            p.exec("SELECT 1/0", ())?;
+            Ok(p.read_drop().await)
+        })
+        .await?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn
+        .query_collect("SELECT id FROM _pipeline_read_commit_test_async")
+        .await?;
+    assert_eq!(rows, []);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_sync_commits_before_later_failure() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_sync_commit_test_async (id int)")
+        .await?;
+
+    let failed = conn
+        .pipeline(async |p| {
+            p.exec(
+                "INSERT INTO _pipeline_sync_commit_test_async VALUES (1)",
+                (),
+            )?;
+            p.read_drop().await?;
+            p.sync().await?;
+            p.exec("SELECT 1/0", ())?;
+            Ok(p.read_drop().await)
+        })
+        .await?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn
+        .query_collect("SELECT id FROM _pipeline_sync_commit_test_async")
+        .await?;
+    assert_eq!(rows, [(1,)]);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_stays_aborted_until_sync() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let (failed, skipped, aborted_before_sync, rows, aborted_after_sync) = conn
+        .pipeline(async |p| {
+            p.exec("SELECT 1/0", ())?;
+            let failed = p.read_drop().await;
+            p.exec("SELECT 1", ())?;
+            let skipped = p.read_collect::<(i32,)>().await;
+            let aborted_before_sync = p.is_aborted();
+            p.sync().await?;
+            p.exec("SELECT 2", ())?;
+            let rows = p.read_collect::<(i32,)>().await?;
+            Ok((failed, skipped, aborted_before_sync, rows, p.is_aborted()))
+        })
+        .await?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(
+        matches!(skipped, Err(Error::PipelineAborted)),
+        "{skipped:?}"
+    );
+    assert!(aborted_before_sync);
+    assert_eq!(rows, [(2,)]);
+    assert!(!aborted_after_sync);
+    assert!(!conn.is_broken());
+    verify_connection(&mut conn).await?;
     Ok(())
 }

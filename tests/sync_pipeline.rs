@@ -233,7 +233,7 @@ fn pipeline_aborted_state() -> Result<(), Error> {
         let r1: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(r1, vec![(1,)]);
 
-        // t2 fails - pipeline becomes aborted
+        // `SELECT 1/0` fails - pipeline becomes aborted
         let result: Result<Vec<(i32,)>, _> = p.read_collect();
         result.unwrap_err();
 
@@ -406,17 +406,17 @@ fn pipeline_read_first_empty() -> Result<(), Error> {
     Ok(())
 }
 
-// === Auto-Sync Tests ===
+// === Auto-Flush Tests ===
 
-/// Test basic auto-sync: read without explicit sync()
+/// Test basic auto-flush: read without explicit flush()
 #[test]
-fn pipeline_auto_sync_basic() -> Result<(), Error> {
+fn pipeline_auto_flush_basic() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let (r1, r2) = conn.pipeline(|p| {
         p.exec("SELECT $1::int", (1,))?;
         p.exec("SELECT $1::int", (2,))?;
-        // No explicit sync() - read should auto-sync
+        // No explicit flush() - read should auto-flush
         let r1: Vec<(i32,)> = p.read_collect()?;
         let r2: Vec<(i32,)> = p.read_collect()?;
         Ok((r1, r2))
@@ -439,7 +439,7 @@ fn pipeline_interleaved_exec_read() -> Result<(), Error> {
         p.exec("SELECT $1::int", (1,))?;
         p.exec("SELECT $1::int", (2,))?;
 
-        // Read first two (auto-syncs)
+        // Read first two (auto-flushes)
         let r1: Vec<(i32,)> = p.read_collect()?;
         let r2: Vec<(i32,)> = p.read_collect()?;
 
@@ -447,7 +447,7 @@ fn pipeline_interleaved_exec_read() -> Result<(), Error> {
         p.exec("SELECT $1::int", (3,))?;
         p.exec("SELECT $1::int", (4,))?;
 
-        // Read remaining (auto-syncs again)
+        // Read remaining (auto-flushes again)
         let r3: Vec<(i32,)> = p.read_collect()?;
         let r4: Vec<(i32,)> = p.read_collect()?;
 
@@ -473,17 +473,17 @@ fn pipeline_partial_read_then_exec() -> Result<(), Error> {
         p.exec("SELECT $1::int", (2,))?;
         p.exec("SELECT $1::int", (3,))?;
 
-        // Read only first one (auto-syncs all 3)
+        // Read only first one (auto-flushes all 3)
         let r1: Vec<(i32,)> = p.read_collect()?;
 
-        // Queue more operations before reading t2, t3
+        // Queue more operations before reading r2, r3
         p.exec("SELECT $1::int", (4,))?;
         p.exec("SELECT $1::int", (5,))?;
 
-        // Read t2 (no sync needed, was synced with t1)
+        // Read r2 (no flush needed, was flushed with r1)
         let r2: Vec<(i32,)> = p.read_collect()?;
 
-        // Read t3 - this should trigger sync for t4, t5
+        // Read r3 - this should trigger flush for r4, r5
         let r3: Vec<(i32,)> = p.read_collect()?;
 
         // Read remaining
@@ -526,11 +526,11 @@ fn pipeline_multiple_batches_with_error() -> Result<(), Error> {
         let r3: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(r3, vec![(3,)]);
 
-        // t4 fails
+        // result4 fails
         let result4: Result<Vec<(i32,)>, _> = p.read_collect();
         result4.unwrap_err();
 
-        // t5 should fail due to aborted state
+        // result5 should fail due to aborted state
         let result5: Result<Vec<(i32,)>, _> = p.read_collect();
         assert!(result5.is_err());
         assert!(result5.unwrap_err().to_string().contains("aborted"));
@@ -568,7 +568,7 @@ fn pipeline_error_recovery_new_batch() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test explicit flush then read (no auto-sync)
+/// Test explicit flush then read (no auto-flush)
 #[test]
 fn pipeline_explicit_flush() -> Result<(), Error> {
     let mut conn = get_conn()?;
@@ -580,7 +580,7 @@ fn pipeline_explicit_flush() -> Result<(), Error> {
         // Explicit flush - sends FLUSH not SYNC
         p.flush()?;
 
-        // Reads don't auto-sync (buffer is empty)
+        // Reads don't auto-flush (buffer is empty)
         let r1: Vec<(i32,)> = p.read_collect()?;
         let r2: Vec<(i32,)> = p.read_collect()?;
 
@@ -633,16 +633,15 @@ fn pipeline_continue_after_error_batch() -> Result<(), Error> {
         let r1: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(r1, vec![(1,)]);
 
-        // t2 fails
+        // result2 fails
         let result2: Result<Vec<(i32,)>, _> = p.read_collect();
         result2.unwrap_err();
 
-        // t3 fails due to aborted
+        // result3 fails due to aborted
         let result3: Result<Vec<(i32,)>, _> = p.read_collect();
         result3.unwrap_err();
 
-        // After consuming all reads from error batch (including ReadyForQuery),
-        // pipeline should recover and allow new batch
+        p.sync()?;
         p.exec("SELECT $1::int", (4,))?;
         p.exec("SELECT $1::int", (5,))?;
 
@@ -974,5 +973,84 @@ fn pipeline_unfinished_closure_marks_connection_broken() -> Result<(), Error> {
     assert!(conn.is_broken());
     let next = conn.query_drop("SELECT 1");
     assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+    Ok(())
+}
+
+#[test]
+fn pipeline_read_does_not_commit() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_read_commit_test (id int)")?;
+
+    let failed = conn.pipeline(|p| {
+        p.exec("INSERT INTO _pipeline_read_commit_test VALUES (1)", ())?;
+        p.read_drop()?;
+        p.exec("SELECT 1/0", ())?;
+        Ok(p.read_drop())
+    })?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT id FROM _pipeline_read_commit_test")?;
+    assert_eq!(rows, []);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_sync_commits_before_later_failure() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_sync_commit_test (id int)")?;
+
+    let failed = conn.pipeline(|p| {
+        p.exec("INSERT INTO _pipeline_sync_commit_test VALUES (1)", ())?;
+        p.read_drop()?;
+        p.sync()?;
+        p.exec("SELECT 1/0", ())?;
+        Ok(p.read_drop())
+    })?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT id FROM _pipeline_sync_commit_test")?;
+    assert_eq!(rows, [(1,)]);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_stays_aborted_until_sync() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let (failed, skipped, aborted_before_sync, rows, aborted_after_sync) = conn.pipeline(|p| {
+        p.exec("SELECT 1/0", ())?;
+        let failed = p.read_drop();
+        p.exec("SELECT 1", ())?;
+        let skipped = p.read_collect::<(i32,)>();
+        let aborted_before_sync = p.is_aborted();
+        p.sync()?;
+        p.exec("SELECT 2", ())?;
+        let rows = p.read_collect::<(i32,)>()?;
+        Ok((failed, skipped, aborted_before_sync, rows, p.is_aborted()))
+    })?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(
+        matches!(skipped, Err(Error::PipelineAborted)),
+        "{skipped:?}"
+    );
+    assert!(aborted_before_sync);
+    assert_eq!(rows, [(2,)]);
+    assert!(!aborted_after_sync);
+    assert!(!conn.is_broken());
+    verify_connection(&mut conn)?;
     Ok(())
 }

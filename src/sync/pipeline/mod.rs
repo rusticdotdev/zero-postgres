@@ -281,9 +281,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             return Err(Error::InvalidUsage("no queued statement to read".into()));
         }
 
-        if !self.conn.buffer_set.write_buffer.is_empty() {
-            self.sync()?;
-        }
+        self.flush()?;
 
         if let Some(error) = self.drain_pending_syncs()? {
             return Err(error);
