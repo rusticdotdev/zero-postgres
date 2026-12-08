@@ -953,9 +953,9 @@ impl Conn {
     }
 
     /// Run a pipeline of batched queries.
-    pub async fn pipeline<T, F>(&mut self, f: F) -> Result<T>
+    pub async fn pipeline<'stmt, T, F>(&mut self, f: F) -> Result<T>
     where
-        F: AsyncFnOnce(&mut super::pipeline::Pipeline<'_>) -> Result<T>,
+        F: AsyncFnOnce(&mut super::pipeline::Pipeline<'_, 'stmt>) -> Result<T>,
     {
         let mut pipeline = std::mem::DropGuard::new(
             super::pipeline::Pipeline::new_inner(self),

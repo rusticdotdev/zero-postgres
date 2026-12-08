@@ -46,17 +46,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let (active, inactive, count) = conn.pipeline(|p| {
             // Execute with different parameters - all queries are sent together
-            let t1 = p.exec(&stmts[0], (true,))?;
-            let t2 = p.exec(&stmts[0], (false,))?;
-            let t3 = p.exec(&stmts[1], ())?;
+            p.exec(&stmts[0], (true,))?;
+            p.exec(&stmts[0], (false,))?;
+            p.exec(&stmts[1], ())?;
 
             // Send sync to flush all commands
             p.sync()?;
 
-            // Claim results in the order they were queued
-            let active: Vec<(i32, String)> = p.claim_collect(t1)?;
-            let inactive: Vec<(i32, String)> = p.claim_collect(t2)?;
-            let count: Vec<(i64,)> = p.claim_collect(t3)?;
+            // Read results in the order they were queued
+            let active: Vec<(i32, String)> = p.read_collect()?;
+            let inactive: Vec<(i32, String)> = p.read_collect()?;
+            let count: Vec<(i64,)> = p.read_collect()?;
 
             Ok((active, inactive, count))
         })?;
@@ -81,15 +81,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let (names, alice, bob) = conn.pipeline(|p| {
             // Execute raw SQL directly (no need to prepare)
-            let t1 = p.exec("SELECT name FROM users ORDER BY name", ())?;
-            let t2 = p.exec("SELECT name FROM users WHERE id = $1", (1_i32,))?;
-            let t3 = p.exec("SELECT name FROM users WHERE id = $1", (2_i32,))?;
+            p.exec("SELECT name FROM users ORDER BY name", ())?;
+            p.exec("SELECT name FROM users WHERE id = $1", (1_i32,))?;
+            p.exec("SELECT name FROM users WHERE id = $1", (2_i32,))?;
 
             p.sync()?;
 
-            let names: Vec<(String,)> = p.claim_collect(t1)?;
-            let alice: Option<(String,)> = p.claim_one(t2)?;
-            let bob: Option<(String,)> = p.claim_one(t3)?;
+            let names: Vec<(String,)> = p.read_collect()?;
+            let alice: Option<(String,)> = p.read_first()?;
+            let bob: Option<(String,)> = p.read_first()?;
 
             Ok((names, alice, bob))
         })?;
@@ -111,15 +111,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let (all, active_count) = conn.pipeline(|p| {
             // Mix prepared statements and raw SQL
-            let t1 = p.exec(&stmt, (0_i32,))?;
-            let t2 = p.exec("SELECT COUNT(*) FROM users WHERE active = $1", (true,))?;
-            let t3 = p.exec(&stmt, (2_i32,))?;
+            p.exec(&stmt, (0_i32,))?;
+            p.exec("SELECT COUNT(*) FROM users WHERE active = $1", (true,))?;
+            p.exec(&stmt, (2_i32,))?;
 
             p.sync()?;
 
-            let all: Vec<(i32, String)> = p.claim_collect(t1)?;
-            let active_count: Option<(i64,)> = p.claim_one(t2)?;
-            p.claim_drop(t3)?;
+            let all: Vec<(i32, String)> = p.read_collect()?;
+            let active_count: Option<(i64,)> = p.read_first()?;
+            p.read_drop()?;
 
             Ok((all, active_count))
         })?;

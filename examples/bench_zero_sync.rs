@@ -45,9 +45,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         const BATCH_SIZE: usize = 1000;
         for chunk in rows.chunks(BATCH_SIZE) {
             conn.pipeline(|p| {
-                let mut tickets = Vec::with_capacity(chunk.len());
                 for (username, age, email, score, description) in chunk.iter() {
-                    let ticket = p.exec(
+                    p.exec(
                         &insert_stmt,
                         (
                             username.as_str(),
@@ -57,13 +56,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             description.as_str(),
                         ),
                     )?;
-                    tickets.push(ticket);
                 }
 
                 p.sync()?;
 
-                for ticket in tickets {
-                    p.claim_drop(ticket)?;
+                for _ in chunk {
+                    p.read_drop()?;
                 }
 
                 Ok(())

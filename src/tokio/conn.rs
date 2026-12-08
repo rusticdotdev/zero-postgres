@@ -1057,25 +1057,25 @@ impl Conn {
     ///     "INSERT INTO users (name) VALUES ($1) RETURNING id",
     /// ]).await?;
     ///
-    /// let (active, inactive, count) = conn.pipeline(|p| async move {
+    /// let (active, inactive, count) = conn.pipeline(async |p| {
     ///     // Queue executions
-    ///     let t1 = p.exec(&stmts[0], (true,)).await?;
-    ///     let t2 = p.exec(&stmts[0], (false,)).await?;
-    ///     let t3 = p.exec("SELECT COUNT(*) FROM users", ()).await?;
+    ///     p.exec(&stmts[0], (true,))?;
+    ///     p.exec(&stmts[0], (false,))?;
+    ///     p.exec("SELECT COUNT(*) FROM users", ())?;
     ///
     ///     p.sync().await?;
     ///
-    ///     // Claim results in order with different methods
-    ///     let active: Vec<(i32, String)> = p.claim_collect(t1).await?;
-    ///     let inactive: Option<(i32, String)> = p.claim_one(t2).await?;
-    ///     let count: Vec<(i64,)> = p.claim_collect(t3).await?;
+    ///     // Read results in order with different methods
+    ///     let active: Vec<(i32, String)> = p.read_collect().await?;
+    ///     let inactive: Option<(i32, String)> = p.read_first().await?;
+    ///     let count: Vec<(i64,)> = p.read_collect().await?;
     ///
     ///     Ok((active, inactive, count))
     /// }).await?;
     /// ```
-    pub async fn pipeline<T, F>(&mut self, f: F) -> Result<T>
+    pub async fn pipeline<'stmt, T, F>(&mut self, f: F) -> Result<T>
     where
-        F: AsyncFnOnce(&mut super::pipeline::Pipeline<'_>) -> Result<T>,
+        F: AsyncFnOnce(&mut super::pipeline::Pipeline<'_, 'stmt>) -> Result<T>,
     {
         let mut pipeline = std::mem::DropGuard::new(
             super::pipeline::Pipeline::new_inner(self),

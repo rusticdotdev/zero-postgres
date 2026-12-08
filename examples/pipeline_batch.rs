@@ -48,18 +48,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let ids = conn.pipeline(|p| {
             // Queue all inserts
-            let mut tickets = Vec::new();
             for (name, price, qty) in &products {
-                let t = p.exec(&insert_stmt, (*name, *price, *qty))?;
-                tickets.push(t);
+                p.exec(&insert_stmt, (*name, *price, *qty))?;
             }
 
             p.sync()?;
 
-            // Claim all insert results
+            // Read all insert results
             let mut ids = Vec::new();
-            for t in tickets {
-                let id: Option<(i32,)> = p.claim_one(t)?;
+            for _ in &products {
+                let id: Option<(i32,)> = p.read_first()?;
                 if let Some((id,)) = id {
                     ids.push(id);
                 }
@@ -87,18 +85,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let updated = conn.pipeline(|p| {
             // Queue updates for first 50 products
-            let mut tickets = Vec::new();
             for id in 1..=50 {
-                let t = p.exec(&update_stmt, (1.10, id))?;
-                tickets.push(t);
+                p.exec(&update_stmt, (1.10, id))?;
             }
 
             p.sync()?;
 
             let mut updated = 0;
-            for t in tickets {
+            for _ in 1..=50 {
                 // Note: price is NUMERIC which uses binary format, so we decode as f64
-                let result: Vec<(i32, f64)> = p.claim_collect(t)?;
+                let result: Vec<(i32, f64)> = p.read_collect()?;
                 if !result.is_empty() {
                     updated += 1;
                 }
@@ -125,22 +121,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let (id1, id2, expensive, count) = conn.pipeline(|p| {
             // Queue mixed operations
-            let t_insert1 = p.exec(&stmts[0], ("Special Product A", 999.99, 5))?;
-            let t_insert2 = p.exec(&stmts[0], ("Special Product B", 1499.99, 3))?;
-            let t_expensive = p.exec(&stmts[1], (500.0,))?;
-            let t_update1 = p.exec(&stmts[2], (100, 1))?;
-            let t_update2 = p.exec(&stmts[2], (100, 2))?;
-            let t_count = p.exec(&stmts[3], ())?;
+            p.exec(&stmts[0], ("Special Product A", 999.99, 5))?;
+            p.exec(&stmts[0], ("Special Product B", 1499.99, 3))?;
+            p.exec(&stmts[1], (500.0,))?;
+            p.exec(&stmts[2], (100, 1))?;
+            p.exec(&stmts[2], (100, 2))?;
+            p.exec(&stmts[3], ())?;
 
             p.sync()?;
 
-            // Claim results
-            let id1: Option<(i32,)> = p.claim_one(t_insert1)?;
-            let id2: Option<(i32,)> = p.claim_one(t_insert2)?;
-            let expensive: Vec<(i32, String, f64)> = p.claim_collect(t_expensive)?;
-            p.claim_drop(t_update1)?;
-            p.claim_drop(t_update2)?;
-            let count: Option<(i64,)> = p.claim_one(t_count)?;
+            // Read results
+            let id1: Option<(i32,)> = p.read_first()?;
+            let id2: Option<(i32,)> = p.read_first()?;
+            let expensive: Vec<(i32, String, f64)> = p.read_collect()?;
+            p.read_drop()?;
+            p.read_drop()?;
+            let count: Option<(i64,)> = p.read_first()?;
 
             Ok((id1, id2, expensive, count))
         })?;
@@ -185,16 +181,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             conn.prepare("INSERT INTO products (name, price, quantity) VALUES ($1, $2, $3)")?;
 
         conn.pipeline(|p| {
-            let mut tickets = Vec::new();
             for i in 1..=50 {
                 let name: &'static str = Box::leak(format!("Item {}", i).into_boxed_str());
-                let t = p.exec(&insert_stmt, (name, i as f64 * 1.99, i))?;
-                tickets.push(t);
+                p.exec(&insert_stmt, (name, i as f64 * 1.99, i))?;
             }
 
             p.sync()?;
-            for t in tickets {
-                p.claim_drop(t)?;
+            for _ in 1..=50 {
+                p.read_drop()?;
             }
             Ok(())
         })?;

@@ -13,15 +13,15 @@ let stmts = conn.prepare_batch(&[
 
 let (active_users, count) = conn.pipeline(|p| {
     // Queue executions
-    let t1 = p.exec(&stmts[0], (true,))?;
-    let t2 = p.exec(&stmts[1], ())?;
+    p.exec(&stmts[0], (true,))?;
+    p.exec(&stmts[1], ())?;
 
     // Sync sends all queued operations
     p.sync()?;
 
-    // Claim results in order
-    let active_users: Vec<(i32, String)> = p.claim_collect(t1)?;
-    let count: Vec<(i64,)> = p.claim_collect(t2)?;
+    // Read results in order
+    let active_users: Vec<(i32, String)> = p.read_collect()?;
+    let count: Vec<(i64,)> = p.read_collect()?;
 
     Ok((active_users, count))
 })?;

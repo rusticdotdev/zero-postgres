@@ -727,14 +727,14 @@ fn handler_error_does_not_hide_fatal_server_error() -> Result<()> {
 
 #[cfg(feature = "lowlevel")]
 #[test]
-fn pipeline_claim_handler_error_keeps_connection_usable() -> Result<()> {
+fn pipeline_read_handler_error_keeps_connection_usable() -> Result<()> {
     let mut conn = get_conn()?;
     let stmt = conn.prepare("SELECT generate_series(1, $1)")?;
 
     let (user_error, protocol_bug, rest) = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT generate_series(1, 3)", ())?;
-        let t2 = p.exec(&stmt, (3_i32,))?;
-        let t3 = p.exec(&stmt, (2_i32,))?;
+        p.exec("SELECT generate_series(1, 3)", ())?;
+        p.exec(&stmt, (3_i32,))?;
+        p.exec(&stmt, (2_i32,))?;
         p.sync()?;
 
         let mut calls = 0;
@@ -742,13 +742,13 @@ fn pipeline_claim_handler_error_keeps_connection_usable() -> Result<()> {
             calls += 1;
             Err(UserError::Stop(row.0))
         });
-        let user_error = p.claim(t1, &mut handler);
+        let user_error = p.read(&mut handler);
         assert_eq!(calls, 1);
 
-        let protocol_bug = p.claim(t2, &mut ProtocolBugHandler);
+        let protocol_bug = p.read(&mut ProtocolBugHandler);
         assert!(!p.is_aborted());
 
-        let rest: Vec<(i32,)> = p.claim_collect(t3)?;
+        let rest: Vec<(i32,)> = p.read_collect()?;
         Ok((user_error, protocol_bug, rest))
     })?;
 

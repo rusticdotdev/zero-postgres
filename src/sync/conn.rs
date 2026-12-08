@@ -349,18 +349,18 @@ impl Conn {
     /// let stmt = conn.prepare("INSERT INTO users (name) VALUES ($1) RETURNING id")?;
     ///
     /// let (id1, id2) = conn.pipeline(|p| {
-    ///     let t1 = p.exec(&stmt, ("alice",))?;
-    ///     let t2 = p.exec(&stmt, ("bob",))?;
+    ///     p.exec(&stmt, ("alice",))?;
+    ///     p.exec(&stmt, ("bob",))?;
     ///     p.sync()?;
     ///
-    ///     let id1: Option<(i32,)> = p.claim_one(t1)?;
-    ///     let id2: Option<(i32,)> = p.claim_one(t2)?;
+    ///     let id1: Option<(i32,)> = p.read_first()?;
+    ///     let id2: Option<(i32,)> = p.read_first()?;
     ///     Ok((id1, id2))
     /// })?;
     /// ```
-    pub fn pipeline<T, F>(&mut self, f: F) -> Result<T>
+    pub fn pipeline<'stmt, T, F>(&mut self, f: F) -> Result<T>
     where
-        F: FnOnce(&mut super::pipeline::Pipeline<'_>) -> Result<T>,
+        F: FnOnce(&mut super::pipeline::Pipeline<'_, 'stmt>) -> Result<T>,
     {
         let mut pipeline = std::mem::DropGuard::new(
             super::pipeline::Pipeline::new_inner(self),

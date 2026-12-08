@@ -12,18 +12,18 @@
 //!     "INSERT INTO users (name) VALUES ($1) RETURNING id",
 //! ]).await?;
 //!
-//! let (active, inactive, count) = conn.pipeline(|p| async move {
+//! let (active, inactive, count) = conn.pipeline(async |p| {
 //!     // Queue executions
-//!     let t1 = p.exec(&stmts[0], (true,)).await?;
-//!     let t2 = p.exec(&stmts[0], (false,)).await?;
-//!     let t3 = p.exec("SELECT COUNT(*) FROM users", ()).await?;
+//!     p.exec(&stmts[0], (true,))?;
+//!     p.exec(&stmts[0], (false,))?;
+//!     p.exec("SELECT COUNT(*) FROM users", ())?;
 //!
 //!     p.sync().await?;
 //!
-//!     // Claim results in order with different methods
-//!     let active: Vec<(i32, String)> = p.claim_collect(t1).await?;
-//!     let inactive: Option<(i32, String)> = p.claim_one(t2).await?;
-//!     let count: Vec<(i64,)> = p.claim_collect(t3).await?;
+//!     // Read results in order with different methods
+//!     let active: Vec<(i32, String)> = p.read_collect().await?;
+//!     let inactive: Option<(i32, String)> = p.read_first().await?;
+//!     let count: Vec<(i64,)> = p.read_collect().await?;
 //!
 //!     Ok((active, inactive, count))
 //! }).await?;
@@ -32,7 +32,6 @@
 use std::collections::VecDeque;
 
 use crate::pipeline::Expectation;
-use crate::pipeline::Ticket;
 
 use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
@@ -53,37 +52,37 @@ use super::conn::{Conn, timeout};
 /// Async pipeline mode for batching multiple queries.
 ///
 /// Created by [`Conn::pipeline`].
-pub struct Pipeline<'a> {
-    conn: &'a mut Conn,
+pub struct Pipeline<'conn, 'stmt> {
+    conn: &'conn mut Conn,
     /// Monotonically increasing counter for queued operations
     queue_seq: usize,
-    /// Next sequence number to claim
-    claim_seq: usize,
+    /// Next sequence number to read
+    read_seq: usize,
     /// Whether the pipeline is in aborted state (error occurred)
     aborted: bool,
     /// Buffer for column descriptions during row processing
     column_buffer: Vec<u8>,
     /// Expected responses queue (exec operations and Sync points)
-    expectations: VecDeque<Expectation>,
+    expectations: VecDeque<Expectation<'stmt>>,
 }
 
-impl<'a> Pipeline<'a> {
+impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// Create a new pipeline.
     ///
     /// Prefer using [`Conn::pipeline`] which handles cleanup automatically.
     /// This constructor is available for advanced use cases.
     #[cfg(feature = "lowlevel")]
-    pub fn new(conn: &'a mut Conn) -> Self {
+    pub fn new(conn: &'conn mut Conn) -> Self {
         Self::new_inner(conn)
     }
 
     /// Create a new pipeline (internal).
-    pub(crate) fn new_inner(conn: &'a mut Conn) -> Self {
+    pub(crate) fn new_inner(conn: &'conn mut Conn) -> Self {
         conn.buffer_set.write_buffer.clear();
         Self {
             conn,
             queue_seq: 0,
-            claim_seq: 0,
+            read_seq: 0,
             aborted: false,
             column_buffer: Vec::new(),
             expectations: VecDeque::new(),
@@ -97,7 +96,7 @@ impl<'a> Pipeline<'a> {
         }
     }
 
-    /// Cleanup the pipeline, draining any unclaimed tickets.
+    /// Cleanup the pipeline, draining any unread responses.
     ///
     /// This is called automatically by [`Conn::pipeline`].
     /// Also available with the `lowlevel` feature for manual cleanup.
@@ -123,7 +122,10 @@ impl<'a> Pipeline<'a> {
 
         // Send sync if we have unflushed operations or no sync is queued yet
         if !self.conn.buffer_set.write_buffer.is_empty()
-            || !self.expectations.iter().any(|e| *e == Expectation::Sync)
+            || !self
+                .expectations
+                .iter()
+                .any(|expectation| matches!(expectation, Expectation::Sync))
         {
             let _ = self.sync().await;
         }
@@ -132,7 +134,7 @@ impl<'a> Pipeline<'a> {
         if self.aborted {
             // In aborted state, server skipped remaining commands - only consume ReadyForQuery(s)
             while let Some(expectation) = self.expectations.pop_front() {
-                if expectation == Expectation::Sync {
+                if matches!(expectation, Expectation::Sync) {
                     let _ = self.consume_ready_for_query().await;
                 }
             }
@@ -145,21 +147,21 @@ impl<'a> Pipeline<'a> {
 
         // Reset state
         self.queue_seq = 0;
-        self.claim_seq = 0;
+        self.read_seq = 0;
         self.aborted = false;
     }
 
     /// Drain a single expectation.
-    async fn drain_expectation(&mut self, expectation: Expectation) {
+    async fn drain_expectation(&mut self, expectation: Expectation<'stmt>) {
         let mut handler = crate::handler::DropHandler::new();
         let mut handler_error = None;
         let _ = match expectation {
             Expectation::ParseBindExecute => {
-                self.claim_parse_bind_exec_inner(&mut handler, &mut handler_error)
+                self.read_parse_bind_exec_inner(&mut handler, &mut handler_error)
                     .await
             }
-            Expectation::BindExecute => {
-                self.claim_bind_exec_inner(&mut handler, &mut handler_error, None)
+            Expectation::BindExecute(stmt) => {
+                self.read_bind_exec_inner(&mut handler, &mut handler_error, stmt)
                     .await
             }
             Expectation::Sync => self.consume_ready_for_query().await,
@@ -184,33 +186,30 @@ impl<'a> Pipeline<'a> {
     /// ```ignore
     /// let stmt = conn.prepare("SELECT id, name FROM users WHERE id = $1").await?;
     ///
-    /// let (r1, r2) = conn.pipeline(|p| async move {
-    ///     let t1 = p.exec(&stmt, (1,))?;
-    ///     let t2 = p.exec("SELECT COUNT(*) FROM users", ())?;
+    /// let (r1, r2) = conn.pipeline(async |p| {
+    ///     p.exec(&stmt, (1,))?;
+    ///     p.exec("SELECT COUNT(*) FROM users", ())?;
     ///     p.sync().await?;
     ///
-    ///     let r1: Vec<(i32, String)> = p.claim_collect(t1).await?;
-    ///     let r2: Option<(i64,)> = p.claim_one(t2).await?;
+    ///     let r1: Vec<(i32, String)> = p.read_collect().await?;
+    ///     let r2: Option<(i64,)> = p.read_first().await?;
     ///     Ok((r1, r2))
     /// }).await?;
     /// ```
-    pub fn exec<'s, P: ToParams>(
+    pub fn exec<P: ToParams>(
         &mut self,
-        statement: &'s (impl IntoStatement + ?Sized),
+        statement: &'stmt (impl IntoStatement + ?Sized),
         params: P,
-    ) -> Result<Ticket<'s>> {
+    ) -> Result<()> {
         let write_buffer_length = self.conn.buffer_set.write_buffer.len();
         let queued = match statement.statement_ref() {
-            StatementRef::Sql(sql) => self.exec_sql_inner(sql, &params).map(|()| None),
-            StatementRef::Prepared(stmt) => self
-                .exec_prepared_inner(&stmt.wire_name(), &stmt.param_oids, &params)
-                .map(|()| Some(stmt)),
+            StatementRef::Sql(sql) => self.exec_sql_inner(sql, &params),
+            StatementRef::Prepared(stmt) => self.exec_prepared_inner(stmt, &params),
         };
         match queued {
-            Ok(stmt) => {
-                let seq = self.queue_seq;
+            Ok(()) => {
                 self.queue_seq += 1;
-                Ok(Ticket { seq, stmt })
+                Ok(())
             }
             Err(error) => {
                 self.conn
@@ -235,29 +234,28 @@ impl<'a> Pipeline<'a> {
 
     fn exec_prepared_inner<P: ToParams>(
         &mut self,
-        stmt_name: &str,
-        param_oids: &[u32],
+        stmt: &'stmt PreparedStatement,
         params: &P,
     ) -> Result<()> {
         let buf = &mut self.conn.buffer_set.write_buffer;
         write_bind(
             buf,
             "",
-            stmt_name,
+            &stmt.wire_name(),
             params,
-            param_oids,
+            &stmt.param_oids,
             &self.conn.type_registry,
         )?;
         // Skip write_describe_portal - use cached RowDescription from PreparedStatement
         write_execute(buf, "", 0)?;
-        self.expectations.push_back(Expectation::BindExecute);
+        self.expectations.push_back(Expectation::BindExecute(stmt));
         Ok(())
     }
 
     /// Send a FLUSH message to trigger server response.
     ///
     /// This forces the server to send all pending responses without establishing
-    /// a transaction boundary. Called automatically by claim methods when needed.
+    /// a transaction boundary. Called automatically by read methods when needed.
     pub async fn flush(&mut self) -> Result<()> {
         if !self.conn.buffer_set.write_buffer.is_empty() {
             write_flush(&mut self.conn.buffer_set.write_buffer);
@@ -273,8 +271,8 @@ impl<'a> Pipeline<'a> {
 
     /// Send a SYNC message to establish a transaction boundary.
     ///
-    /// After calling sync, you must claim all queued operations in order.
-    /// The ReadyForQuery message will be consumed automatically after claiming.
+    /// After calling sync, you must read all queued operations in order.
+    /// The ReadyForQuery message will be consumed automatically after reading.
     pub async fn sync(&mut self) -> Result<()> {
         let result = self.sync_inner().await;
         if let Err(e) = &result
@@ -334,7 +332,7 @@ impl<'a> Pipeline<'a> {
     /// Consume all pending Sync expectations from the front of the queue.
     async fn consume_pending_syncs(&mut self) -> Result<()> {
         let mut first_error: Option<Error> = None;
-        while self.expectations.front() == Some(&Expectation::Sync) {
+        while matches!(self.expectations.front(), Some(Expectation::Sync)) {
             self.expectations.pop_front();
             match self.consume_ready_for_query().await {
                 Ok(()) => {}
@@ -353,31 +351,31 @@ impl<'a> Pipeline<'a> {
     }
 
     // ========================================================================
-    // Claim Operations
+    // Read Operations
     // ========================================================================
 
-    /// Claim with a custom handler.
+    /// Read with a custom handler.
     ///
-    /// Results must be claimed in the same order they were queued.
+    /// Results must be read in the same order they were queued.
     #[cfg(feature = "lowlevel")]
-    pub async fn claim<H: ExtendedHandler>(
+    pub async fn read<H: ExtendedHandler>(
         &mut self,
-        ticket: Ticket<'_>,
         handler: &mut H,
     ) -> std::result::Result<(), H::Error> {
-        timeout(
-            self.conn.query_timeout,
-            self.claim_with_handler(ticket, handler),
-        )
-        .await
+        timeout(self.conn.query_timeout, self.read_with_handler(handler)).await
     }
 
-    async fn claim_with_handler<H: ExtendedHandler>(
+    async fn read_with_handler<H: ExtendedHandler>(
         &mut self,
-        ticket: Ticket<'_>,
         handler: &mut H,
     ) -> std::result::Result<(), H::Error> {
-        self.check_sequence(ticket.seq)?;
+        if self
+            .expectations
+            .iter()
+            .all(|expectation| matches!(expectation, Expectation::Sync))
+        {
+            return Err(Error::InvalidUsage("no queued statement to read".into()).into());
+        }
 
         // Auto-sync if buffer has unsent data
         if !self.conn.buffer_set.write_buffer.is_empty() {
@@ -385,7 +383,7 @@ impl<'a> Pipeline<'a> {
         }
 
         if self.aborted {
-            self.claim_seq += 1;
+            self.read_seq += 1;
             // Pop but don't process the exec expectation (server skipped it)
             self.expectations.pop_front();
             self.consume_pending_syncs().await?;
@@ -397,11 +395,11 @@ impl<'a> Pipeline<'a> {
         let mut handler_error = None;
         let result = match expectation {
             Some(Expectation::ParseBindExecute) => {
-                self.claim_parse_bind_exec_inner(handler, &mut handler_error)
+                self.read_parse_bind_exec_inner(handler, &mut handler_error)
                     .await
             }
-            Some(Expectation::BindExecute) => {
-                self.claim_bind_exec_inner(handler, &mut handler_error, ticket.stmt)
+            Some(Expectation::BindExecute(stmt)) => {
+                self.read_bind_exec_inner(handler, &mut handler_error, stmt)
                     .await
             }
             Some(Expectation::Sync) => {
@@ -410,7 +408,7 @@ impl<'a> Pipeline<'a> {
             None => Err(Error::ProtocolBug("no expectation in queue".into())),
         };
 
-        self.claim_seq += 1;
+        self.read_seq += 1;
         let result = match result {
             Err(error) if error.is_connection_broken() => {
                 self.conn.is_broken = true;
@@ -426,63 +424,46 @@ impl<'a> Pipeline<'a> {
         merge_handler_error(result, handler_error)
     }
 
-    /// Claim and collect all rows.
+    /// Read and collect all rows.
     ///
-    /// Results must be claimed in the same order they were queued.
-    pub async fn claim_collect<T: for<'b> FromRow<'b>>(
-        &mut self,
-        ticket: Ticket<'_>,
-    ) -> Result<Vec<T>> {
+    /// Results must be read in the same order they were queued.
+    pub async fn read_collect<T: for<'b> FromRow<'b>>(&mut self) -> Result<Vec<T>> {
         let mut handler = crate::handler::CollectHandler::<T>::new();
         timeout(
             self.conn.query_timeout,
-            self.claim_with_handler(ticket, &mut handler),
+            self.read_with_handler(&mut handler),
         )
         .await?;
         Ok(handler.into_rows())
     }
 
-    /// Claim and return just the first row.
+    /// Read and return just the first row.
     ///
-    /// Results must be claimed in the same order they were queued.
-    pub async fn claim_one<T: for<'b> FromRow<'b>>(
-        &mut self,
-        ticket: Ticket<'_>,
-    ) -> Result<Option<T>> {
+    /// Results must be read in the same order they were queued.
+    pub async fn read_first<T: for<'b> FromRow<'b>>(&mut self) -> Result<Option<T>> {
         let mut handler = crate::handler::FirstRowHandler::<T>::new();
         timeout(
             self.conn.query_timeout,
-            self.claim_with_handler(ticket, &mut handler),
+            self.read_with_handler(&mut handler),
         )
         .await?;
         Ok(handler.into_row())
     }
 
-    /// Claim and discard all rows.
+    /// Read and discard all rows.
     ///
-    /// Results must be claimed in the same order they were queued.
-    pub async fn claim_drop(&mut self, ticket: Ticket<'_>) -> Result<()> {
+    /// Results must be read in the same order they were queued.
+    pub async fn read_drop(&mut self) -> Result<()> {
         let mut handler = crate::handler::DropHandler::new();
         timeout(
             self.conn.query_timeout,
-            self.claim_with_handler(ticket, &mut handler),
+            self.read_with_handler(&mut handler),
         )
         .await
     }
 
-    /// Check that the ticket sequence matches the expected claim sequence.
-    fn check_sequence(&self, seq: usize) -> Result<()> {
-        if seq != self.claim_seq {
-            return Err(Error::InvalidUsage(format!(
-                "claim out of order: expected seq {}, got {}",
-                self.claim_seq, seq
-            )));
-        }
-        Ok(())
-    }
-
-    /// Claim Parse + Bind + Execute (for raw SQL exec() calls).
-    async fn claim_parse_bind_exec_inner<H: ExtendedHandler>(
+    /// Read Parse + Bind + Execute (for raw SQL exec() calls).
+    async fn read_parse_bind_exec_inner<H: ExtendedHandler>(
         &mut self,
         handler: &mut H,
         handler_error: &mut Option<H::Error>,
@@ -502,15 +483,15 @@ impl<'a> Pipeline<'a> {
         BindComplete::parse(&self.conn.buffer_set.read_buffer)?;
 
         // Now read rows
-        self.claim_rows_inner(handler, handler_error).await
+        self.read_rows_inner(handler, handler_error).await
     }
 
-    /// Claim Bind + Execute (for prepared statement exec() calls).
-    async fn claim_bind_exec_inner<H: ExtendedHandler>(
+    /// Read Bind + Execute (for prepared statement exec() calls).
+    async fn read_bind_exec_inner<H: ExtendedHandler>(
         &mut self,
         handler: &mut H,
         handler_error: &mut Option<H::Error>,
-        stmt: Option<&PreparedStatement>,
+        stmt: &PreparedStatement,
     ) -> Result<()> {
         // Expect: BindComplete
         self.read_next_message().await?;
@@ -520,15 +501,15 @@ impl<'a> Pipeline<'a> {
         BindComplete::parse(&self.conn.buffer_set.read_buffer)?;
 
         // Use cached RowDescription from PreparedStatement (no copy)
-        let row_desc = stmt.and_then(|s| s.row_desc_payload());
+        let row_desc = stmt.row_desc_payload();
 
         // Now read rows (no RowDescription/NoData expected from server)
-        self.claim_rows_cached_inner(handler, handler_error, row_desc)
+        self.read_rows_cached_inner(handler, handler_error, row_desc)
             .await
     }
 
     /// Common row reading logic (reads RowDescription from server).
-    async fn claim_rows_inner<H: ExtendedHandler>(
+    async fn read_rows_inner<H: ExtendedHandler>(
         &mut self,
         handler: &mut H,
         handler_error: &mut Option<H::Error>,
@@ -584,7 +565,7 @@ impl<'a> Pipeline<'a> {
                 }
                 _ => {
                     return Err(Error::ProtocolBug(format!(
-                        "unexpected message type in pipeline claim: '{}'",
+                        "unexpected message type in pipeline read: '{}'",
                         type_byte as char
                     )));
                 }
@@ -593,7 +574,7 @@ impl<'a> Pipeline<'a> {
     }
 
     /// Row reading logic with cached RowDescription (no server message expected).
-    async fn claim_rows_cached_inner<H: ExtendedHandler>(
+    async fn read_rows_cached_inner<H: ExtendedHandler>(
         &mut self,
         handler: &mut H,
         handler_error: &mut Option<H::Error>,
@@ -626,7 +607,7 @@ impl<'a> Pipeline<'a> {
                 }
                 _ => {
                     return Err(Error::ProtocolBug(format!(
-                        "unexpected message type in pipeline claim: '{}'",
+                        "unexpected message type in pipeline read: '{}'",
                         type_byte as char
                     )));
                 }
@@ -667,9 +648,9 @@ impl<'a> Pipeline<'a> {
         )))
     }
 
-    /// Returns the number of operations that have been queued but not yet claimed.
+    /// Returns the number of operations that have been queued but not yet read.
     pub fn pending_count(&self) -> usize {
-        self.queue_seq - self.claim_seq
+        self.queue_seq - self.read_seq
     }
 
     /// Returns true if the pipeline is in aborted state due to an error.

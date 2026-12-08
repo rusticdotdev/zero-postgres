@@ -2,7 +2,7 @@
 //!
 //! Tests the pipeline API that supports:
 //! - Batching multiple queries without waiting for responses
-//! - Claiming results in order with typed handles (Ticket)
+//! - Reading results in order
 //!
 //! ## Test Matrix
 //!
@@ -16,7 +16,6 @@
 //! - `test_pipeline_with_prepared` - Using prepared statements in pipeline
 //!
 //! ### Error Handling Tests
-//! - `test_pipeline_claim_order_error` - Validates claim ordering enforcement
 //! - `test_pipeline_sql_error` - SQL error propagation
 //! - `test_pipeline_aborted_state` - Pipeline abort state after error
 //!
@@ -56,9 +55,9 @@ fn pipeline_exec() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
-        let t = p.exec("SELECT $1::int as num, $2::text as txt", (42, "hello"))?;
+        p.exec("SELECT $1::int as num, $2::text as txt", (42, "hello"))?;
         p.sync()?;
-        let rows: Vec<(i32, String)> = p.claim_collect(t)?;
+        let rows: Vec<(i32, String)> = p.read_collect()?;
         Ok(rows)
     })?;
 
@@ -74,15 +73,15 @@ fn pipeline_multiple_execs() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let (r1, r2, r3) = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT $1::int", (2,))?;
-        let t3 = p.exec("SELECT $1::int", (3,))?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT $1::int", (2,))?;
+        p.exec("SELECT $1::int", (3,))?;
 
         p.sync()?;
 
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
-        let r3: Vec<(i32,)> = p.claim_collect(t3)?;
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
+        let r3: Vec<(i32,)> = p.read_collect()?;
 
         Ok((r1, r2, r3))
     })?;
@@ -100,9 +99,9 @@ fn pipeline_no_rows() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result: Vec<(i32,)> = conn.pipeline(|p| {
-        let t = p.exec("SELECT 1 WHERE false", ())?;
+        p.exec("SELECT 1 WHERE false", ())?;
         p.sync()?;
-        p.claim_collect(t)
+        p.read_collect()
     })?;
 
     assert!(result.is_empty());
@@ -116,9 +115,9 @@ fn pipeline_multiple_rows() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result: Vec<(i32,)> = conn.pipeline(|p| {
-        let t = p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())?;
+        p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())?;
         p.sync()?;
-        p.claim_collect(t)
+        p.read_collect()
     })?;
 
     assert_eq!(result, vec![(1,), (2,), (3,)]);
@@ -137,13 +136,13 @@ fn pipeline_with_prepared() -> Result<(), Error> {
     let stmt = conn.prepare("SELECT $1::int * 2")?;
 
     let (r1, r2) = conn.pipeline(|p| {
-        let t1 = p.exec(&stmt, (5,))?;
-        let t2 = p.exec(&stmt, (10,))?;
+        p.exec(&stmt, (5,))?;
+        p.exec(&stmt, (10,))?;
 
         p.sync()?;
 
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
 
         Ok((r1, r2))
     })?;
@@ -156,35 +155,28 @@ fn pipeline_with_prepared() -> Result<(), Error> {
 
 // === Error Handling Tests ===
 
-/// Test claim order validation
 #[test]
-fn pipeline_claim_order_error() -> Result<(), Error> {
+fn pipeline_read_without_queued_statement() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
-    let result = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT 1", ())?;
-        let t2 = p.exec("SELECT 2", ())?;
+    let (before_exec, rows, after_read) = conn.pipeline(|p| {
+        let before_exec = p.read_drop();
+        p.exec("SELECT 1", ())?;
+        let rows: Vec<(i32,)> = p.read_collect()?;
+        let after_read = p.read_drop();
+        Ok((before_exec, rows, after_read))
+    })?;
 
-        p.sync()?;
-
-        // Try to claim t2 before t1 - should fail
-        let result: Result<Vec<(i32,)>, _> = p.claim_collect(t2);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(
-            err.to_string().contains("out of order"),
-            "Expected 'out of order' error, got: {}",
-            err
-        );
-
-        // Now claim in correct order
-        let _: Vec<(i32,)> = p.claim_collect(t1)?;
-
-        Ok(())
-    });
-
-    // The pipeline should complete (cleanup handles remaining)
-    result?;
+    assert!(
+        matches!(before_exec, Err(Error::InvalidUsage(_))),
+        "{before_exec:?}"
+    );
+    assert_eq!(rows, [(1,)]);
+    assert!(
+        matches!(after_read, Err(Error::InvalidUsage(_))),
+        "{after_read:?}"
+    );
+    assert!(!conn.is_broken());
     verify_connection(&mut conn)?;
     Ok(())
 }
@@ -195,12 +187,12 @@ fn pipeline_sql_error() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
-        let t = p.exec("SELECT 1/0", ())?;
+        p.exec("SELECT 1/0", ())?;
 
         p.sync()?;
 
-        // Claiming should fail with division by zero
-        let result: Result<Vec<(i32,)>, _> = p.claim_collect(t);
+        // Reading should fail with division by zero
+        let result: Result<Vec<(i32,)>, _> = p.read_collect();
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -223,22 +215,22 @@ fn pipeline_aborted_state() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT 1", ())?;
-        let t2 = p.exec("SELECT 1/0", ())?; // This will fail
-        let t3 = p.exec("SELECT 2", ())?;
+        p.exec("SELECT 1", ())?;
+        p.exec("SELECT 1/0", ())?; // This will fail
+        p.exec("SELECT 2", ())?;
 
         p.sync()?;
 
         // First operation succeeds
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
+        let r1: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(r1, vec![(1,)]);
 
         // t2 fails - pipeline becomes aborted
-        let result: Result<Vec<(i32,)>, _> = p.claim_collect(t2);
+        let result: Result<Vec<(i32,)>, _> = p.read_collect();
         result.unwrap_err();
 
-        // Subsequent claims should also fail due to aborted state
-        let result3: Result<Vec<(i32,)>, _> = p.claim_collect(t3);
+        // Subsequent reads should also fail due to aborted state
+        let result3: Result<Vec<(i32,)>, _> = p.read_collect();
         assert!(result3.is_err());
         let err = result3.unwrap_err();
         assert!(
@@ -267,19 +259,19 @@ fn pipeline_insert() -> Result<(), Error> {
     conn.query_drop("CREATE TEMP TABLE _pipeline_insert_test (id int, name text)")?;
 
     conn.pipeline(|p| {
-        let t1 = p.exec(
+        p.exec(
             "INSERT INTO _pipeline_insert_test VALUES ($1, $2)",
             (1, "alice"),
         )?;
-        let t2 = p.exec(
+        p.exec(
             "INSERT INTO _pipeline_insert_test VALUES ($1, $2)",
             (2, "bob"),
         )?;
 
         p.sync()?;
 
-        p.claim_drop(t1)?;
-        p.claim_drop(t2)?;
+        p.read_drop()?;
+        p.read_drop()?;
 
         Ok(())
     })?;
@@ -306,19 +298,19 @@ fn pipeline_insert_returning() -> Result<(), Error> {
     )?;
 
     let (r1, r2) = conn.pipeline(|p| {
-        let t1 = p.exec(
+        p.exec(
             "INSERT INTO _pipeline_returning_test (name) VALUES ($1) RETURNING id",
             ("alice",),
         )?;
-        let t2 = p.exec(
+        p.exec(
             "INSERT INTO _pipeline_returning_test (name) VALUES ($1) RETURNING id",
             ("bob",),
         )?;
 
         p.sync()?;
 
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
 
         Ok((r1, r2))
     })?;
@@ -354,18 +346,18 @@ fn pipeline_pending_count() -> Result<(), Error> {
     conn.pipeline(|p| {
         assert_eq!(p.pending_count(), 0);
 
-        let t1 = p.exec("SELECT 1", ())?;
+        p.exec("SELECT 1", ())?;
         assert_eq!(p.pending_count(), 1);
 
-        let t2 = p.exec("SELECT 2", ())?;
+        p.exec("SELECT 2", ())?;
         assert_eq!(p.pending_count(), 2);
 
         p.sync()?;
 
-        let _: Vec<(i32,)> = p.claim_collect(t1)?;
+        let _: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(p.pending_count(), 1);
 
-        let _: Vec<(i32,)> = p.claim_collect(t2)?;
+        let _: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(p.pending_count(), 0);
 
         Ok(())
@@ -374,15 +366,15 @@ fn pipeline_pending_count() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test claim_one for single row result
+/// Test read_first for single row result
 #[test]
-fn pipeline_claim_one() -> Result<(), Error> {
+fn pipeline_read_first() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
-        let t = p.exec("SELECT 42::int", ())?;
+        p.exec("SELECT 42::int", ())?;
         p.sync()?;
-        p.claim_one::<(i32,)>(t)
+        p.read_first::<(i32,)>()
     })?;
 
     assert_eq!(result, Some((42,)));
@@ -390,15 +382,15 @@ fn pipeline_claim_one() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test claim_one returns None for empty result
+/// Test read_first returns None for empty result
 #[test]
-fn pipeline_claim_one_empty() -> Result<(), Error> {
+fn pipeline_read_first_empty() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
-        let t = p.exec("SELECT 1 WHERE false", ())?;
+        p.exec("SELECT 1 WHERE false", ())?;
         p.sync()?;
-        p.claim_one::<(i32,)>(t)
+        p.read_first::<(i32,)>()
     })?;
 
     assert_eq!(result, None);
@@ -408,17 +400,17 @@ fn pipeline_claim_one_empty() -> Result<(), Error> {
 
 // === Auto-Sync Tests ===
 
-/// Test basic auto-sync: claim without explicit sync()
+/// Test basic auto-sync: read without explicit sync()
 #[test]
 fn pipeline_auto_sync_basic() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let (r1, r2) = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT $1::int", (2,))?;
-        // No explicit sync() - claim should auto-sync
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT $1::int", (2,))?;
+        // No explicit sync() - read should auto-sync
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
         Ok((r1, r2))
     })?;
 
@@ -428,28 +420,28 @@ fn pipeline_auto_sync_basic() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test interleaved exec/claim pattern without explicit sync
-/// exec()*n, claim some, exec() more, claim remaining
+/// Test interleaved exec/read pattern without explicit sync
+/// exec()*n, read some, exec() more, read remaining
 #[test]
-fn pipeline_interleaved_exec_claim() -> Result<(), Error> {
+fn pipeline_interleaved_exec_read() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let (r1, r2, r3, r4) = conn.pipeline(|p| {
         // First batch of execs
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT $1::int", (2,))?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT $1::int", (2,))?;
 
-        // Claim first two (auto-syncs)
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        // Read first two (auto-syncs)
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
 
         // Second batch of execs
-        let t3 = p.exec("SELECT $1::int", (3,))?;
-        let t4 = p.exec("SELECT $1::int", (4,))?;
+        p.exec("SELECT $1::int", (3,))?;
+        p.exec("SELECT $1::int", (4,))?;
 
-        // Claim remaining (auto-syncs again)
-        let r3: Vec<(i32,)> = p.claim_collect(t3)?;
-        let r4: Vec<(i32,)> = p.claim_collect(t4)?;
+        // Read remaining (auto-syncs again)
+        let r3: Vec<(i32,)> = p.read_collect()?;
+        let r4: Vec<(i32,)> = p.read_collect()?;
 
         Ok((r1, r2, r3, r4))
     })?;
@@ -462,33 +454,33 @@ fn pipeline_interleaved_exec_claim() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test partial claims then more execs before claiming rest
+/// Test partial reads then more execs before reading rest
 #[test]
-fn pipeline_partial_claim_then_exec() -> Result<(), Error> {
+fn pipeline_partial_read_then_exec() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let (r1, r2, r3, r4, r5) = conn.pipeline(|p| {
         // Queue 3 operations
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT $1::int", (2,))?;
-        let t3 = p.exec("SELECT $1::int", (3,))?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT $1::int", (2,))?;
+        p.exec("SELECT $1::int", (3,))?;
 
-        // Claim only first one (auto-syncs all 3)
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
+        // Read only first one (auto-syncs all 3)
+        let r1: Vec<(i32,)> = p.read_collect()?;
 
-        // Queue more operations before claiming t2, t3
-        let t4 = p.exec("SELECT $1::int", (4,))?;
-        let t5 = p.exec("SELECT $1::int", (5,))?;
+        // Queue more operations before reading t2, t3
+        p.exec("SELECT $1::int", (4,))?;
+        p.exec("SELECT $1::int", (5,))?;
 
-        // Claim t2 (no sync needed, was synced with t1)
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        // Read t2 (no sync needed, was synced with t1)
+        let r2: Vec<(i32,)> = p.read_collect()?;
 
-        // Claim t3 - this should trigger sync for t4, t5
-        let r3: Vec<(i32,)> = p.claim_collect(t3)?;
+        // Read t3 - this should trigger sync for t4, t5
+        let r3: Vec<(i32,)> = p.read_collect()?;
 
-        // Claim remaining
-        let r4: Vec<(i32,)> = p.claim_collect(t4)?;
-        let r5: Vec<(i32,)> = p.claim_collect(t5)?;
+        // Read remaining
+        let r4: Vec<(i32,)> = p.read_collect()?;
+        let r5: Vec<(i32,)> = p.read_collect()?;
 
         Ok((r1, r2, r3, r4, r5))
     })?;
@@ -502,36 +494,36 @@ fn pipeline_partial_claim_then_exec() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test multiple exec/claim batches with error in between
+/// Test multiple exec/read batches with error in between
 #[test]
 fn pipeline_multiple_batches_with_error() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
         // First batch - all succeed
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT $1::int", (2,))?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT $1::int", (2,))?;
 
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
 
         assert_eq!(r1, vec![(1,)]);
         assert_eq!(r2, vec![(2,)]);
 
         // Second batch - has an error
-        let t3 = p.exec("SELECT $1::int", (3,))?;
-        let t4 = p.exec("SELECT 1/0", ())?; // Error
-        let t5 = p.exec("SELECT $1::int", (5,))?;
+        p.exec("SELECT $1::int", (3,))?;
+        p.exec("SELECT 1/0", ())?; // Error
+        p.exec("SELECT $1::int", (5,))?;
 
-        let r3: Vec<(i32,)> = p.claim_collect(t3)?;
+        let r3: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(r3, vec![(3,)]);
 
         // t4 fails
-        let result4: Result<Vec<(i32,)>, _> = p.claim_collect(t4);
+        let result4: Result<Vec<(i32,)>, _> = p.read_collect();
         result4.unwrap_err();
 
         // t5 should fail due to aborted state
-        let result5: Result<Vec<(i32,)>, _> = p.claim_collect(t5);
+        let result5: Result<Vec<(i32,)>, _> = p.read_collect();
         assert!(result5.is_err());
         assert!(result5.unwrap_err().to_string().contains("aborted"));
 
@@ -551,15 +543,15 @@ fn pipeline_error_recovery_new_batch() -> Result<(), Error> {
 
     // First pipeline with error
     let _ = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT 1/0", ())?;
-        let _: Result<Vec<(i32,)>, _> = p.claim_collect(t1);
+        p.exec("SELECT 1/0", ())?;
+        let _: Result<Vec<(i32,)>, _> = p.read_collect();
         Ok(())
     });
 
     // Second pipeline should work fine
     let result = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT $1::int", (100,))?;
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
+        p.exec("SELECT $1::int", (100,))?;
+        let r1: Vec<(i32,)> = p.read_collect()?;
         Ok(r1)
     })?;
 
@@ -568,21 +560,21 @@ fn pipeline_error_recovery_new_batch() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test explicit flush then claim (no auto-sync)
+/// Test explicit flush then read (no auto-sync)
 #[test]
 fn pipeline_explicit_flush() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let (r1, r2) = conn.pipeline(|p| {
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT $1::int", (2,))?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT $1::int", (2,))?;
 
         // Explicit flush - sends FLUSH not SYNC
         p.flush()?;
 
-        // Claims don't auto-sync (buffer is empty)
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
-        let r2: Vec<(i32,)> = p.claim_collect(t2)?;
+        // Reads don't auto-sync (buffer is empty)
+        let r1: Vec<(i32,)> = p.read_collect()?;
+        let r2: Vec<(i32,)> = p.read_collect()?;
 
         // Cleanup will send SYNC on exit
         Ok((r1, r2))
@@ -594,7 +586,7 @@ fn pipeline_explicit_flush() -> Result<(), Error> {
     Ok(())
 }
 
-/// Test complex interleaving: exec, claim, exec, claim, exec, claim
+/// Test complex interleaving: exec, read, exec, read, exec, read
 #[test]
 fn pipeline_complex_interleave() -> Result<(), Error> {
     let mut conn = get_conn()?;
@@ -603,8 +595,8 @@ fn pipeline_complex_interleave() -> Result<(), Error> {
         let mut results = Vec::new();
 
         for i in 1..=5 {
-            let t = p.exec("SELECT $1::int", (i,))?;
-            let r: Vec<(i32,)> = p.claim_collect(t)?;
+            p.exec("SELECT $1::int", (i,))?;
+            let r: Vec<(i32,)> = p.read_collect()?;
             results.push(r[0].0);
         }
 
@@ -617,7 +609,7 @@ fn pipeline_complex_interleave() -> Result<(), Error> {
 }
 
 /// Test pipeline continues after error batch with new batch
-/// Batch 1: error -> claim all (some fail)
+/// Batch 1: error -> read all (some fail)
 /// Batch 2: should work normally
 #[test]
 fn pipeline_continue_after_error_batch() -> Result<(), Error> {
@@ -625,29 +617,29 @@ fn pipeline_continue_after_error_batch() -> Result<(), Error> {
 
     let (r1, r4, r5) = conn.pipeline(|p| {
         // First batch - has an error in the middle
-        let t1 = p.exec("SELECT $1::int", (1,))?;
-        let t2 = p.exec("SELECT 1/0", ())?; // Error
-        let t3 = p.exec("SELECT $1::int", (3,))?;
+        p.exec("SELECT $1::int", (1,))?;
+        p.exec("SELECT 1/0", ())?; // Error
+        p.exec("SELECT $1::int", (3,))?;
 
-        // Claim first batch
-        let r1: Vec<(i32,)> = p.claim_collect(t1)?;
+        // Read first batch
+        let r1: Vec<(i32,)> = p.read_collect()?;
         assert_eq!(r1, vec![(1,)]);
 
         // t2 fails
-        let result2: Result<Vec<(i32,)>, _> = p.claim_collect(t2);
+        let result2: Result<Vec<(i32,)>, _> = p.read_collect();
         result2.unwrap_err();
 
         // t3 fails due to aborted
-        let result3: Result<Vec<(i32,)>, _> = p.claim_collect(t3);
+        let result3: Result<Vec<(i32,)>, _> = p.read_collect();
         result3.unwrap_err();
 
-        // After consuming all claims from error batch (including ReadyForQuery),
+        // After consuming all reads from error batch (including ReadyForQuery),
         // pipeline should recover and allow new batch
-        let t4 = p.exec("SELECT $1::int", (4,))?;
-        let t5 = p.exec("SELECT $1::int", (5,))?;
+        p.exec("SELECT $1::int", (4,))?;
+        p.exec("SELECT $1::int", (5,))?;
 
-        let r4: Vec<(i32,)> = p.claim_collect(t4)?;
-        let r5: Vec<(i32,)> = p.claim_collect(t5)?;
+        let r4: Vec<(i32,)> = p.read_collect()?;
+        let r5: Vec<(i32,)> = p.read_collect()?;
 
         Ok((r1, r4, r5))
     })?;
@@ -664,8 +656,8 @@ fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), Error>
     let mut conn = get_conn()?;
 
     let result = conn.pipeline(|p| {
-        let ticket = p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
-        Ok(p.claim_drop(ticket))
+        p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
+        Ok(p.read_drop())
     })?;
 
     assert!(

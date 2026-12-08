@@ -295,15 +295,15 @@ async fn handler_error_does_not_hide_fatal_server_error() -> Result<(), Error> {
 
 #[cfg(feature = "lowlevel")]
 #[compio::test]
-async fn pipeline_claim_handler_error_keeps_connection_usable() -> Result<(), Error> {
+async fn pipeline_read_handler_error_keeps_connection_usable() -> Result<(), Error> {
     let mut conn = get_conn().await?;
     let stmt = conn.prepare("SELECT generate_series(1, $1)").await?;
 
     let (user_error, protocol_bug, rest) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT generate_series(1, 3)", ())?;
-            let t2 = p.exec(&stmt, (3_i32,))?;
-            let t3 = p.exec(&stmt, (2_i32,))?;
+            p.exec("SELECT generate_series(1, 3)", ())?;
+            p.exec(&stmt, (3_i32,))?;
+            p.exec(&stmt, (2_i32,))?;
             p.sync().await?;
 
             let mut calls = 0;
@@ -311,13 +311,13 @@ async fn pipeline_claim_handler_error_keeps_connection_usable() -> Result<(), Er
                 calls += 1;
                 Err(UserError::Stop(row.0))
             });
-            let user_error = p.claim(t1, &mut handler).await;
+            let user_error = p.read(&mut handler).await;
             assert_eq!(calls, 1);
 
-            let protocol_bug = p.claim(t2, &mut ProtocolBugHandler).await;
+            let protocol_bug = p.read(&mut ProtocolBugHandler).await;
             assert!(!p.is_aborted());
 
-            let rest: Vec<(i32,)> = p.claim_collect(t3).await?;
+            let rest: Vec<(i32,)> = p.read_collect().await?;
             Ok((user_error, protocol_bug, rest))
         })
         .await?;
@@ -416,12 +416,12 @@ async fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() ->
 
     let (insert, rows) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("INSERT INTO compio_deferred_child VALUES (1)", ())?;
+            p.exec("INSERT INTO compio_deferred_child VALUES (1)", ())?;
             p.sync().await?;
-            let t2 = p.exec(&stmt, (5_i32,))?;
+            p.exec(&stmt, (5_i32,))?;
             p.sync().await?;
-            let insert = p.claim_drop(t1).await;
-            let rows = p.claim_collect::<(i32,)>(t2).await;
+            let insert = p.read_drop().await;
+            let rows = p.read_collect::<(i32,)>().await;
             Ok((insert, rows))
         })
         .await?;
@@ -557,9 +557,9 @@ async fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
     let (encode, rows) = conn
         .pipeline(async |p| {
             let encode = p.exec(&stmt, (i64::MAX,)).map(|_| ());
-            let t = p.exec(&stmt, (2_i32,))?;
+            p.exec(&stmt, (2_i32,))?;
             p.sync().await?;
-            let rows = p.claim_collect::<(i32,)>(t).await?;
+            let rows = p.read_collect::<(i32,)>().await?;
             Ok((encode, rows))
         })
         .await?;

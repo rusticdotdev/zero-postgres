@@ -53,7 +53,6 @@ pub use error::{
 };
 pub use handler::AsyncMessageHandler;
 pub use opts::{ClientTimeout, Opts, TlsMode};
-pub use pipeline::Ticket;
 pub use reported_parameters::ReportedParameters;
 pub use state::action::AsyncMessage;
 pub use state::extended::PreparedStatement;

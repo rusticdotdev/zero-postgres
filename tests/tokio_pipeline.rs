@@ -24,9 +24,9 @@ async fn pipeline_exec() -> Result<(), Error> {
 
     let result = conn
         .pipeline(async |p| {
-            let t = p.exec("SELECT $1::int as num, $2::text as txt", (42, "hello"))?;
+            p.exec("SELECT $1::int as num, $2::text as txt", (42, "hello"))?;
             p.sync().await?;
-            let rows: Vec<(i32, String)> = p.claim_collect(t).await?;
+            let rows: Vec<(i32, String)> = p.read_collect().await?;
             Ok(rows)
         })
         .await?;
@@ -43,15 +43,15 @@ async fn pipeline_multiple_execs() -> Result<(), Error> {
 
     let (r1, r2, r3) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT $1::int", (2,))?;
-            let t3 = p.exec("SELECT $1::int", (3,))?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT $1::int", (2,))?;
+            p.exec("SELECT $1::int", (3,))?;
 
             p.sync().await?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
-            let r3: Vec<(i32,)> = p.claim_collect(t3).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
+            let r3: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r2, r3))
         })
@@ -70,9 +70,9 @@ async fn pipeline_no_rows() -> Result<(), Error> {
 
     let result: Vec<(i32,)> = conn
         .pipeline(async |p| {
-            let t = p.exec("SELECT 1 WHERE false", ())?;
+            p.exec("SELECT 1 WHERE false", ())?;
             p.sync().await?;
-            p.claim_collect(t).await
+            p.read_collect().await
         })
         .await?;
 
@@ -87,9 +87,9 @@ async fn pipeline_multiple_rows() -> Result<(), Error> {
 
     let result: Vec<(i32,)> = conn
         .pipeline(async |p| {
-            let t = p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())?;
+            p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())?;
             p.sync().await?;
-            p.claim_collect(t).await
+            p.read_collect().await
         })
         .await?;
 
@@ -106,13 +106,13 @@ async fn pipeline_with_prepared() -> Result<(), Error> {
 
     let (r1, r2) = conn
         .pipeline(async |p| {
-            let t1 = p.exec(&stmt, (5,))?;
-            let t2 = p.exec(&stmt, (10,))?;
+            p.exec(&stmt, (5,))?;
+            p.exec(&stmt, (10,))?;
 
             p.sync().await?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r2))
         })
@@ -125,34 +125,29 @@ async fn pipeline_with_prepared() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn pipeline_claim_order_error() -> Result<(), Error> {
+async fn pipeline_read_without_queued_statement() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    let result = conn
+    let (before_exec, rows, after_read) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT 1", ())?;
-            let t2 = p.exec("SELECT 2", ())?;
-
-            p.sync().await?;
-
-            // Try to claim t2 before t1 - should fail
-            let result: Result<Vec<(i32,)>, _> = p.claim_collect(t2).await;
-            assert!(result.is_err());
-            let err = result.unwrap_err();
-            assert!(
-                err.to_string().contains("out of order"),
-                "Expected 'out of order' error, got: {}",
-                err
-            );
-
-            // Now claim in correct order
-            let _: Vec<(i32,)> = p.claim_collect(t1).await?;
-
-            Ok(())
+            let before_exec = p.read_drop().await;
+            p.exec("SELECT 1", ())?;
+            let rows: Vec<(i32,)> = p.read_collect().await?;
+            let after_read = p.read_drop().await;
+            Ok((before_exec, rows, after_read))
         })
-        .await;
+        .await?;
 
-    result?;
+    assert!(
+        matches!(before_exec, Err(Error::InvalidUsage(_))),
+        "{before_exec:?}"
+    );
+    assert_eq!(rows, [(1,)]);
+    assert!(
+        matches!(after_read, Err(Error::InvalidUsage(_))),
+        "{after_read:?}"
+    );
+    assert!(!conn.is_broken());
     verify_connection(&mut conn).await?;
     Ok(())
 }
@@ -163,11 +158,11 @@ async fn pipeline_sql_error() -> Result<(), Error> {
 
     let result = conn
         .pipeline(async |p| {
-            let t = p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT 1/0", ())?;
 
             p.sync().await?;
 
-            let result: Result<Vec<(i32,)>, _> = p.claim_collect(t).await;
+            let result: Result<Vec<(i32,)>, _> = p.read_collect().await;
             assert!(result.is_err());
             let err = result.unwrap_err();
             assert!(
@@ -191,19 +186,19 @@ async fn pipeline_aborted_state() -> Result<(), Error> {
 
     let result = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT 1", ())?;
-            let t2 = p.exec("SELECT 1/0", ())?;
-            let t3 = p.exec("SELECT 2", ())?;
+            p.exec("SELECT 1", ())?;
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT 2", ())?;
 
             p.sync().await?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
             assert_eq!(r1, vec![(1,)]);
 
-            let result: Result<Vec<(i32,)>, _> = p.claim_collect(t2).await;
+            let result: Result<Vec<(i32,)>, _> = p.read_collect().await;
             result.unwrap_err();
 
-            let result3: Result<Vec<(i32,)>, _> = p.claim_collect(t3).await;
+            let result3: Result<Vec<(i32,)>, _> = p.read_collect().await;
             assert!(result3.is_err());
             let err = result3.unwrap_err();
             assert!(
@@ -231,19 +226,19 @@ async fn pipeline_insert() -> Result<(), Error> {
         .await?;
 
     conn.pipeline(async |p| {
-        let t1 = p.exec(
+        p.exec(
             "INSERT INTO _pipeline_insert_test_async VALUES ($1, $2)",
             (1, "alice"),
         )?;
-        let t2 = p.exec(
+        p.exec(
             "INSERT INTO _pipeline_insert_test_async VALUES ($1, $2)",
             (2, "bob"),
         )?;
 
         p.sync().await?;
 
-        p.claim_drop(t1).await?;
-        p.claim_drop(t2).await?;
+        p.read_drop().await?;
+        p.read_drop().await?;
 
         Ok(())
     })
@@ -272,19 +267,19 @@ async fn pipeline_insert_returning() -> Result<(), Error> {
 
     let (r1, r2) = conn
         .pipeline(async |p| {
-            let t1 = p.exec(
+            p.exec(
                 "INSERT INTO _pipeline_returning_test_async (name) VALUES ($1) RETURNING id",
                 ("alice",),
             )?;
-            let t2 = p.exec(
+            p.exec(
                 "INSERT INTO _pipeline_returning_test_async (name) VALUES ($1) RETURNING id",
                 ("bob",),
             )?;
 
             p.sync().await?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r2))
         })
@@ -317,18 +312,18 @@ async fn pipeline_pending_count() -> Result<(), Error> {
     conn.pipeline(async |p| {
         assert_eq!(p.pending_count(), 0);
 
-        let t1 = p.exec("SELECT 1", ())?;
+        p.exec("SELECT 1", ())?;
         assert_eq!(p.pending_count(), 1);
 
-        let t2 = p.exec("SELECT 2", ())?;
+        p.exec("SELECT 2", ())?;
         assert_eq!(p.pending_count(), 2);
 
         p.sync().await?;
 
-        let _: Vec<(i32,)> = p.claim_collect(t1).await?;
+        let _: Vec<(i32,)> = p.read_collect().await?;
         assert_eq!(p.pending_count(), 1);
 
-        let _: Vec<(i32,)> = p.claim_collect(t2).await?;
+        let _: Vec<(i32,)> = p.read_collect().await?;
         assert_eq!(p.pending_count(), 0);
 
         Ok(())
@@ -339,14 +334,14 @@ async fn pipeline_pending_count() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn pipeline_claim_one() -> Result<(), Error> {
+async fn pipeline_read_first() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
     let result = conn
         .pipeline(async |p| {
-            let t = p.exec("SELECT 42::int", ())?;
+            p.exec("SELECT 42::int", ())?;
             p.sync().await?;
-            p.claim_one::<(i32,)>(t).await
+            p.read_first::<(i32,)>().await
         })
         .await?;
 
@@ -356,14 +351,14 @@ async fn pipeline_claim_one() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn pipeline_claim_one_empty() -> Result<(), Error> {
+async fn pipeline_read_first_empty() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
     let result = conn
         .pipeline(async |p| {
-            let t = p.exec("SELECT 1 WHERE false", ())?;
+            p.exec("SELECT 1 WHERE false", ())?;
             p.sync().await?;
-            p.claim_one::<(i32,)>(t).await
+            p.read_first::<(i32,)>().await
         })
         .await?;
 
@@ -378,10 +373,10 @@ async fn pipeline_auto_sync_basic() -> Result<(), Error> {
 
     let (r1, r2) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT $1::int", (2,))?;
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT $1::int", (2,))?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
             Ok((r1, r2))
         })
         .await?;
@@ -393,22 +388,22 @@ async fn pipeline_auto_sync_basic() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn pipeline_interleaved_exec_claim() -> Result<(), Error> {
+async fn pipeline_interleaved_exec_read() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
     let (r1, r2, r3, r4) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT $1::int", (2,))?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT $1::int", (2,))?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
 
-            let t3 = p.exec("SELECT $1::int", (3,))?;
-            let t4 = p.exec("SELECT $1::int", (4,))?;
+            p.exec("SELECT $1::int", (3,))?;
+            p.exec("SELECT $1::int", (4,))?;
 
-            let r3: Vec<(i32,)> = p.claim_collect(t3).await?;
-            let r4: Vec<(i32,)> = p.claim_collect(t4).await?;
+            let r3: Vec<(i32,)> = p.read_collect().await?;
+            let r4: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r2, r3, r4))
         })
@@ -423,24 +418,24 @@ async fn pipeline_interleaved_exec_claim() -> Result<(), Error> {
 }
 
 #[tokio::test]
-async fn pipeline_partial_claim_then_exec() -> Result<(), Error> {
+async fn pipeline_partial_read_then_exec() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
     let (r1, r2, r3, r4, r5) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT $1::int", (2,))?;
-            let t3 = p.exec("SELECT $1::int", (3,))?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT $1::int", (2,))?;
+            p.exec("SELECT $1::int", (3,))?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
 
-            let t4 = p.exec("SELECT $1::int", (4,))?;
-            let t5 = p.exec("SELECT $1::int", (5,))?;
+            p.exec("SELECT $1::int", (4,))?;
+            p.exec("SELECT $1::int", (5,))?;
 
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
-            let r3: Vec<(i32,)> = p.claim_collect(t3).await?;
-            let r4: Vec<(i32,)> = p.claim_collect(t4).await?;
-            let r5: Vec<(i32,)> = p.claim_collect(t5).await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
+            let r3: Vec<(i32,)> = p.read_collect().await?;
+            let r4: Vec<(i32,)> = p.read_collect().await?;
+            let r5: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r2, r3, r4, r5))
         })
@@ -461,26 +456,26 @@ async fn pipeline_multiple_batches_with_error() -> Result<(), Error> {
 
     let result = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT $1::int", (2,))?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT $1::int", (2,))?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
 
             assert_eq!(r1, vec![(1,)]);
             assert_eq!(r2, vec![(2,)]);
 
-            let t3 = p.exec("SELECT $1::int", (3,))?;
-            let t4 = p.exec("SELECT 1/0", ())?;
-            let t5 = p.exec("SELECT $1::int", (5,))?;
+            p.exec("SELECT $1::int", (3,))?;
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT $1::int", (5,))?;
 
-            let r3: Vec<(i32,)> = p.claim_collect(t3).await?;
+            let r3: Vec<(i32,)> = p.read_collect().await?;
             assert_eq!(r3, vec![(3,)]);
 
-            let result4: Result<Vec<(i32,)>, _> = p.claim_collect(t4).await;
+            let result4: Result<Vec<(i32,)>, _> = p.read_collect().await;
             result4.unwrap_err();
 
-            let result5: Result<Vec<(i32,)>, _> = p.claim_collect(t5).await;
+            let result5: Result<Vec<(i32,)>, _> = p.read_collect().await;
             assert!(result5.is_err());
             assert!(result5.unwrap_err().to_string().contains("aborted"));
 
@@ -499,16 +494,16 @@ async fn pipeline_error_recovery_new_batch() -> Result<(), Error> {
 
     let _ = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT 1/0", ())?;
-            let _: Result<Vec<(i32,)>, _> = p.claim_collect(t1).await;
+            p.exec("SELECT 1/0", ())?;
+            let _: Result<Vec<(i32,)>, _> = p.read_collect().await;
             Ok(())
         })
         .await;
 
     let result = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (100,))?;
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
+            p.exec("SELECT $1::int", (100,))?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
             Ok(r1)
         })
         .await?;
@@ -524,13 +519,13 @@ async fn pipeline_explicit_flush() -> Result<(), Error> {
 
     let (r1, r2) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT $1::int", (2,))?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT $1::int", (2,))?;
 
             p.flush().await?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
-            let r2: Vec<(i32,)> = p.claim_collect(t2).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
+            let r2: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r2))
         })
@@ -551,8 +546,8 @@ async fn pipeline_complex_interleave() -> Result<(), Error> {
             let mut results = Vec::new();
 
             for i in 1..=5 {
-                let t = p.exec("SELECT $1::int", (i,))?;
-                let r: Vec<(i32,)> = p.claim_collect(t).await?;
+                p.exec("SELECT $1::int", (i,))?;
+                let r: Vec<(i32,)> = p.read_collect().await?;
                 results.push(r[0].0);
             }
 
@@ -571,24 +566,24 @@ async fn pipeline_continue_after_error_batch() -> Result<(), Error> {
 
     let (r1, r4, r5) = conn
         .pipeline(async |p| {
-            let t1 = p.exec("SELECT $1::int", (1,))?;
-            let t2 = p.exec("SELECT 1/0", ())?;
-            let t3 = p.exec("SELECT $1::int", (3,))?;
+            p.exec("SELECT $1::int", (1,))?;
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT $1::int", (3,))?;
 
-            let r1: Vec<(i32,)> = p.claim_collect(t1).await?;
+            let r1: Vec<(i32,)> = p.read_collect().await?;
             assert_eq!(r1, vec![(1,)]);
 
-            let result2: Result<Vec<(i32,)>, _> = p.claim_collect(t2).await;
+            let result2: Result<Vec<(i32,)>, _> = p.read_collect().await;
             result2.unwrap_err();
 
-            let result3: Result<Vec<(i32,)>, _> = p.claim_collect(t3).await;
+            let result3: Result<Vec<(i32,)>, _> = p.read_collect().await;
             result3.unwrap_err();
 
-            let t4 = p.exec("SELECT $1::int", (4,))?;
-            let t5 = p.exec("SELECT $1::int", (5,))?;
+            p.exec("SELECT $1::int", (4,))?;
+            p.exec("SELECT $1::int", (5,))?;
 
-            let r4: Vec<(i32,)> = p.claim_collect(t4).await?;
-            let r5: Vec<(i32,)> = p.claim_collect(t5).await?;
+            let r4: Vec<(i32,)> = p.read_collect().await?;
+            let r5: Vec<(i32,)> = p.read_collect().await?;
 
             Ok((r1, r4, r5))
         })
@@ -607,8 +602,8 @@ async fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), 
 
     let result = conn
         .pipeline(async |p| {
-            let ticket = p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
-            Ok(p.claim_drop(ticket).await)
+            p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
+            Ok(p.read_drop().await)
         })
         .await?;
 

@@ -175,12 +175,12 @@ fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() -> Resul
     let stmt = conn.prepare("SELECT $1::int4")?;
 
     let (insert, rows) = conn.pipeline(|p| {
-        let t1 = p.exec("INSERT INTO sync_deferred_child VALUES (1)", ())?;
+        p.exec("INSERT INTO sync_deferred_child VALUES (1)", ())?;
         p.sync()?;
-        let t2 = p.exec(&stmt, (5_i32,))?;
+        p.exec(&stmt, (5_i32,))?;
         p.sync()?;
-        let insert = p.claim_drop(t1);
-        let rows = p.claim_collect::<(i32,)>(t2);
+        let insert = p.read_drop();
+        let rows = p.read_collect::<(i32,)>();
         Ok((insert, rows))
     })?;
 
@@ -304,9 +304,9 @@ fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
 
     let (encode, rows) = conn.pipeline(|p| {
         let encode = p.exec(&stmt, (i64::MAX,)).map(|_| ());
-        let t = p.exec(&stmt, (2_i32,))?;
+        p.exec(&stmt, (2_i32,))?;
         p.sync()?;
-        let rows = p.claim_collect::<(i32,)>(t)?;
+        let rows = p.read_collect::<(i32,)>()?;
         Ok((encode, rows))
     })?;
 
