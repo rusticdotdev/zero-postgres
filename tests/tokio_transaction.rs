@@ -3,7 +3,10 @@
 #![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use std::env;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::Poll;
+use std::time::Duration;
 use zero_postgres::Error;
 use zero_postgres::tokio::Conn;
 
@@ -261,5 +264,72 @@ async fn transaction_not_in_transaction_after_implicit_rollback() -> Result<(), 
         .await;
 
     assert!(!conn.in_transaction());
+    Ok(())
+}
+
+async fn catch_unwind<F: Future>(future: F) -> std::thread::Result<F::Output> {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+#[expect(clippy::panic)]
+async fn transaction_closure_panic_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let panicked = catch_unwind(conn.transaction::<_, ()>(async |conn, _tx| {
+        conn.query_drop("SELECT 1").await?;
+        panic!("intentional panic");
+    }))
+    .await;
+
+    panicked.unwrap_err();
+    assert!(conn.is_broken());
+    let result = conn.query_drop("SELECT 1").await;
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn transaction_cancelled_in_closure_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(100),
+        conn.transaction(async |conn, _tx| {
+            conn.query_drop("SELECT 1").await?;
+            std::future::pending::<()>().await;
+            Ok(())
+        }),
+    )
+    .await;
+
+    assert!(cancelled.is_err(), "{cancelled:?}");
+    assert!(conn.is_broken());
+    let result = conn.query_drop("SELECT 1").await;
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn transaction_closure_error_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let result = conn
+        .transaction(async |conn, _tx| conn.query_drop("SELECT 1/0").await)
+        .await;
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!conn.is_broken());
+    assert!(!conn.in_transaction());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 1").await?;
+    assert_eq!(rows, vec![(1,)]);
     Ok(())
 }

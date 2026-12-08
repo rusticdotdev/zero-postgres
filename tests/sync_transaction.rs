@@ -241,3 +241,36 @@ fn transaction_not_in_transaction_after_implicit_rollback() -> Result<(), Error>
     assert!(!conn.in_transaction());
     Ok(())
 }
+
+#[test]
+#[expect(clippy::panic)]
+fn transaction_closure_panic_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        conn.transaction::<_, ()>(|conn, _tx| {
+            conn.query_drop("SELECT 1")?;
+            panic!("intentional panic");
+        })
+    }));
+
+    panicked.unwrap_err();
+    assert!(conn.is_broken());
+    let result = conn.query_drop("SELECT 1");
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+    Ok(())
+}
+
+#[test]
+fn transaction_closure_error_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result = conn.transaction(|conn, _tx| conn.query_drop("SELECT 1/0"));
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!conn.is_broken());
+    assert!(!conn.in_transaction());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 1")?;
+    assert_eq!(rows, vec![(1,)]);
+    Ok(())
+}
