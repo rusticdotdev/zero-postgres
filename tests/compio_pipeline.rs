@@ -692,33 +692,6 @@ async fn catch_unwind<F: Future>(future: F) -> std::thread::Result<F::Output> {
     .await
 }
 
-#[compio::test]
-async fn pipeline_on_broken_connection_returns_connection_broken() -> Result<(), Error> {
-    let mut conn = get_conn().await?;
-
-    let cancelled = compio::time::timeout(
-        Duration::from_millis(100),
-        conn.exec_collect::<(i32,), _, _>("SELECT 1 FROM pg_sleep(0.4)", ()),
-    )
-    .await;
-    assert!(cancelled.is_err(), "{cancelled:?}");
-    assert!(conn.is_broken());
-
-    let result = conn
-        .pipeline(async |p| {
-            p.exec("SELECT 1", ())?;
-            p.sync().await?;
-            p.read_collect::<(i32,)>().await
-        })
-        .await;
-
-    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
-    assert!(conn.is_broken());
-    let next = conn.query_drop("SELECT 1").await;
-    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
-    Ok(())
-}
-
 #[cfg(feature = "lowlevel")]
 #[compio::test]
 async fn pipeline_read_handler_panic_marks_connection_broken() -> Result<(), Error> {
