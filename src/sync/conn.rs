@@ -470,11 +470,6 @@ impl Conn {
     ) -> std::result::Result<(), H::Error> {
         let mut state_machine = SimpleQueryStateMachine::new(handler, &mut self.buffer_set, sql)?;
         let result = self.drive(&mut state_machine);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
         merge_handler_error(result, state_machine.take_handler_error())
     }
 
@@ -576,13 +571,7 @@ impl Conn {
         let start_idx = self.name_counter + 1;
         self.name_counter += queries.len() as u64;
 
-        let result = self.prepare_batch_inner(queries, start_idx);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        self.prepare_batch_inner(queries, start_idx)
     }
 
     fn prepare_batch_inner(
@@ -663,11 +652,6 @@ impl Conn {
             &self.type_registry,
         )?;
         let result = self.drive(&mut state_machine);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
         merge_handler_error(result, state_machine.take_handler_error())
     }
 
@@ -853,13 +837,7 @@ impl Conn {
         params_list: &[P],
         chunk_size: usize,
     ) -> Result<()> {
-        let result = self.exec_batch_inner(&statement, params_list, chunk_size);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        self.exec_batch_inner(&statement, params_list, chunk_size)
     }
 
     fn exec_batch_inner<S: IntoStatement, P: ToParams>(
@@ -927,13 +905,7 @@ impl Conn {
 
     /// Close a prepared statement.
     pub fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()> {
-        let result = self.close_statement_inner(&stmt.wire_name());
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        self.close_statement_inner(&stmt.wire_name())
     }
 
     fn close_statement_inner(&mut self, name: &str) -> Result<()> {
@@ -1132,13 +1104,7 @@ impl Conn {
 
     /// Low-level close portal: send Close(Portal) and receive CloseComplete.
     pub fn lowlevel_close_portal(&mut self, portal: &str) -> Result<()> {
-        let result = self.lowlevel_close_portal_inner(portal);
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        self.lowlevel_close_portal_inner(portal)
     }
 
     fn lowlevel_close_portal_inner(&mut self, portal: &str) -> Result<()> {

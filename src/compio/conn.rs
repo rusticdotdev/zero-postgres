@@ -484,11 +484,6 @@ impl Conn {
     ) -> std::result::Result<(), H::Error> {
         let mut state_machine = SimpleQueryStateMachine::new(handler, &mut self.buffer_set, sql)?;
         let result = timeout(self.query_timeout, self.drive(&mut state_machine)).await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
         merge_handler_error(result, state_machine.take_handler_error())
     }
 
@@ -582,17 +577,11 @@ impl Conn {
         let start_idx = self.name_counter + 1;
         self.name_counter += queries.len() as u64;
 
-        let result = timeout(
+        timeout(
             self.query_timeout,
             self.prepare_batch_inner(queries, start_idx),
         )
-        .await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        .await
     }
 
     async fn prepare_batch_inner(
@@ -645,11 +634,6 @@ impl Conn {
             &self.type_registry,
         )?;
         let result = timeout(self.query_timeout, self.drive(&mut state_machine)).await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
         merge_handler_error(result, state_machine.take_handler_error())
     }
 
@@ -723,17 +707,11 @@ impl Conn {
         params_list: &[P],
         chunk_size: usize,
     ) -> Result<()> {
-        let result = timeout(
+        timeout(
             self.query_timeout,
             self.exec_batch_inner(&statement, params_list, chunk_size),
         )
-        .await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        .await
     }
 
     async fn exec_batch_inner<S: IntoStatement, P: ToParams>(
@@ -801,17 +779,11 @@ impl Conn {
 
     /// Close a prepared statement.
     pub async fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()> {
-        let result = timeout(
+        timeout(
             self.query_timeout,
             self.close_statement_inner(&stmt.wire_name()),
         )
-        .await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        .await
     }
 
     async fn close_statement_inner(&mut self, name: &str) -> Result<()> {
@@ -889,13 +861,7 @@ impl Conn {
 
     /// Low-level close portal: send Close(Portal) and receive CloseComplete.
     pub async fn lowlevel_close_portal(&mut self, portal: &str) -> Result<()> {
-        let result = timeout(self.query_timeout, self.close_portal_inner(portal)).await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        timeout(self.query_timeout, self.close_portal_inner(portal)).await
     }
 
     pub(crate) async fn close_portal_inner(&mut self, portal: &str) -> Result<()> {

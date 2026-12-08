@@ -63,18 +63,11 @@ impl Transaction {
         }
 
         let portal_name = conn.next_portal_name();
-        let result = timeout(
+        timeout(
             conn.query_timeout,
             conn.create_named_portal(&portal_name, &statement, &params),
         )
-        .await;
-
-        if let Err(e) = result {
-            if e.is_connection_broken() {
-                conn.is_broken = true;
-            }
-            return Err(e);
-        }
+        .await?;
 
         Ok(NamedPortal::new(portal_name))
     }
