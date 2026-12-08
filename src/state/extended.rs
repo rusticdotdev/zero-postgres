@@ -13,7 +13,7 @@ use crate::protocol::frontend::{
     write_execute, write_parse, write_sync,
 };
 use crate::protocol::types::Oid;
-use crate::statement::StatementRef;
+use crate::statement::Statement;
 
 use super::StateMachine;
 use super::action::{Action, AsyncMessage};
@@ -130,15 +130,15 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
     pub fn execute<P: ToParams>(
         handler: &'a mut H,
         buffer_set: &mut BufferSet,
-        statement: StatementRef<'_>,
+        statement: Statement<'_>,
         params: &P,
         registry: &TypeRegistry,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
         let operation = match statement {
-            StatementRef::Sql(sql) => {
+            Statement::Sql(sql) => {
                 let param_oids = params.natural_oids(registry)?;
-                write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
+                write_parse(&mut buffer_set.write_buffer, "", &sql, &param_oids)?;
                 write_bind(
                     &mut buffer_set.write_buffer,
                     "",
@@ -149,7 +149,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 )?;
                 Operation::ExecuteSql
             }
-            StatementRef::Prepared(stmt) => {
+            Statement::Prepared(stmt) => {
                 write_bind(
                     &mut buffer_set.write_buffer,
                     "",
@@ -455,15 +455,15 @@ impl BindStateMachine {
     pub fn bind<P: ToParams>(
         buffer_set: &mut BufferSet,
         portal_name: &str,
-        statement: StatementRef<'_>,
+        statement: Statement<'_>,
         params: &P,
         registry: &TypeRegistry,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
         let needs_parse = match statement {
-            StatementRef::Sql(sql) => {
+            Statement::Sql(sql) => {
                 let param_oids = params.natural_oids(registry)?;
-                write_parse(&mut buffer_set.write_buffer, "", sql, &param_oids)?;
+                write_parse(&mut buffer_set.write_buffer, "", &sql, &param_oids)?;
                 write_bind(
                     &mut buffer_set.write_buffer,
                     portal_name,
@@ -474,7 +474,7 @@ impl BindStateMachine {
                 )?;
                 true
             }
-            StatementRef::Prepared(stmt) => {
+            Statement::Prepared(stmt) => {
                 write_bind(
                     &mut buffer_set.write_buffer,
                     portal_name,

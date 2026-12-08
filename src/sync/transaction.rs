@@ -104,7 +104,7 @@ impl Transaction {
         }
 
         let portal_name = conn.next_portal_name();
-        conn.create_named_portal(&portal_name, &statement, &params)?;
+        conn.create_named_portal(&portal_name, statement, &params)?;
 
         Ok(NamedPortal::new(portal_name))
     }

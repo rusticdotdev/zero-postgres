@@ -1054,3 +1054,24 @@ fn pipeline_stays_aborted_until_sync() -> Result<(), Error> {
     verify_connection(&mut conn)?;
     Ok(())
 }
+
+#[test]
+fn string_statement_is_accepted_by_exec_and_pipeline() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    let sql = String::from("SELECT $1::int");
+
+    let by_reference: Vec<(i32,)> = conn.exec_collect(&sql, (1_i32,))?;
+    let (outside_pipeline, inside_pipeline) = conn.pipeline(|p| {
+        p.exec(&sql, (2_i32,))?;
+        let built_in_closure = format!("SELECT {}", 4);
+        p.exec(built_in_closure, ())?;
+        Ok((p.read_collect::<(i32,)>()?, p.read_collect::<(i32,)>()?))
+    })?;
+    let by_value: Vec<(i32,)> = conn.exec_collect(sql, (3_i32,))?;
+
+    assert_eq!(by_reference, vec![(1,)]);
+    assert_eq!(outside_pipeline, vec![(2,)]);
+    assert_eq!(inside_pipeline, vec![(4,)]);
+    assert_eq!(by_value, vec![(3,)]);
+    Ok(())
+}

@@ -22,7 +22,7 @@ async fn bind<S: IntoStatement, P: ToParams>(
     let mut state_machine = BindStateMachine::bind(
         &mut conn.buffer_set,
         portal,
-        statement.statement_ref(),
+        statement.into_statement(),
         &params,
         &conn.type_registry,
     )?;

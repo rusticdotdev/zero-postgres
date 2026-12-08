@@ -27,7 +27,7 @@ use crate::state::extended::{
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::state::{StateMachine, merge_handler_error};
-use crate::statement::{IntoStatement, StatementRef};
+use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
 use super::stream::Stream;
@@ -270,14 +270,14 @@ impl Conn {
     pub(crate) fn create_named_portal<S: IntoStatement, P: ToParams>(
         &mut self,
         portal_name: &str,
-        statement: &S,
+        statement: S,
         params: &P,
     ) -> Result<()> {
         // Create bind state machine for named portal
         let mut state_machine = BindStateMachine::bind(
             &mut self.buffer_set,
             portal_name,
-            statement.statement_ref(),
+            statement.into_statement(),
             params,
             &self.type_registry,
         )?;
@@ -647,7 +647,7 @@ impl Conn {
         let mut state_machine = ExtendedQueryStateMachine::execute(
             handler,
             &mut self.buffer_set,
-            statement.statement_ref(),
+            statement.into_statement(),
             &params,
             &self.type_registry,
         )?;
@@ -837,12 +837,12 @@ impl Conn {
         params_list: &[P],
         chunk_size: usize,
     ) -> Result<()> {
-        self.exec_batch_inner(&statement, params_list, chunk_size)
+        self.exec_batch_inner(statement, params_list, chunk_size)
     }
 
     fn exec_batch_inner<S: IntoStatement, P: ToParams>(
         &mut self,
-        statement: &S,
+        statement: S,
         params_list: &[P],
         chunk_size: usize,
     ) -> Result<()> {
@@ -854,14 +854,14 @@ impl Conn {
         }
 
         let chunk_size = chunk_size.max(1);
-        let stmt_ref = statement.statement_ref();
+        let statement = statement.into_statement();
 
-        let (param_oids, stmt_name) = match stmt_ref {
-            StatementRef::Sql(_) => (
+        let (param_oids, stmt_name) = match statement {
+            Statement::Sql(_) => (
                 params_list[0].natural_oids(&self.type_registry)?,
                 String::new(),
             ),
-            StatementRef::Prepared(stmt) => (stmt.param_oids.clone(), stmt.wire_name()),
+            Statement::Prepared(stmt) => (stmt.param_oids.clone(), stmt.wire_name()),
         };
 
         for chunk in params_list.chunks(chunk_size) {
@@ -869,13 +869,13 @@ impl Conn {
             self.buffer_set.write_buffer.clear();
 
             // For raw SQL, send Parse each chunk (reuses unnamed statement)
-            if let StatementRef::Sql(sql) = stmt_ref {
+            if let Statement::Sql(sql) = &statement {
                 write_parse(&mut self.buffer_set.write_buffer, "", sql, &param_oids)?;
             }
 
             // Write Bind + Execute for each param set
             for params in chunk {
-                let effective_stmt_name = if matches!(stmt_ref, StatementRef::Sql(_)) {
+                let effective_stmt_name = if matches!(statement, Statement::Sql(_)) {
                     ""
                 } else {
                     &stmt_name
@@ -895,8 +895,7 @@ impl Conn {
             write_sync(&mut self.buffer_set.write_buffer);
 
             // Drive state machine
-            let mut state_machine =
-                BatchStateMachine::new(matches!(stmt_ref, StatementRef::Sql(_)));
+            let mut state_machine = BatchStateMachine::new(matches!(statement, Statement::Sql(_)));
             self.drive(&mut state_machine)?;
         }
 
@@ -1056,7 +1055,7 @@ impl Conn {
         P: ToParams,
         F: FnOnce(&mut UnnamedPortal<'_>) -> Result<T>,
     {
-        let result = self.exec_portal_inner(&statement, &params, f);
+        let result = self.exec_portal_inner(statement, &params, f);
         if let Err(e) = &result
             && e.is_connection_broken()
         {
@@ -1067,7 +1066,7 @@ impl Conn {
 
     fn exec_portal_inner<S: IntoStatement, P, F, T>(
         &mut self,
-        statement: &S,
+        statement: S,
         params: &P,
         f: F,
     ) -> Result<T>
@@ -1079,7 +1078,7 @@ impl Conn {
         let mut state_machine = BindStateMachine::bind(
             &mut self.buffer_set,
             "",
-            statement.statement_ref(),
+            statement.into_statement(),
             params,
             &self.type_registry,
         )?;

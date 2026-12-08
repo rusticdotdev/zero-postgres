@@ -42,7 +42,7 @@ use crate::state::merge_handler_error;
 use crate::state::pipeline::{
     PipelineDrainStateMachine, PipelineReadStateMachine, PipelineSendStateMachine,
 };
-use crate::statement::{IntoStatement, StatementRef};
+use crate::statement::{IntoStatement, Statement};
 
 use super::conn::{Conn, timeout};
 
@@ -149,15 +149,15 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     ///     Ok((r1, r2))
     /// }).await?;
     /// ```
-    pub fn exec<P: ToParams>(
+    pub fn exec<S: IntoStatement + 'stmt, P: ToParams>(
         &mut self,
-        statement: &'stmt (impl IntoStatement + ?Sized),
+        statement: S,
         params: P,
     ) -> Result<()> {
         let write_buffer_length = self.conn.buffer_set.write_buffer.len();
-        let queued = match statement.statement_ref() {
-            StatementRef::Sql(sql) => self.exec_sql_inner(sql, &params),
-            StatementRef::Prepared(stmt) => self.exec_prepared_inner(stmt, &params),
+        let queued = match statement.into_statement() {
+            Statement::Sql(sql) => self.exec_sql_inner(&sql, &params),
+            Statement::Prepared(stmt) => self.exec_prepared_inner(stmt, &params),
         };
         match queued {
             Ok(()) => {

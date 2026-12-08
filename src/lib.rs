@@ -56,7 +56,7 @@ pub use opts::{ClientTimeout, Opts, TlsMode};
 pub use reported_parameters::ReportedParameters;
 pub use state::action::AsyncMessage;
 pub use state::extended::PreparedStatement;
-pub use statement::{IntoStatement, StatementRef};
+pub use statement::{IntoStatement, Statement};
 pub use type_registry::{PgType, PgTypeKind, TypeRegistry};
 
 /// The rustls version used for TLS, for building [`Opts::tls_config`].
