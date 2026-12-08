@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result, ServerError};
 
-/// ErrorResponse message - fatal error from server.
+/// ErrorResponse message - error from server.
 #[derive(Debug, Clone)]
 pub struct ErrorResponse(pub ServerError);
 

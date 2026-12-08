@@ -20,7 +20,7 @@ use super::conn::timeout;
 /// # Example
 ///
 /// ```ignore
-/// conn.transaction(|conn, tx| async move {
+/// conn.transaction(async |conn, tx| {
 ///     let mut portal = tx.exec_portal_named(conn, &stmt, ()).await?;
 ///
 ///     while !portal.is_complete() {

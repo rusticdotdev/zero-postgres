@@ -903,7 +903,7 @@ impl Conn {
     /// ```ignore
     /// // Using prepared statement
     /// let stmt = conn.prepare("SELECT * FROM users").await?;
-    /// conn.exec_portal(&stmt, (), |portal| async move {
+    /// conn.exec_portal(&stmt, (), async |portal| {
     ///     while portal.exec(100, &mut handler).await? {
     ///         // process handler.into_rows()...
     ///     }
@@ -911,7 +911,7 @@ impl Conn {
     /// }).await?;
     ///
     /// // Using raw SQL
-    /// conn.exec_portal("SELECT * FROM users", (), |portal| async move {
+    /// conn.exec_portal("SELECT * FROM users", (), async |portal| {
     ///     while portal.exec(100, &mut handler).await? {
     ///         // process handler.into_rows()...
     ///     }
