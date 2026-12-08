@@ -1080,7 +1080,7 @@ impl Conn {
         let mut pipeline = std::mem::DropGuard::new(
             super::pipeline::Pipeline::new_inner(self),
             |mut pipeline| {
-                pipeline.mark_broken_if_responses_pending();
+                pipeline.mark_broken();
             },
         );
         let result = f(&mut pipeline).await;

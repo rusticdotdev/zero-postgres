@@ -36,15 +36,12 @@ use crate::pipeline::Expectation;
 use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
-use crate::protocol::backend::{
-    BindComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, NoData,
-    ParseComplete, RawMessage, ReadyForQuery, RowDescription, msg_type,
-};
-use crate::protocol::frontend::{
-    write_bind, write_describe_portal, write_execute, write_flush, write_parse, write_sync,
-};
+use crate::protocol::frontend::{write_bind, write_describe_portal, write_execute, write_parse};
 use crate::state::extended::PreparedStatement;
-use crate::state::{call_handler, merge_handler_error};
+use crate::state::merge_handler_error;
+use crate::state::pipeline::{
+    PipelineDrainStateMachine, PipelineReadStateMachine, PipelineSendStateMachine,
+};
 use crate::statement::{IntoStatement, StatementRef};
 
 use super::conn::Conn;
@@ -54,10 +51,7 @@ use super::conn::Conn;
 /// Created by [`Conn::pipeline`].
 pub struct Pipeline<'conn, 'stmt> {
     conn: &'conn mut Conn,
-    /// Monotonically increasing counter for queued operations
-    queue_seq: usize,
-    /// Next sequence number to read
-    read_seq: usize,
+    sync_needed: bool,
     /// Whether the pipeline is in aborted state (error occurred)
     aborted: bool,
     /// Expected responses queue (exec operations and Sync points)
@@ -79,18 +73,14 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         conn.buffer_set.write_buffer.clear();
         Self {
             conn,
-            queue_seq: 0,
-            read_seq: 0,
+            sync_needed: false,
             aborted: false,
             expectations: VecDeque::new(),
         }
     }
 
-    /// Marks the connection broken if a queued request has not had its response read.
-    pub(crate) fn mark_broken_if_responses_pending(&mut self) {
-        if !self.expectations.is_empty() {
-            self.conn.is_broken = true;
-        }
+    pub(crate) fn mark_broken(&mut self) {
+        self.conn.is_broken = true;
     }
 
     /// Cleanup the pipeline, draining any unread responses.
@@ -108,55 +98,26 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     }
 
     fn cleanup_inner(&mut self) {
-        // Nothing to clean up if no operations were queued and no expectations pending
-        if self.queue_seq == 0 && self.expectations.is_empty() {
+        if self.conn.is_broken {
             return;
         }
-
-        // Send sync if we have unflushed operations or no sync is queued yet
-        if !self.conn.buffer_set.write_buffer.is_empty()
-            || !self
-                .expectations
-                .iter()
-                .any(|expectation| matches!(expectation, Expectation::Sync))
+        if (self.sync_needed || !self.conn.buffer_set.write_buffer.is_empty())
+            && self.sync().is_err()
         {
-            let _ = self.sync();
+            return;
         }
-
-        // Drain remaining expectations
-        if self.aborted {
-            // In aborted state, server skipped remaining commands - only consume ReadyForQuery(s)
-            while let Some(expectation) = self.expectations.pop_front() {
-                if matches!(expectation, Expectation::Sync) {
-                    let _ = self.consume_ready_for_query();
-                }
-            }
-        } else {
-            // Normal drain: process all expectations
-            while let Some(expectation) = self.expectations.pop_front() {
-                self.drain_expectation(expectation);
-            }
+        let sync_count = self
+            .expectations
+            .iter()
+            .filter(|expectation| matches!(expectation, Expectation::Sync))
+            .count();
+        self.expectations.clear();
+        if sync_count > 0 {
+            let _ = self
+                .conn
+                .drive(&mut PipelineDrainStateMachine::new(sync_count));
         }
-
-        // Reset state
-        self.queue_seq = 0;
-        self.read_seq = 0;
         self.aborted = false;
-    }
-
-    /// Drain a single expectation.
-    fn drain_expectation(&mut self, expectation: Expectation<'stmt>) {
-        let mut handler = crate::handler::DropHandler::new();
-        let mut handler_error = None;
-        let _ = match expectation {
-            Expectation::ParseBindExecute => {
-                self.read_parse_bind_exec_inner(&mut handler, &mut handler_error)
-            }
-            Expectation::BindExecute(stmt) => {
-                self.read_bind_exec_inner(&mut handler, &mut handler_error, stmt)
-            }
-            Expectation::Sync => self.consume_ready_for_query(),
-        };
     }
 
     // ========================================================================
@@ -199,7 +160,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         };
         match queued {
             Ok(()) => {
-                self.queue_seq += 1;
+                self.sync_needed = true;
                 Ok(())
             }
             Err(error) => {
@@ -249,13 +210,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// a transaction boundary. Called automatically by read methods when needed.
     pub fn flush(&mut self) -> Result<()> {
         if !self.conn.buffer_set.write_buffer.is_empty() {
-            write_flush(&mut self.conn.buffer_set.write_buffer);
-            let mut guard = std::mem::DropGuard::new(&mut *self.conn, |conn| conn.is_broken = true);
-            let conn: &mut Conn = &mut guard;
-            conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-            conn.stream.flush()?;
-            conn.buffer_set.write_buffer.clear();
-            std::mem::DropGuard::dismiss(guard);
+            self.conn.drive(&mut PipelineSendStateMachine::flush())?;
         }
         Ok(())
     }
@@ -265,79 +220,27 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// After calling sync, you must read all queued operations in order.
     /// The ReadyForQuery message will be consumed automatically after reading.
     pub fn sync(&mut self) -> Result<()> {
-        let result = self.sync_inner();
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.conn.is_broken = true;
-        }
-        result
-    }
-
-    fn sync_inner(&mut self) -> Result<()> {
-        write_sync(&mut self.conn.buffer_set.write_buffer);
+        self.conn.drive(&mut PipelineSendStateMachine::sync())?;
         self.expectations.push_back(Expectation::Sync);
-        let mut guard = std::mem::DropGuard::new(&mut *self.conn, |conn| conn.is_broken = true);
-        let conn: &mut Conn = &mut guard;
-        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-        conn.stream.flush()?;
-        conn.buffer_set.write_buffer.clear();
-        std::mem::DropGuard::dismiss(guard);
+        self.sync_needed = false;
         Ok(())
     }
 
-    /// Consume a single ReadyForQuery message.
-    fn consume_ready_for_query(&mut self) -> Result<()> {
-        let mut guard = std::mem::DropGuard::new(&mut *self.conn, |conn| conn.is_broken = true);
-        let conn: &mut Conn = &mut guard;
-        let mut pending_error: Option<Error> = None;
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None)?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            match type_byte {
-                _ if RawMessage::is_async_type(type_byte) => conn.handle_raw_async_message()?,
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
-                    match error.is_connection_broken() {
-                        true => return Err(error),
-                        false => {
-                            pending_error.get_or_insert(error);
-                        }
-                    }
-                }
-                msg_type::READY_FOR_QUERY => {
-                    let ready = ReadyForQuery::parse(&conn.buffer_set.read_buffer)?;
-                    conn.transaction_status = ready.transaction_status()?;
-                    std::mem::DropGuard::dismiss(guard);
-                    return match pending_error {
-                        Some(error) => Err(error),
-                        None => Ok(()),
-                    };
-                }
-                _ => {}
+    fn drain_pending_syncs(&mut self) -> Result<Option<Error>> {
+        let sync_count = self
+            .expectations
+            .iter()
+            .take_while(|expectation| matches!(expectation, Expectation::Sync))
+            .count();
+        match sync_count {
+            0 => Ok(None),
+            _ => {
+                self.expectations.drain(..sync_count);
+                let mut state_machine = PipelineDrainStateMachine::new(sync_count);
+                self.conn.drive(&mut state_machine)?;
+                self.aborted = false;
+                Ok(state_machine.take_error())
             }
-        }
-    }
-
-    /// Consume all pending Sync expectations from the front of the queue.
-    fn consume_pending_syncs(&mut self) -> Result<()> {
-        let mut first_error: Option<Error> = None;
-        while matches!(self.expectations.front(), Some(Expectation::Sync)) {
-            self.expectations.pop_front();
-            match self.consume_ready_for_query() {
-                Ok(()) => {}
-                Err(error) if error.is_connection_broken() => return Err(error),
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                }
-            }
-            // Reset aborted state - after ReadyForQuery, pipeline can continue
-            self.aborted = false;
-        }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
         }
     }
 
@@ -360,57 +263,69 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         &mut self,
         handler: &mut H,
     ) -> std::result::Result<(), H::Error> {
+        let mut handler_error = None;
+        let result = self.read_response(handler, &mut handler_error);
+        merge_handler_error(result, handler_error)
+    }
+
+    fn read_response<H: ExtendedHandler>(
+        &mut self,
+        handler: &mut H,
+        handler_error: &mut Option<H::Error>,
+    ) -> Result<()> {
         if self
             .expectations
             .iter()
             .all(|expectation| matches!(expectation, Expectation::Sync))
         {
-            return Err(Error::InvalidUsage("no queued statement to read".into()).into());
+            return Err(Error::InvalidUsage("no queued statement to read".into()));
         }
 
-        // Auto-sync if buffer has unsent data
         if !self.conn.buffer_set.write_buffer.is_empty() {
             self.sync()?;
         }
 
-        if self.aborted {
-            self.read_seq += 1;
-            // Pop but don't process the exec expectation (server skipped it)
-            self.expectations.pop_front();
-            self.consume_pending_syncs()?;
-            return Err(Error::PipelineAborted.into());
+        if let Some(error) = self.drain_pending_syncs()? {
+            return Err(error);
         }
 
         let expectation = self.expectations.pop_front();
+        if self.aborted {
+            self.drain_pending_syncs()?;
+            return Err(Error::PipelineAborted);
+        }
 
-        let mut handler_error = None;
-        let result = match expectation {
+        let sync_follows = matches!(self.expectations.front(), Some(Expectation::Sync));
+        let mut state_machine = match expectation {
             Some(Expectation::ParseBindExecute) => {
-                self.read_parse_bind_exec_inner(handler, &mut handler_error)
+                PipelineReadStateMachine::parse_bind_execute(handler, sync_follows)
             }
             Some(Expectation::BindExecute(stmt)) => {
-                self.read_bind_exec_inner(handler, &mut handler_error, stmt)
+                PipelineReadStateMachine::bind_execute(handler, stmt, sync_follows)
             }
-            Some(Expectation::Sync) => {
-                Err(Error::ProtocolBug("unexpected Sync expectation".into()))
+            Some(Expectation::Sync) | None => {
+                return Err(Error::ProtocolBug(
+                    "no statement expectation in queue".into(),
+                ));
             }
-            None => Err(Error::ProtocolBug("no expectation in queue".into())),
         };
+        let result = self.conn.drive(&mut state_machine);
+        *handler_error = state_machine.take_handler_error();
+        result?;
 
-        self.read_seq += 1;
-        let result = match result {
-            Err(error) if error.is_connection_broken() => {
-                self.conn.is_broken = true;
-                self.aborted = true;
-                Err(error)
+        let error = state_machine.take_error();
+        match state_machine.received_ready_for_query() {
+            true => {
+                self.expectations.pop_front();
+                self.aborted = false;
             }
-            Err(error) => {
-                self.aborted = true;
-                self.consume_pending_syncs().and(Err(error))
-            }
-            Ok(()) => self.consume_pending_syncs(),
-        };
-        merge_handler_error(result, handler_error)
+            false => self.aborted = error.is_some(),
+        }
+        let drained_error = self.drain_pending_syncs()?;
+        match error.or(drained_error) {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Read and collect all rows.
@@ -439,192 +354,12 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         self.read_with_handler(&mut handler)
     }
 
-    /// Read Parse + Bind + Execute (for raw SQL exec() calls).
-    fn read_parse_bind_exec_inner<H: ExtendedHandler>(
-        &mut self,
-        handler: &mut H,
-        handler_error: &mut Option<H::Error>,
-    ) -> Result<()> {
-        // Expect: ParseComplete
-        self.read_next_message()?;
-        if self.conn.buffer_set.type_byte != msg_type::PARSE_COMPLETE {
-            return self.unexpected_message("ParseComplete");
-        }
-        ParseComplete::parse(&self.conn.buffer_set.read_buffer)?;
-
-        // Expect: BindComplete
-        self.read_next_message()?;
-        if self.conn.buffer_set.type_byte != msg_type::BIND_COMPLETE {
-            return self.unexpected_message("BindComplete");
-        }
-        BindComplete::parse(&self.conn.buffer_set.read_buffer)?;
-
-        // Now read rows
-        self.read_rows_inner(handler, handler_error)
-    }
-
-    /// Read Bind + Execute (for prepared statement exec() calls).
-    fn read_bind_exec_inner<H: ExtendedHandler>(
-        &mut self,
-        handler: &mut H,
-        handler_error: &mut Option<H::Error>,
-        stmt: &PreparedStatement,
-    ) -> Result<()> {
-        // Expect: BindComplete
-        self.read_next_message()?;
-        if self.conn.buffer_set.type_byte != msg_type::BIND_COMPLETE {
-            return self.unexpected_message("BindComplete");
-        }
-        BindComplete::parse(&self.conn.buffer_set.read_buffer)?;
-
-        // Use cached RowDescription from PreparedStatement (no copy)
-        let row_desc = stmt.row_desc_payload();
-
-        // Now read rows (no RowDescription/NoData expected from server)
-        self.read_rows_cached_inner(handler, handler_error, row_desc)
-    }
-
-    /// Common row reading logic (reads RowDescription from server).
-    fn read_rows_inner<H: ExtendedHandler>(
-        &mut self,
-        handler: &mut H,
-        handler_error: &mut Option<H::Error>,
-    ) -> Result<()> {
-        // Expect RowDescription or NoData
-        self.read_next_message()?;
-        let has_rows = match self.conn.buffer_set.type_byte {
-            msg_type::ROW_DESCRIPTION => {
-                self.conn.buffer_set.save_column_buffer();
-                true
-            }
-            msg_type::NO_DATA => {
-                NoData::parse(&self.conn.buffer_set.read_buffer)?;
-                // No rows will follow, but we still need terminal message
-                false
-            }
-            _ => {
-                return Err(Error::ProtocolBug(format!(
-                    "expected RowDescription or NoData, got '{}'",
-                    self.conn.buffer_set.type_byte as char
-                )));
-            }
-        };
-
-        // Read data rows until terminal message
-        loop {
-            self.read_next_message()?;
-            let type_byte = self.conn.buffer_set.type_byte;
-
-            match type_byte {
-                msg_type::DATA_ROW => {
-                    if !has_rows {
-                        return Err(Error::ProtocolBug(
-                            "received DataRow but no RowDescription".into(),
-                        ));
-                    }
-                    let cols = RowDescription::parse(&self.conn.buffer_set.column_buffer)?;
-                    let row = DataRow::parse(&self.conn.buffer_set.read_buffer)?;
-                    call_handler(handler_error, || {
-                        handler.row(cols, row, &self.conn.type_registry)
-                    });
-                }
-                msg_type::COMMAND_COMPLETE => {
-                    let cmd = CommandComplete::parse(&self.conn.buffer_set.read_buffer)?;
-                    call_handler(handler_error, || handler.result_end(cmd));
-                    return Ok(());
-                }
-                msg_type::EMPTY_QUERY_RESPONSE => {
-                    EmptyQueryResponse::parse(&self.conn.buffer_set.read_buffer)?;
-                    return Ok(());
-                }
-                _ => {
-                    return Err(Error::ProtocolBug(format!(
-                        "unexpected message type in pipeline read: '{}'",
-                        type_byte as char
-                    )));
-                }
-            }
-        }
-    }
-
-    /// Row reading logic with cached RowDescription (no server message expected).
-    fn read_rows_cached_inner<H: ExtendedHandler>(
-        &mut self,
-        handler: &mut H,
-        handler_error: &mut Option<H::Error>,
-        row_desc: Option<&[u8]>,
-    ) -> Result<()> {
-        // Read data rows until terminal message
-        loop {
-            self.read_next_message()?;
-            let type_byte = self.conn.buffer_set.type_byte;
-
-            match type_byte {
-                msg_type::DATA_ROW => {
-                    let row_desc = row_desc.ok_or_else(|| {
-                        Error::ProtocolBug("received DataRow but no RowDescription cached".into())
-                    })?;
-                    let cols = RowDescription::parse(row_desc)?;
-                    let row = DataRow::parse(&self.conn.buffer_set.read_buffer)?;
-                    call_handler(handler_error, || {
-                        handler.row(cols, row, &self.conn.type_registry)
-                    });
-                }
-                msg_type::COMMAND_COMPLETE => {
-                    let cmd = CommandComplete::parse(&self.conn.buffer_set.read_buffer)?;
-                    call_handler(handler_error, || handler.result_end(cmd));
-                    return Ok(());
-                }
-                msg_type::EMPTY_QUERY_RESPONSE => {
-                    EmptyQueryResponse::parse(&self.conn.buffer_set.read_buffer)?;
-                    return Ok(());
-                }
-                _ => {
-                    return Err(Error::ProtocolBug(format!(
-                        "unexpected message type in pipeline read: '{}'",
-                        type_byte as char
-                    )));
-                }
-            }
-        }
-    }
-
-    /// Read the next message, skipping async messages and handling errors.
-    fn read_next_message(&mut self) -> Result<()> {
-        loop {
-            let mut guard = std::mem::DropGuard::new(&mut *self.conn, |conn| conn.is_broken = true);
-            let conn: &mut Conn = &mut guard;
-            conn.stream.read_message(&mut conn.buffer_set, None)?;
-            std::mem::DropGuard::dismiss(guard);
-            let type_byte = self.conn.buffer_set.type_byte;
-
-            // Handle async messages
-            if RawMessage::is_async_type(type_byte) {
-                self.conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            // Handle error
-            if type_byte == msg_type::ERROR_RESPONSE {
-                let error = ErrorResponse::parse(&self.conn.buffer_set.read_buffer)?;
-                return Err(error.into_error());
-            }
-
-            return Ok(());
-        }
-    }
-
-    /// Create an error for unexpected message type.
-    fn unexpected_message<T>(&self, expected: &str) -> Result<T> {
-        Err(Error::ProtocolBug(format!(
-            "expected {}, got '{}'",
-            expected, self.conn.buffer_set.type_byte as char
-        )))
-    }
-
     /// Returns the number of operations that have been queued but not yet read.
     pub fn pending_count(&self) -> usize {
-        self.queue_seq - self.read_seq
+        self.expectations
+            .iter()
+            .filter(|expectation| !matches!(expectation, Expectation::Sync))
+            .count()
     }
 
     /// Returns true if the pipeline is in aborted state due to an error.

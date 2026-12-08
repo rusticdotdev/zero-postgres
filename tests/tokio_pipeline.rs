@@ -3,7 +3,18 @@
 #![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use std::env;
+#[cfg(feature = "lowlevel")]
+use std::panic::AssertUnwindSafe;
+#[cfg(feature = "lowlevel")]
+use std::task::Poll;
+use std::time::Duration;
 use zero_postgres::Error;
+#[cfg(feature = "lowlevel")]
+use zero_postgres::TypeRegistry;
+#[cfg(feature = "lowlevel")]
+use zero_postgres::handler::ExtendedHandler;
+#[cfg(feature = "lowlevel")]
+use zero_postgres::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 use zero_postgres::tokio::Conn;
 
 async fn get_conn() -> Result<Conn, Error> {
@@ -612,5 +623,344 @@ async fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), 
         "{result:?}"
     );
     assert!(conn.is_broken());
+    Ok(())
+}
+
+#[cfg(feature = "lowlevel")]
+struct PanicHandler;
+
+#[cfg(feature = "lowlevel")]
+impl ExtendedHandler for PanicHandler {
+    type Error = Error;
+
+    #[expect(clippy::panic)]
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _registry: &TypeRegistry,
+    ) -> Result<(), Error> {
+        std::panic::panic_any("handler panic")
+    }
+}
+
+#[cfg(feature = "lowlevel")]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct CallCounts {
+    result_start: usize,
+    row: usize,
+    result_end: usize,
+}
+
+#[cfg(feature = "lowlevel")]
+impl ExtendedHandler for CallCounts {
+    type Error = Error;
+
+    fn result_start(&mut self, _cols: RowDescription<'_>) -> Result<(), Error> {
+        self.result_start += 1;
+        Ok(())
+    }
+
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _registry: &TypeRegistry,
+    ) -> Result<(), Error> {
+        self.row += 1;
+        Ok(())
+    }
+
+    fn result_end(&mut self, _complete: CommandComplete<'_>) -> Result<(), Error> {
+        self.result_end += 1;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "lowlevel")]
+async fn catch_unwind<F: Future>(future: F) -> std::thread::Result<F::Output> {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|cx| {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn pipeline_on_broken_connection_returns_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(100),
+        conn.exec_collect::<(i32,), _, _>("SELECT 1 FROM pg_sleep(0.4)", ()),
+    )
+    .await;
+    assert!(cancelled.is_err(), "{cancelled:?}");
+    assert!(conn.is_broken());
+
+    let result = conn
+        .pipeline(async |p| {
+            p.exec("SELECT 1", ())?;
+            p.sync().await?;
+            p.read_collect::<(i32,)>().await
+        })
+        .await;
+
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+    assert!(conn.is_broken());
+    let next = conn.query_drop("SELECT 1").await;
+    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+    Ok(())
+}
+
+#[cfg(feature = "lowlevel")]
+#[tokio::test]
+async fn pipeline_read_handler_panic_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let panicked = catch_unwind(conn.pipeline(async |p| {
+        p.exec("SELECT generate_series(1, 3)", ())?;
+        p.flush().await?;
+        p.read(&mut PanicHandler).await
+    }))
+    .await;
+
+    panicked.unwrap_err();
+    assert!(conn.is_broken());
+    let next = conn.query_collect::<(i32,)>("SELECT 1").await;
+    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+    let pipeline = conn
+        .pipeline(async |p| {
+            p.exec("SELECT 1", ())?;
+            p.read_drop().await
+        })
+        .await;
+    assert!(
+        matches!(pipeline, Err(Error::ConnectionBroken)),
+        "{pipeline:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_cleanup_sends_sync_for_flushed_statements() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_cleanup_sync_test_async (id int)")
+        .await?;
+
+    conn.pipeline(async |p| {
+        p.exec("SELECT 1", ())?;
+        p.sync().await?;
+        p.exec(
+            "INSERT INTO _pipeline_cleanup_sync_test_async VALUES (1)",
+            (),
+        )?;
+        p.flush().await?;
+        Ok(())
+    })
+    .await?;
+
+    assert!(!conn.is_broken());
+    let failing = conn.query_drop("SELECT 1/0").await;
+    assert!(
+        matches!(&failing, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failing:?}"
+    );
+    let rows: Vec<(i32,)> = conn
+        .query_collect("SELECT id FROM _pipeline_cleanup_sync_test_async")
+        .await?;
+    assert_eq!(rows, [(1,)]);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_cleanup_after_unread_failed_statement_with_sync() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        conn.pipeline(async |p| {
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT 2", ())?;
+            p.sync().await?;
+            Ok(())
+        }),
+    )
+    .await
+    .expect("pipeline did not finish within 5 seconds");
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (3_i32,)).await?;
+    assert_eq!(rows, [(3,)]);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_cleanup_after_unread_failed_statement_without_sync() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        conn.pipeline(async |p| {
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT 2", ())?;
+            Ok(())
+        }),
+    )
+    .await
+    .expect("pipeline did not finish within 5 seconds");
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (3_i32,)).await?;
+    assert_eq!(rows, [(3,)]);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_sync_before_any_statement() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let rows = conn
+        .pipeline(async |p| {
+            p.sync().await?;
+            p.exec("SELECT 5", ())?;
+            p.read_collect::<(i32,)>().await
+        })
+        .await?;
+
+    assert_eq!(rows, [(5,)]);
+    assert!(!conn.is_broken());
+    let rows = conn
+        .pipeline(async |p| {
+            p.sync().await?;
+            p.sync().await?;
+            p.exec("SELECT 6", ())?;
+            p.sync().await?;
+            p.read_collect::<(i32,)>().await
+        })
+        .await?;
+    assert_eq!(rows, [(6,)]);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_failed_statement_read_after_flush() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let (failed, aborted_after_error, rows, aborted_after_sync) = tokio::time::timeout(
+        Duration::from_secs(5),
+        conn.pipeline(async |p| {
+            p.exec("SELECT 1/0", ())?;
+            p.flush().await?;
+            let failed = p.read_drop().await;
+            let aborted_after_error = p.is_aborted();
+            p.sync().await?;
+            p.exec("SELECT 6", ())?;
+            let rows = p.read_collect::<(i32,)>().await?;
+            Ok((failed, aborted_after_error, rows, p.is_aborted()))
+        }),
+    )
+    .await
+    .expect("pipeline did not finish within 5 seconds")?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(aborted_after_error);
+    assert_eq!(rows, [(6,)]);
+    assert!(!aborted_after_sync);
+    assert!(!conn.is_broken());
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[cfg(feature = "lowlevel")]
+#[tokio::test]
+async fn pipeline_read_calls_result_start_like_exec() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_result_start_test_async (id int)")
+        .await?;
+    let select = conn.prepare("SELECT generate_series(1, $1)").await?;
+    let insert = conn
+        .prepare("INSERT INTO _pipeline_result_start_test_async VALUES ($1)")
+        .await?;
+
+    let mut exec_select = CallCounts::default();
+    conn.exec("SELECT generate_series(1, 2)", (), &mut exec_select)
+        .await?;
+    let mut exec_insert = CallCounts::default();
+    conn.exec(
+        "INSERT INTO _pipeline_result_start_test_async VALUES (1)",
+        (),
+        &mut exec_insert,
+    )
+    .await?;
+
+    let counts = conn
+        .pipeline(async |p| {
+            p.exec("SELECT generate_series(1, 2)", ())?;
+            p.exec(&select, (2_i32,))?;
+            p.exec(
+                "INSERT INTO _pipeline_result_start_test_async VALUES (2)",
+                (),
+            )?;
+            p.exec(&insert, (3_i32,))?;
+            p.sync().await?;
+            let mut counts: [CallCounts; 4] = Default::default();
+            for count in &mut counts {
+                p.read(count).await?;
+            }
+            Ok(counts)
+        })
+        .await?;
+
+    let two_rows = CallCounts {
+        result_start: 1,
+        row: 2,
+        result_end: 1,
+    };
+    let no_data = CallCounts {
+        result_start: 0,
+        row: 0,
+        result_end: 1,
+    };
+    assert_eq!(exec_select, two_rows);
+    assert_eq!(exec_insert, no_data);
+    assert_eq!(counts, [exec_select, exec_select, exec_insert, exec_insert]);
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_unfinished_closure_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(100),
+        conn.pipeline(async |p| {
+            p.exec("SELECT 1", ())?;
+            p.flush().await?;
+            p.read_drop().await?;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(())
+        }),
+    )
+    .await;
+
+    assert!(cancelled.is_err(), "{cancelled:?}");
+    assert!(conn.is_broken());
+    let next = conn.query_drop("SELECT 1").await;
+    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
     Ok(())
 }

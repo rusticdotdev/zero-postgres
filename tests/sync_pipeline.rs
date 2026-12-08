@@ -30,7 +30,15 @@
 #![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use std::env;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 use zero_postgres::Error;
+use zero_postgres::TypeRegistry;
+use zero_postgres::handler::ExtendedHandler;
+#[cfg(feature = "lowlevel")]
+use zero_postgres::protocol::backend::query::CommandComplete;
+use zero_postgres::protocol::backend::query::{DataRow, RowDescription};
 use zero_postgres::sync::Conn;
 
 fn get_conn() -> Result<Conn, Error> {
@@ -665,5 +673,306 @@ fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), Error>
         "{result:?}"
     );
     assert!(conn.is_broken());
+    Ok(())
+}
+
+struct PanicHandler;
+
+impl ExtendedHandler for PanicHandler {
+    type Error = Error;
+
+    #[expect(clippy::panic)]
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _registry: &TypeRegistry,
+    ) -> Result<(), Error> {
+        std::panic::panic_any("handler panic")
+    }
+}
+
+#[cfg(feature = "lowlevel")]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct CallCounts {
+    result_start: usize,
+    row: usize,
+    result_end: usize,
+}
+
+#[cfg(feature = "lowlevel")]
+impl ExtendedHandler for CallCounts {
+    type Error = Error;
+
+    fn result_start(&mut self, _cols: RowDescription<'_>) -> Result<(), Error> {
+        self.result_start += 1;
+        Ok(())
+    }
+
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _registry: &TypeRegistry,
+    ) -> Result<(), Error> {
+        self.row += 1;
+        Ok(())
+    }
+
+    fn result_end(&mut self, _complete: CommandComplete<'_>) -> Result<(), Error> {
+        self.result_end += 1;
+        Ok(())
+    }
+}
+
+fn within_five_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(f());
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("did not finish within 5 seconds")
+}
+
+#[test]
+fn pipeline_on_broken_connection_returns_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        conn.exec("SELECT generate_series(1, 3)", (), &mut PanicHandler)
+    }));
+    panicked.unwrap_err();
+    assert!(conn.is_broken());
+
+    let result = conn.pipeline(|p| {
+        p.exec("SELECT 1", ())?;
+        p.sync()?;
+        p.read_collect::<(i32,)>()
+    });
+
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+    assert!(conn.is_broken());
+    let next = conn.query_drop("SELECT 1");
+    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+    Ok(())
+}
+
+#[cfg(feature = "lowlevel")]
+#[test]
+fn pipeline_read_handler_panic_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        conn.pipeline(|p| {
+            p.exec("SELECT generate_series(1, 3)", ())?;
+            p.flush()?;
+            p.read(&mut PanicHandler)
+        })
+    }));
+
+    panicked.unwrap_err();
+    assert!(conn.is_broken());
+    let next = conn.query_collect::<(i32,)>("SELECT 1");
+    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+    let pipeline = conn.pipeline(|p| {
+        p.exec("SELECT 1", ())?;
+        p.read_drop()
+    });
+    assert!(
+        matches!(pipeline, Err(Error::ConnectionBroken)),
+        "{pipeline:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pipeline_cleanup_sends_sync_for_flushed_statements() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_cleanup_sync_test (id int)")?;
+
+    conn.pipeline(|p| {
+        p.exec("SELECT 1", ())?;
+        p.sync()?;
+        p.exec("INSERT INTO _pipeline_cleanup_sync_test VALUES (1)", ())?;
+        p.flush()?;
+        Ok(())
+    })?;
+
+    assert!(!conn.is_broken());
+    let failing = conn.query_drop("SELECT 1/0");
+    assert!(
+        matches!(&failing, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failing:?}"
+    );
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT id FROM _pipeline_cleanup_sync_test")?;
+    assert_eq!(rows, [(1,)]);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_cleanup_after_unread_failed_statement_with_sync() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let (mut conn, result) = within_five_seconds(move || {
+        let result = conn.pipeline(|p| {
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT 2", ())?;
+            p.sync()?;
+            Ok(())
+        });
+        (conn, result)
+    });
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (3_i32,))?;
+    assert_eq!(rows, [(3,)]);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_cleanup_after_unread_failed_statement_without_sync() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let (mut conn, result) = within_five_seconds(move || {
+        let result = conn.pipeline(|p| {
+            p.exec("SELECT 1/0", ())?;
+            p.exec("SELECT 2", ())?;
+            Ok(())
+        });
+        (conn, result)
+    });
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (3_i32,))?;
+    assert_eq!(rows, [(3,)]);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_sync_before_any_statement() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let rows = conn.pipeline(|p| {
+        p.sync()?;
+        p.exec("SELECT 5", ())?;
+        p.read_collect::<(i32,)>()
+    })?;
+
+    assert_eq!(rows, [(5,)]);
+    assert!(!conn.is_broken());
+    let rows = conn.pipeline(|p| {
+        p.sync()?;
+        p.sync()?;
+        p.exec("SELECT 6", ())?;
+        p.sync()?;
+        p.read_collect::<(i32,)>()
+    })?;
+    assert_eq!(rows, [(6,)]);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_failed_statement_read_after_flush() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let (mut conn, result) = within_five_seconds(move || {
+        let result = conn.pipeline(|p| {
+            p.exec("SELECT 1/0", ())?;
+            p.flush()?;
+            let failed = p.read_drop();
+            let aborted_after_error = p.is_aborted();
+            p.sync()?;
+            p.exec("SELECT 6", ())?;
+            let rows = p.read_collect::<(i32,)>()?;
+            Ok((failed, aborted_after_error, rows, p.is_aborted()))
+        });
+        (conn, result)
+    });
+    let (failed, aborted_after_error, rows, aborted_after_sync) = result?;
+
+    assert!(
+        matches!(&failed, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{failed:?}"
+    );
+    assert!(aborted_after_error);
+    assert_eq!(rows, [(6,)]);
+    assert!(!aborted_after_sync);
+    assert!(!conn.is_broken());
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[cfg(feature = "lowlevel")]
+#[test]
+fn pipeline_read_calls_result_start_like_exec() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_result_start_test (id int)")?;
+    let select = conn.prepare("SELECT generate_series(1, $1)")?;
+    let insert = conn.prepare("INSERT INTO _pipeline_result_start_test VALUES ($1)")?;
+
+    let mut exec_select = CallCounts::default();
+    conn.exec("SELECT generate_series(1, 2)", (), &mut exec_select)?;
+    let mut exec_insert = CallCounts::default();
+    conn.exec(
+        "INSERT INTO _pipeline_result_start_test VALUES (1)",
+        (),
+        &mut exec_insert,
+    )?;
+
+    let counts = conn.pipeline(|p| {
+        p.exec("SELECT generate_series(1, 2)", ())?;
+        p.exec(&select, (2_i32,))?;
+        p.exec("INSERT INTO _pipeline_result_start_test VALUES (2)", ())?;
+        p.exec(&insert, (3_i32,))?;
+        p.sync()?;
+        let mut counts: [CallCounts; 4] = Default::default();
+        for count in &mut counts {
+            p.read(count)?;
+        }
+        Ok(counts)
+    })?;
+
+    let two_rows = CallCounts {
+        result_start: 1,
+        row: 2,
+        result_end: 1,
+    };
+    let no_data = CallCounts {
+        result_start: 0,
+        row: 0,
+        result_end: 1,
+    };
+    assert_eq!(exec_select, two_rows);
+    assert_eq!(exec_insert, no_data);
+    assert_eq!(counts, [exec_select, exec_select, exec_insert, exec_insert]);
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+#[expect(clippy::panic)]
+fn pipeline_unfinished_closure_marks_connection_broken() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        conn.pipeline(|p| -> Result<(), Error> {
+            p.exec("SELECT 1", ())?;
+            p.flush()?;
+            p.read_drop()?;
+            std::panic::panic_any("closure panic")
+        })
+    }));
+
+    panicked.unwrap_err();
+    assert!(conn.is_broken());
+    let next = conn.query_drop("SELECT 1");
+    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
     Ok(())
 }
