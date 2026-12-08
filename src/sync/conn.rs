@@ -1111,13 +1111,6 @@ impl Conn {
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
         self.drive(&mut state_machine)?;
-        match state_machine.into_result() {
-            Ok(()) => {}
-            Err(error) => {
-                let _ = self.drive(&mut SyncStateMachine::new());
-                return Err(error);
-            }
-        }
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
 
@@ -1178,10 +1171,16 @@ impl Conn {
                 }
                 msg_type::ERROR_RESPONSE => {
                     let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
-                    if !error.is_connection_broken() {
-                        std::mem::DropGuard::dismiss(guard);
-                    }
-                    return Err(error);
+                    return match error.is_connection_broken() {
+                        true => Err(error),
+                        false => match conn.drive(&mut SyncStateMachine::new()) {
+                            Err(sync_error) if sync_error.is_connection_broken() => Err(sync_error),
+                            _ => {
+                                std::mem::DropGuard::dismiss(guard);
+                                Err(error)
+                            }
+                        },
+                    };
                 }
                 _ => {
                     return Err(Error::ProtocolBug(format!(

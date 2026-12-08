@@ -437,6 +437,8 @@ enum BindState {
     Initial,
     WaitingParse,
     WaitingBind,
+    SendingSync,
+    WaitingReadyForQuery,
     Finished,
 }
 
@@ -492,26 +494,32 @@ impl BindStateMachine {
             pending_error: None,
         })
     }
-
-    pub fn into_result(self) -> Result<()> {
-        match self.pending_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
 }
 
 impl StateMachine for BindStateMachine {
     /// Process input and return the next action.
     fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
-        if self.state == BindState::Initial {
-            self.state = if self.needs_parse {
-                BindState::WaitingParse
-            } else {
-                BindState::WaitingBind
-            };
-            return Ok(Action::WriteAndReadMessage);
+        match self.state {
+            BindState::Initial => {
+                self.state = if self.needs_parse {
+                    BindState::WaitingParse
+                } else {
+                    BindState::WaitingBind
+                };
+                return Ok(Action::WriteAndReadMessage);
+            }
+            BindState::SendingSync => {
+                self.state = BindState::WaitingReadyForQuery;
+                return Ok(match self.pending_error.take() {
+                    Some(error) => Action::NonFatalError(error),
+                    None => Action::ReadMessage,
+                });
+            }
+            BindState::WaitingParse
+            | BindState::WaitingBind
+            | BindState::WaitingReadyForQuery
+            | BindState::Finished => {}
         }
 
         let type_byte = buffer_set.type_byte;
@@ -526,12 +534,17 @@ impl StateMachine for BindStateMachine {
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
-            if error.is_connection_broken() {
-                return Err(error);
-            }
-            self.pending_error = Some(error);
-            self.state = BindState::Finished;
-            return Ok(Action::Finished);
+            return match (error.is_connection_broken(), self.state) {
+                (true, _) => Err(error),
+                (false, BindState::WaitingReadyForQuery) => Ok(Action::NonFatalError(error)),
+                (false, _) => {
+                    buffer_set.write_buffer.clear();
+                    write_sync(&mut buffer_set.write_buffer);
+                    self.pending_error = Some(error);
+                    self.state = BindState::SendingSync;
+                    Ok(Action::Write)
+                }
+            };
         }
 
         match self.state {
@@ -556,6 +569,16 @@ impl StateMachine for BindStateMachine {
                 BindComplete::parse(&buffer_set.read_buffer)?;
                 self.state = BindState::Finished;
                 Ok(Action::Finished)
+            }
+            BindState::WaitingReadyForQuery => {
+                if type_byte != msg_type::READY_FOR_QUERY {
+                    return Err(Error::ProtocolBug(format!(
+                        "Expected ReadyForQuery, got '{}'",
+                        type_byte as char
+                    )));
+                }
+                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                Ok(Action::ReadyForQuery(ready.transaction_status()?))
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
@@ -753,6 +776,8 @@ impl StateMachine for SyncStateMachine {
 enum ExecutePortalState {
     Initial,
     Processing,
+    SendingSync,
+    WaitingReadyForQuery,
 }
 
 pub struct ExecutePortalStateMachine<'a, H: ExtendedHandler> {
@@ -788,19 +813,26 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
         self.handler_error.take()
     }
 
-    pub fn into_result(self) -> Result<bool> {
-        match self.pending_error {
-            Some(error) => Err(error),
-            None => Ok(self.has_more),
-        }
+    pub fn has_more(&self) -> bool {
+        self.has_more
     }
 }
 
 impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
     fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
-        if self.state == ExecutePortalState::Initial {
-            self.state = ExecutePortalState::Processing;
-            return Ok(Action::WriteAndReadMessage);
+        match self.state {
+            ExecutePortalState::Initial => {
+                self.state = ExecutePortalState::Processing;
+                return Ok(Action::WriteAndReadMessage);
+            }
+            ExecutePortalState::SendingSync => {
+                self.state = ExecutePortalState::WaitingReadyForQuery;
+                return Ok(match self.pending_error.take() {
+                    Some(error) => Action::NonFatalError(error),
+                    None => Action::ReadMessage,
+                });
+            }
+            ExecutePortalState::Processing | ExecutePortalState::WaitingReadyForQuery => {}
         }
 
         let type_byte = buffer_set.type_byte;
@@ -810,6 +842,34 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
             return Ok(Action::HandleAsyncMessageAndReadMessage(
                 AsyncMessage::parse(&msg)?,
             ));
+        }
+
+        if type_byte == msg_type::ERROR_RESPONSE {
+            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            return match (error.is_connection_broken(), self.state) {
+                (true, _) => Err(error),
+                (false, ExecutePortalState::WaitingReadyForQuery) => {
+                    Ok(Action::NonFatalError(error))
+                }
+                (false, _) => {
+                    buffer_set.write_buffer.clear();
+                    write_sync(&mut buffer_set.write_buffer);
+                    self.pending_error = Some(error);
+                    self.state = ExecutePortalState::SendingSync;
+                    Ok(Action::Write)
+                }
+            };
+        }
+
+        if self.state == ExecutePortalState::WaitingReadyForQuery {
+            if type_byte != msg_type::READY_FOR_QUERY {
+                return Err(Error::ProtocolBug(format!(
+                    "Expected ReadyForQuery, got '{}'",
+                    type_byte as char
+                )));
+            }
+            let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+            return Ok(Action::ReadyForQuery(ready.transaction_status()?));
         }
 
         match type_byte {
@@ -848,16 +908,6 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 PortalSuspended::parse(&buffer_set.read_buffer)?;
                 self.has_more = true;
                 Ok(Action::Finished)
-            }
-            msg_type::ERROR_RESPONSE => {
-                let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
-                match error.is_connection_broken() {
-                    true => Err(error),
-                    false => {
-                        self.pending_error.get_or_insert(error);
-                        Ok(Action::Finished)
-                    }
-                }
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message in execute: '{}'",

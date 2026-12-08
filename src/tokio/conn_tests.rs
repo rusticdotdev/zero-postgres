@@ -26,8 +26,7 @@ async fn bind<S: IntoStatement, P: ToParams>(
         &params,
         &conn.type_registry,
     )?;
-    conn.drive(&mut state_machine).await?;
-    state_machine.into_result()
+    conn.drive(&mut state_machine).await
 }
 
 #[tokio::test]

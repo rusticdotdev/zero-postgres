@@ -70,7 +70,7 @@ impl<'tx> NamedPortal<'tx> {
             ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, &self.name, max_rows)?;
         let result = conn.drive(&mut state_machine);
         let handler_error = state_machine.take_handler_error();
-        let library_result = result.and_then(|()| state_machine.into_result());
+        let library_result = result.map(|()| state_machine.has_more());
         if let Ok(has_more) = library_result {
             self.complete = !has_more;
         }

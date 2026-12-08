@@ -402,3 +402,172 @@ async fn named_portal_handler_error_keeps_connection_usable() -> Result<(), Erro
 
     assert_connection_usable(&mut conn).await
 }
+
+#[compio::test]
+async fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE compio_deferred_parent (id int PRIMARY KEY)")
+        .await?;
+    conn.query_drop(
+        "CREATE TEMP TABLE compio_deferred_child (pid int REFERENCES compio_deferred_parent (id) DEFERRABLE INITIALLY DEFERRED)",
+    )
+    .await?;
+    let stmt = conn.prepare("SELECT $1::int4").await?;
+
+    let (insert, rows) = conn
+        .pipeline(async |p| {
+            let t1 = p.exec("INSERT INTO compio_deferred_child VALUES (1)", ())?;
+            p.sync().await?;
+            let t2 = p.exec(&stmt, (5_i32,))?;
+            p.sync().await?;
+            let insert = p.claim_drop(t1).await;
+            let rows = p.claim_collect::<(i32,)>(t2).await;
+            Ok((insert, rows))
+        })
+        .await?;
+
+    assert!(
+        matches!(&insert, Err(Error::Server(server)) if server.sqlstate_code() == "23503"),
+        "{insert:?}"
+    );
+    assert!(matches!(&rows, Ok(rows) if *rows == [(5,)]), "{rows:?}");
+    assert!(!conn.is_broken());
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 7").await?;
+    assert_eq!(rows, [(7,)]);
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT 8").await?;
+    assert_eq!(rows, [(8,)]);
+    Ok(())
+}
+
+#[compio::test]
+async fn named_portal_exec_error_returned_from_transaction_keeps_connection_usable()
+-> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let result = conn
+        .transaction(async |conn, tx| {
+            let mut portal = tx
+                .exec_portal_named(conn, "SELECT 10 / (3 - g) FROM generate_series(1, 5) g", ())
+                .await?;
+            let rows = portal.exec_collect::<(i32,)>(conn, 2).await?;
+            assert_eq!(rows, [(5,), (10,)]);
+            portal.exec_collect::<(i32,)>(conn, 2).await?;
+            tx.commit(conn).await
+        })
+        .await;
+
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{result:?}"
+    );
+    assert!(!conn.in_transaction());
+    assert_connection_usable(&mut conn).await
+}
+
+#[compio::test]
+async fn named_portal_exec_error_then_rollback_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    conn.transaction(async |conn, tx| {
+        let mut portal = tx
+            .exec_portal_named(conn, "SELECT 10 / (3 - g) FROM generate_series(1, 5) g", ())
+            .await?;
+        let rows = portal.exec_collect::<(i32,)>(conn, 2).await?;
+        assert_eq!(rows, [(5,), (10,)]);
+        let result = portal.exec_collect::<(i32,)>(conn, 2).await;
+        assert!(
+            matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+            "{result:?}"
+        );
+        assert!(conn.in_transaction());
+        let result = portal.exec_collect::<(i32,)>(conn, 2).await;
+        assert!(
+            matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "25P02"),
+            "{result:?}"
+        );
+        tx.rollback(conn).await
+    })
+    .await?;
+
+    assert!(!conn.in_transaction());
+    assert_connection_usable(&mut conn).await
+}
+
+#[compio::test]
+async fn named_portal_creation_error_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let result = conn
+        .transaction(async |conn, tx| {
+            let portal = tx
+                .exec_portal_named(conn, "SELECT * FROM table_that_does_not_exist", ())
+                .await;
+            assert!(
+                matches!(&portal, Err(Error::Server(server)) if server.sqlstate_code() == "42P01"),
+                "{:?}",
+                portal.as_ref().err()
+            );
+            portal?;
+            tx.commit(conn).await
+        })
+        .await;
+
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "42P01"),
+        "{result:?}"
+    );
+    assert!(!conn.in_transaction());
+    assert_connection_usable(&mut conn).await
+}
+
+#[compio::test]
+async fn unnamed_portal_exec_after_error_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    conn.exec_portal(
+        "SELECT 10 / (3 - g) FROM generate_series(1, 5) g",
+        (),
+        async |portal| {
+            let mut handler = CollectHandler::<(i32,)>::new();
+            let result = portal.exec(2, &mut handler).await;
+            assert!(matches!(&result, Ok(true)), "{result:?}");
+            let result = portal.exec(2, &mut handler).await;
+            assert!(
+                matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+                "{result:?}"
+            );
+            let result = portal.exec(2, &mut handler).await;
+            assert!(
+                matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "34000"),
+                "{result:?}"
+            );
+            Ok(())
+        },
+    )
+    .await?;
+
+    assert_connection_usable(&mut conn).await
+}
+
+#[compio::test]
+async fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    let stmt = conn.prepare("SELECT $1::int4").await?;
+
+    let (encode, rows) = conn
+        .pipeline(async |p| {
+            let encode = p.exec(&stmt, (i64::MAX,)).map(|_| ());
+            let t = p.exec(&stmt, (2_i32,))?;
+            p.sync().await?;
+            let rows = p.claim_collect::<(i32,)>(t).await?;
+            Ok((encode, rows))
+        })
+        .await?;
+
+    assert!(
+        matches!(&encode, Err(error @ Error::Encode(_)) if !error.is_connection_broken()),
+        "{encode:?}"
+    );
+    assert_eq!(rows, [(2,)]);
+    assert_connection_usable(&mut conn).await
+}

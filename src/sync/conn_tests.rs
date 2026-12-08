@@ -49,8 +49,7 @@ fn bind<S: IntoStatement, P: ToParams>(
         &params,
         &conn.type_registry,
     )?;
-    conn.drive(&mut state_machine)?;
-    state_machine.into_result()
+    conn.drive(&mut state_machine)
 }
 
 fn execute<H: ExtendedHandler<Error = Error>>(
@@ -63,10 +62,7 @@ fn execute<H: ExtendedHandler<Error = Error>>(
         ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, portal, max_rows)?;
     let result = conn.drive(&mut state_machine);
     let handler_error = state_machine.take_handler_error();
-    merge_handler_error(
-        result.and_then(|()| state_machine.into_result()),
-        handler_error,
-    )
+    merge_handler_error(result.map(|()| state_machine.has_more()), handler_error)
 }
 
 fn sync(conn: &mut Conn) -> Result<()> {

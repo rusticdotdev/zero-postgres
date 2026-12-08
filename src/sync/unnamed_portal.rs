@@ -29,10 +29,7 @@ impl<'a> UnnamedPortal<'a> {
             ExecutePortalStateMachine::new(handler, &mut self.conn.buffer_set, "", max_rows)?;
         let result = self.conn.drive(&mut state_machine);
         let handler_error = state_machine.take_handler_error();
-        merge_handler_error(
-            result.and_then(|()| state_machine.into_result()),
-            handler_error,
-        )
+        merge_handler_error(result.map(|()| state_machine.has_more()), handler_error)
     }
 
     /// Execute the portal and call a closure for each row.

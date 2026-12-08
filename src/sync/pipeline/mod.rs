@@ -190,20 +190,25 @@ impl<'a> Pipeline<'a> {
         statement: &'s (impl IntoStatement + ?Sized),
         params: P,
     ) -> Result<Ticket<'s>> {
-        let seq = self.queue_seq;
-        self.queue_seq += 1;
-
-        match statement.statement_ref() {
-            StatementRef::Sql(sql) => {
-                self.exec_sql_inner(sql, &params)?;
-                Ok(Ticket { seq, stmt: None })
+        let write_buffer_length = self.conn.buffer_set.write_buffer.len();
+        let queued = match statement.statement_ref() {
+            StatementRef::Sql(sql) => self.exec_sql_inner(sql, &params).map(|()| None),
+            StatementRef::Prepared(stmt) => self
+                .exec_prepared_inner(&stmt.wire_name(), &stmt.param_oids, &params)
+                .map(|()| Some(stmt)),
+        };
+        match queued {
+            Ok(stmt) => {
+                let seq = self.queue_seq;
+                self.queue_seq += 1;
+                Ok(Ticket { seq, stmt })
             }
-            StatementRef::Prepared(stmt) => {
-                self.exec_prepared_inner(&stmt.wire_name(), &stmt.param_oids, &params)?;
-                Ok(Ticket {
-                    seq,
-                    stmt: Some(stmt),
-                })
+            Err(error) => {
+                self.conn
+                    .buffer_set
+                    .write_buffer
+                    .truncate(write_buffer_length);
+                Err(error)
             }
         }
     }
@@ -285,40 +290,57 @@ impl<'a> Pipeline<'a> {
 
     /// Consume a single ReadyForQuery message.
     fn consume_ready_for_query(&mut self) -> Result<()> {
+        let mut guard = std::mem::DropGuard::new(&mut *self.conn, |conn| conn.is_broken = true);
+        let conn: &mut Conn = &mut guard;
+        let mut pending_error: Option<Error> = None;
         loop {
-            let mut guard = std::mem::DropGuard::new(&mut *self.conn, |conn| conn.is_broken = true);
-            let conn: &mut Conn = &mut guard;
             conn.stream.read_message(&mut conn.buffer_set, None)?;
-            std::mem::DropGuard::dismiss(guard);
-            let type_byte = self.conn.buffer_set.type_byte;
+            let type_byte = conn.buffer_set.type_byte;
 
-            if RawMessage::is_async_type(type_byte) {
-                self.conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            if type_byte == msg_type::ERROR_RESPONSE {
-                let error = ErrorResponse::parse(&self.conn.buffer_set.read_buffer)?;
-                return Err(error.into_error());
-            }
-
-            if type_byte == msg_type::READY_FOR_QUERY {
-                let ready = ReadyForQuery::parse(&self.conn.buffer_set.read_buffer)?;
-                self.conn.transaction_status = ready.transaction_status()?;
-                return Ok(());
+            match type_byte {
+                _ if RawMessage::is_async_type(type_byte) => conn.handle_raw_async_message()?,
+                msg_type::ERROR_RESPONSE => {
+                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
+                    match error.is_connection_broken() {
+                        true => return Err(error),
+                        false => {
+                            pending_error.get_or_insert(error);
+                        }
+                    }
+                }
+                msg_type::READY_FOR_QUERY => {
+                    let ready = ReadyForQuery::parse(&conn.buffer_set.read_buffer)?;
+                    conn.transaction_status = ready.transaction_status()?;
+                    std::mem::DropGuard::dismiss(guard);
+                    return match pending_error {
+                        Some(error) => Err(error),
+                        None => Ok(()),
+                    };
+                }
+                _ => {}
             }
         }
     }
 
     /// Consume all pending Sync expectations from the front of the queue.
     fn consume_pending_syncs(&mut self) -> Result<()> {
+        let mut first_error: Option<Error> = None;
         while self.expectations.front() == Some(&Expectation::Sync) {
             self.expectations.pop_front();
-            self.consume_ready_for_query()?;
+            match self.consume_ready_for_query() {
+                Ok(()) => {}
+                Err(error) if error.is_connection_broken() => return Err(error),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
             // Reset aborted state - after ReadyForQuery, pipeline can continue
             self.aborted = false;
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     // ========================================================================
