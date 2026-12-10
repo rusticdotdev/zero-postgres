@@ -112,11 +112,14 @@ impl Stream {
         write_pos: &mut usize,
     ) -> Result<()> {
         match self {
-            Stream::Tcp(r) => read_message_while_writing(r, buffer_set, write_pos).await,
+            Stream::Tcp(r) => read_message_while_writing(r, buffer_set, write_pos, false).await,
             #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => read_message_while_writing(r, buffer_set, write_pos).await,
+            Stream::Tls(r) => {
+                let flush_pending = r.get_ref().get_ref().1.wants_write();
+                read_message_while_writing(r, buffer_set, write_pos, flush_pending).await
+            }
             #[cfg(unix)]
-            Stream::Unix(r) => read_message_while_writing(r, buffer_set, write_pos).await,
+            Stream::Unix(r) => read_message_while_writing(r, buffer_set, write_pos, false).await,
         }
     }
 
@@ -197,6 +200,7 @@ async fn read_message_while_writing<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     buffer_set: &mut BufferSet,
     write_pos: &mut usize,
+    mut flush_pending: bool,
 ) -> Result<()> {
     let BufferSet {
         read_buffer,
@@ -204,13 +208,12 @@ async fn read_message_while_writing<S: AsyncRead + AsyncWrite + Unpin>(
         type_byte,
         ..
     } = buffer_set;
-    if *write_pos == write_buffer.len() {
+    if *write_pos == write_buffer.len() && !flush_pending {
         return read_message(stream, type_byte, read_buffer, None).await;
     }
     let (mut reader, mut writer) = tokio::io::split(stream);
     let read = read_message(&mut reader, type_byte, read_buffer, None);
     tokio::pin!(read);
-    let mut flush_pending = false;
     let result = loop {
         let write_pending = *write_pos < write_buffer.len();
         if !write_pending && !flush_pending {
