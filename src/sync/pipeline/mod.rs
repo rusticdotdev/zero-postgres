@@ -36,12 +36,12 @@ use crate::pipeline::Expectation;
 use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
-use crate::protocol::frontend::{write_bind, write_describe_portal, write_execute, write_parse};
+use crate::protocol::frontend::{
+    write_bind, write_describe_portal, write_execute, write_flush, write_parse, write_sync,
+};
 use crate::state::extended::PreparedStatement;
 use crate::state::merge_handler_error;
-use crate::state::pipeline::{
-    PipelineDrainStateMachine, PipelineReadStateMachine, PipelineSendStateMachine,
-};
+use crate::state::pipeline::{PipelineDrainStateMachine, PipelineReadStateMachine};
 use crate::statement::{IntoStatement, Statement};
 
 use super::conn::Conn;
@@ -52,6 +52,8 @@ use super::conn::Conn;
 pub struct Pipeline<'conn, 'stmt> {
     conn: &'conn mut Conn,
     sync_needed: bool,
+    flush_needed: bool,
+    write_pos: usize,
     /// Whether the pipeline is in aborted state (error occurred)
     aborted: bool,
     /// Expected responses queue (exec operations and Sync points)
@@ -74,6 +76,8 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         Self {
             conn,
             sync_needed: false,
+            flush_needed: false,
+            write_pos: 0,
             aborted: false,
             expectations: VecDeque::new(),
         }
@@ -101,10 +105,8 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         if self.conn.is_broken {
             return;
         }
-        if (self.sync_needed || !self.conn.buffer_set.write_buffer.is_empty())
-            && self.sync().is_err()
-        {
-            return;
+        if self.sync_needed {
+            self.queue_sync();
         }
         let sync_count = self
             .expectations
@@ -113,9 +115,13 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             .count();
         self.expectations.clear();
         if sync_count > 0 {
-            let _ = self
-                .conn
-                .drive(&mut PipelineDrainStateMachine::new(sync_count));
+            let _ = self.conn.drive_while_writing(
+                &mut PipelineDrainStateMachine::new(sync_count),
+                &mut self.write_pos,
+            );
+        }
+        if !self.conn.buffer_set.write_buffer.is_empty() {
+            self.conn.is_broken = true;
         }
         self.aborted = false;
     }
@@ -131,7 +137,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// - A raw SQL `&str` for one-shot execution
     ///
     /// This method only buffers the command locally - no network I/O occurs until
-    /// `sync()` or `flush()` is called.
+    /// a read method is called.
     ///
     /// # Example
     ///
@@ -161,6 +167,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         match queued {
             Ok(()) => {
                 self.sync_needed = true;
+                self.flush_needed = true;
                 Ok(())
             }
             Err(error) => {
@@ -204,26 +211,32 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         Ok(())
     }
 
-    /// Send a FLUSH message to trigger server response.
+    /// Queue a FLUSH message to trigger server response.
     ///
     /// This forces the server to send all pending responses without establishing
     /// a transaction boundary. Called automatically by read methods when needed.
     pub fn flush(&mut self) -> Result<()> {
-        if !self.conn.buffer_set.write_buffer.is_empty() {
-            self.conn.drive(&mut PipelineSendStateMachine::flush())?;
+        if self.flush_needed {
+            write_flush(&mut self.conn.buffer_set.write_buffer);
+            self.flush_needed = false;
         }
         Ok(())
     }
 
-    /// Send a SYNC message to establish a transaction boundary.
+    /// Queue a SYNC message to establish a transaction boundary.
     ///
     /// After calling sync, you must read all queued operations in order.
     /// The ReadyForQuery message will be consumed automatically after reading.
     pub fn sync(&mut self) -> Result<()> {
-        self.conn.drive(&mut PipelineSendStateMachine::sync())?;
+        self.queue_sync();
+        Ok(())
+    }
+
+    fn queue_sync(&mut self) {
+        write_sync(&mut self.conn.buffer_set.write_buffer);
         self.expectations.push_back(Expectation::Sync);
         self.sync_needed = false;
-        Ok(())
+        self.flush_needed = false;
     }
 
     fn drain_pending_syncs(&mut self) -> Result<Option<Error>> {
@@ -237,7 +250,8 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             _ => {
                 self.expectations.drain(..sync_count);
                 let mut state_machine = PipelineDrainStateMachine::new(sync_count);
-                self.conn.drive(&mut state_machine)?;
+                self.conn
+                    .drive_while_writing(&mut state_machine, &mut self.write_pos)?;
                 self.aborted = false;
                 Ok(state_machine.take_error())
             }
@@ -307,7 +321,9 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
                 ));
             }
         };
-        let result = self.conn.drive(&mut state_machine);
+        let result = self
+            .conn
+            .drive_while_writing(&mut state_machine, &mut self.write_pos);
         *handler_error = state_machine.take_handler_error();
         result?;
 

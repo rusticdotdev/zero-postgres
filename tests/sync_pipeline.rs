@@ -724,14 +724,14 @@ impl ExtendedHandler for CallCounts {
     }
 }
 
-fn within_five_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+fn within<T: Send + 'static>(timeout: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let _ = sender.send(f());
     });
     receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("did not finish within 5 seconds")
+        .recv_timeout(timeout)
+        .expect("did not finish within the timeout")
 }
 
 #[test]
@@ -814,7 +814,7 @@ fn pipeline_cleanup_sends_sync_for_flushed_statements() -> Result<(), Error> {
 fn pipeline_cleanup_after_unread_failed_statement_with_sync() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
-    let (mut conn, result) = within_five_seconds(move || {
+    let (mut conn, result) = within(Duration::from_secs(5), move || {
         let result = conn.pipeline(|p| {
             p.exec("SELECT 1/0", ())?;
             p.exec("SELECT 2", ())?;
@@ -836,7 +836,7 @@ fn pipeline_cleanup_after_unread_failed_statement_with_sync() -> Result<(), Erro
 fn pipeline_cleanup_after_unread_failed_statement_without_sync() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
-    let (mut conn, result) = within_five_seconds(move || {
+    let (mut conn, result) = within(Duration::from_secs(5), move || {
         let result = conn.pipeline(|p| {
             p.exec("SELECT 1/0", ())?;
             p.exec("SELECT 2", ())?;
@@ -881,7 +881,7 @@ fn pipeline_sync_before_any_statement() -> Result<(), Error> {
 fn pipeline_failed_statement_read_after_flush() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
-    let (mut conn, result) = within_five_seconds(move || {
+    let (mut conn, result) = within(Duration::from_secs(5), move || {
         let result = conn.pipeline(|p| {
             p.exec("SELECT 1/0", ())?;
             p.flush()?;
@@ -1073,5 +1073,77 @@ fn string_statement_is_accepted_by_exec_and_pipeline() -> Result<(), Error> {
     assert_eq!(outside_pipeline, vec![(2,)]);
     assert_eq!(inside_pipeline, vec![(4,)]);
     assert_eq!(by_value, vec![(3,)]);
+    Ok(())
+}
+
+#[test]
+fn pipeline_sync_with_results_larger_than_socket_buffers() -> Result<(), Error> {
+    const STATEMENT_COUNT: usize = 100_000;
+    const VALUE_LENGTH: usize = 1000;
+    let mut conn = get_conn()?;
+    let expected = "x".repeat(VALUE_LENGTH);
+
+    let (mut conn, values) = within(Duration::from_secs(60), move || {
+        let values = conn.pipeline(|p| {
+            for _ in 0..STATEMENT_COUNT {
+                p.exec("SELECT repeat('x', $1::int)", (VALUE_LENGTH as i32,))?;
+            }
+            p.sync()?;
+            let mut values = Vec::with_capacity(STATEMENT_COUNT);
+            for _ in 0..STATEMENT_COUNT {
+                let rows: Vec<(String,)> = p.read_collect()?;
+                values.push(rows);
+            }
+            Ok(values)
+        });
+        (conn, values)
+    });
+    let values = values?;
+
+    assert_eq!(values.len(), STATEMENT_COUNT);
+    for rows in &values {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, expected);
+    }
+    verify_connection(&mut conn)?;
+    Ok(())
+}
+
+#[test]
+fn pipeline_sync_with_requests_larger_than_socket_buffers() -> Result<(), Error> {
+    const STATEMENT_COUNT: usize = 200_000;
+    const PAYLOAD_LENGTH: usize = 256;
+    let mut conn = get_conn()?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_large_request_test (id int, payload bytea)")?;
+    let payload: Vec<u8> = (0..PAYLOAD_LENGTH).map(|i| (i % 251) as u8).collect();
+
+    let (mut conn, result) = within(Duration::from_secs(60), move || {
+        let result = conn.pipeline(|p| {
+            for id in 0..STATEMENT_COUNT {
+                p.exec(
+                    "INSERT INTO _pipeline_large_request_test (id, payload) VALUES ($1, $2)",
+                    (id as i32, &payload),
+                )?;
+            }
+            p.sync()?;
+            for _ in 0..STATEMENT_COUNT {
+                p.read_drop()?;
+            }
+            Ok(())
+        });
+        (conn, result)
+    });
+    result?;
+
+    let rows: Vec<(i64, i64)> = conn
+        .query_collect("SELECT count(*), sum(length(payload)) FROM _pipeline_large_request_test")?;
+    assert_eq!(
+        rows,
+        [(
+            STATEMENT_COUNT as i64,
+            (STATEMENT_COUNT * PAYLOAD_LENGTH) as i64
+        )]
+    );
+    verify_connection(&mut conn)?;
     Ok(())
 }

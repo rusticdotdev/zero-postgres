@@ -3082,6 +3082,7 @@ dependencies = [
  "postgres",
  "rand 0.10.4",
  "rust_decimal",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "sha2",

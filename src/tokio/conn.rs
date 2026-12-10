@@ -393,12 +393,30 @@ impl Conn {
         self.drive_state_machine(state_machine).await
     }
 
+    pub(crate) async fn drive_while_writing<S: StateMachine>(
+        &mut self,
+        state_machine: &mut S,
+        write_pos: &mut usize,
+    ) -> Result<()> {
+        self.drive_state_machine_while_writing(state_machine, Some(write_pos))
+            .await
+    }
+
     #[cfg(feature = "lowlevel")]
     pub fn buffer_set_and_type_registry(&mut self) -> (&mut crate::BufferSet, &TypeRegistry) {
         (&mut self.buffer_set, &self.type_registry)
     }
 
     async fn drive_state_machine<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+        self.drive_state_machine_while_writing(state_machine, None)
+            .await
+    }
+
+    async fn drive_state_machine_while_writing<S: StateMachine>(
+        &mut self,
+        state_machine: &mut S,
+        mut write_pos: Option<&mut usize>,
+    ) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
@@ -412,7 +430,12 @@ impl Conn {
                     ));
                 }
                 Action::ReadMessage => {
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        write_pos.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::Write => {
                     conn.stream.write_all(&conn.buffer_set.write_buffer).await?;
@@ -421,7 +444,12 @@ impl Conn {
                 Action::WriteAndReadMessage => {
                     conn.stream.write_all(&conn.buffer_set.write_buffer).await?;
                     conn.stream.flush().await?;
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        write_pos.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::TlsHandshake => {
                     return Err(Error::ProtocolBug(
@@ -441,11 +469,21 @@ impl Conn {
                 }
                 Action::HandleAsyncMessageAndReadMessage(async_msg) => {
                     conn.handle_async_message(async_msg);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        write_pos.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::NonFatalError(error) => {
                     pending_error.get_or_insert(error);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        write_pos.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::ReadyForQuery(transaction_status) => {
                     conn.transaction_status = transaction_status;
@@ -1105,5 +1143,20 @@ pub(crate) async fn timeout<T, E: From<Error>>(
     match tokio::time::timeout(duration, future).await {
         Ok(result) => result,
         Err(_elapsed) => Err(Error::Network(std::io::ErrorKind::TimedOut.into()).into()),
+    }
+}
+
+async fn read_next_message(
+    stream: &mut Stream,
+    buffer_set: &mut crate::buffer_set::BufferSet,
+    write_pos: Option<&mut usize>,
+) -> Result<()> {
+    match write_pos {
+        Some(write_pos) => {
+            stream
+                .read_message_while_writing(buffer_set, write_pos)
+                .await
+        }
+        None => stream.read_message(buffer_set, None).await,
     }
 }

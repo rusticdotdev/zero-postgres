@@ -1035,3 +1035,81 @@ async fn pipeline_stays_aborted_until_sync() -> Result<(), Error> {
     verify_connection(&mut conn).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn pipeline_sync_with_results_larger_than_socket_buffers() -> Result<(), Error> {
+    const STATEMENT_COUNT: usize = 100_000;
+    const VALUE_LENGTH: usize = 1000;
+    let mut conn = get_conn().await?;
+    let expected = "x".repeat(VALUE_LENGTH);
+
+    let values = tokio::time::timeout(
+        Duration::from_secs(60),
+        conn.pipeline(async |p| {
+            for _ in 0..STATEMENT_COUNT {
+                p.exec("SELECT repeat('x', $1::int)", (VALUE_LENGTH as i32,))?;
+            }
+            p.sync().await?;
+            let mut values = Vec::with_capacity(STATEMENT_COUNT);
+            for _ in 0..STATEMENT_COUNT {
+                let rows: Vec<(String,)> = p.read_collect().await?;
+                values.push(rows);
+            }
+            Ok(values)
+        }),
+    )
+    .await
+    .map_err(std::io::Error::from)??;
+
+    assert_eq!(values.len(), STATEMENT_COUNT);
+    for rows in &values {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, expected);
+    }
+    verify_connection(&mut conn).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pipeline_sync_with_requests_larger_than_socket_buffers() -> Result<(), Error> {
+    const STATEMENT_COUNT: usize = 200_000;
+    const PAYLOAD_LENGTH: usize = 256;
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE _pipeline_large_request_test_async (id int, payload bytea)")
+        .await?;
+    let payload: Vec<u8> = (0..PAYLOAD_LENGTH).map(|i| (i % 251) as u8).collect();
+
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        conn.pipeline(async |p| {
+            for id in 0..STATEMENT_COUNT {
+                p.exec(
+                    "INSERT INTO _pipeline_large_request_test_async (id, payload) VALUES ($1, $2)",
+                    (id as i32, &payload),
+                )?;
+            }
+            p.sync().await?;
+            for _ in 0..STATEMENT_COUNT {
+                p.read_drop().await?;
+            }
+            Ok(())
+        }),
+    )
+    .await
+    .map_err(std::io::Error::from)??;
+
+    let rows: Vec<(i64, i64)> = conn
+        .query_collect(
+            "SELECT count(*), sum(length(payload)) FROM _pipeline_large_request_test_async",
+        )
+        .await?;
+    assert_eq!(
+        rows,
+        [(
+            STATEMENT_COUNT as i64,
+            (STATEMENT_COUNT * PAYLOAD_LENGTH) as i64
+        )]
+    );
+    verify_connection(&mut conn).await?;
+    Ok(())
+}

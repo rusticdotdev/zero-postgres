@@ -1,12 +1,15 @@
 //! Async stream abstraction for tokio.
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
 #[cfg(feature = "tokio-tls")]
 use tokio_rustls::client::TlsStream;
+
+use crate::buffer_set::BufferSet;
+use crate::error::{Error, Result};
 
 pub enum Stream {
     Tcp(BufReader<TcpStream>),
@@ -34,7 +37,7 @@ impl Stream {
         self,
         host: &str,
         config: std::sync::Arc<rustls::ClientConfig>,
-    ) -> Result<Self, crate::error::Error> {
+    ) -> Result<Self> {
         match self {
             Stream::Tcp(buf_reader) => {
                 if !buf_reader.buffer().is_empty() {
@@ -86,42 +89,34 @@ impl Stream {
     /// Read a PostgreSQL message into the buffer set.
     pub async fn read_message(
         &mut self,
-        buffer_set: &mut crate::buffer_set::BufferSet,
+        buffer_set: &mut BufferSet,
         max_length: Option<usize>,
-    ) -> crate::error::Result<()> {
-        buffer_set.type_byte = self.read_u8().await?;
-
-        let mut length_bytes = [0u8; 4];
-        self.read_exact(&mut length_bytes).await?;
-        let length = u32::from_be_bytes(length_bytes) as usize;
-        if length < 4 {
-            return Err(crate::error::Error::ProtocolBug(format!(
-                "message length {length} is shorter than its own 4-byte length field"
-            )));
+    ) -> Result<()> {
+        let BufferSet {
+            read_buffer,
+            type_byte,
+            ..
+        } = buffer_set;
+        match self {
+            Stream::Tcp(r) => read_message(r, type_byte, read_buffer, max_length).await,
+            #[cfg(feature = "tokio-tls")]
+            Stream::Tls(r) => read_message(r, type_byte, read_buffer, max_length).await,
+            #[cfg(unix)]
+            Stream::Unix(r) => read_message(r, type_byte, read_buffer, max_length).await,
         }
-        if let Some(max_length) = max_length
-            && length > max_length
-        {
-            return Err(crate::error::Error::ProtocolBug(format!(
-                "message length {length} exceeds the limit of {max_length}"
-            )));
-        }
-
-        let payload_len = length - 4;
-        buffer_set.read_buffer.clear();
-        buffer_set.read_buffer.resize(payload_len, 0);
-        self.read_exact(&mut buffer_set.read_buffer).await?;
-
-        Ok(())
     }
 
-    async fn read_exact(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+    pub async fn read_message_while_writing(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        write_pos: &mut usize,
+    ) -> Result<()> {
         match self {
-            Stream::Tcp(r) => r.read_exact(buf).await.map(|_| ()),
+            Stream::Tcp(r) => read_message_while_writing(r, buffer_set, write_pos).await,
             #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => r.read_exact(buf).await.map(|_| ()),
+            Stream::Tls(r) => read_message_while_writing(r, buffer_set, write_pos).await,
             #[cfg(unix)]
-            Stream::Unix(r) => r.read_exact(buf).await.map(|_| ()),
+            Stream::Unix(r) => read_message_while_writing(r, buffer_set, write_pos).await,
         }
     }
 
@@ -164,4 +159,85 @@ impl Stream {
             Self::Unix(_) => false,
         }
     }
+}
+
+async fn read_message<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    type_byte: &mut u8,
+    read_buffer: &mut Vec<u8>,
+    max_length: Option<usize>,
+) -> Result<()> {
+    *type_byte = reader.read_u8().await?;
+
+    let mut length_bytes = [0u8; 4];
+    reader.read_exact(&mut length_bytes).await?;
+    let length = u32::from_be_bytes(length_bytes) as usize;
+    if length < 4 {
+        return Err(Error::ProtocolBug(format!(
+            "message length {length} is shorter than its own 4-byte length field"
+        )));
+    }
+    if let Some(max_length) = max_length
+        && length > max_length
+    {
+        return Err(Error::ProtocolBug(format!(
+            "message length {length} exceeds the limit of {max_length}"
+        )));
+    }
+
+    let payload_len = length - 4;
+    read_buffer.clear();
+    read_buffer.resize(payload_len, 0);
+    reader.read_exact(read_buffer).await?;
+
+    Ok(())
+}
+
+async fn read_message_while_writing<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    buffer_set: &mut BufferSet,
+    write_pos: &mut usize,
+) -> Result<()> {
+    let BufferSet {
+        read_buffer,
+        write_buffer,
+        type_byte,
+        ..
+    } = buffer_set;
+    if *write_pos == write_buffer.len() {
+        return read_message(stream, type_byte, read_buffer, None).await;
+    }
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let read = read_message(&mut reader, type_byte, read_buffer, None);
+    tokio::pin!(read);
+    let mut flush_pending = false;
+    let result = loop {
+        let write_pending = *write_pos < write_buffer.len();
+        if !write_pending && !flush_pending {
+            break read.await;
+        }
+        let unsent = &write_buffer[*write_pos..];
+        let send = async {
+            match write_pending {
+                true => writer.write(unsent).await.map(Some),
+                false => writer.flush().await.map(|()| None),
+            }
+        };
+        tokio::select! {
+            result = &mut read => break result,
+            sent = send => match sent? {
+                Some(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
+                Some(written) => {
+                    *write_pos += written;
+                    flush_pending = true;
+                }
+                None => flush_pending = false,
+            },
+        }
+    };
+    if *write_pos == write_buffer.len() {
+        write_buffer.clear();
+        *write_pos = 0;
+    }
+    result
 }

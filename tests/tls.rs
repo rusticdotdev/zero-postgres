@@ -13,6 +13,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,9 @@ use zero_postgres::rustls::{
 use zero_postgres::{Error, Opts, TlsError, TlsMode};
 
 const SSL_QUERY: &str = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
+const PIPELINE_STATEMENT_COUNT: usize = 100_000;
+const PIPELINE_VALUE_LENGTH: usize = 1000;
+const PIPELINE_QUERY: &str = "SELECT repeat('x', $1::int)";
 
 // ─── Server ───────────────────────────────────────────────────────────────────
 
@@ -225,6 +229,59 @@ fn connect_compio(opts: Opts) -> Result<bool, Error> {
     })
 }
 
+type PipelineResults = (Vec<Vec<(String,)>>, bool);
+
+fn pipeline_large_results_sync(opts: Opts) -> Result<PipelineResults, Error> {
+    let mut conn = zero_postgres::sync::Conn::new(opts)?;
+    let values = conn.pipeline(|p| {
+        for _ in 0..PIPELINE_STATEMENT_COUNT {
+            p.exec(PIPELINE_QUERY, (PIPELINE_VALUE_LENGTH as i32,))?;
+        }
+        p.sync()?;
+        let mut values = Vec::with_capacity(PIPELINE_STATEMENT_COUNT);
+        for _ in 0..PIPELINE_STATEMENT_COUNT {
+            values.push(p.read_collect()?);
+        }
+        Ok(values)
+    })?;
+    let rows: Vec<(bool,)> = conn.query_collect(SSL_QUERY)?;
+    Ok((values, rows[0].0))
+}
+
+fn pipeline_large_results_tokio(opts: Opts) -> Result<PipelineResults, Error> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
+        let values = conn
+            .pipeline(async |p| {
+                for _ in 0..PIPELINE_STATEMENT_COUNT {
+                    p.exec(PIPELINE_QUERY, (PIPELINE_VALUE_LENGTH as i32,))?;
+                }
+                p.sync().await?;
+                let mut values = Vec::with_capacity(PIPELINE_STATEMENT_COUNT);
+                for _ in 0..PIPELINE_STATEMENT_COUNT {
+                    values.push(p.read_collect().await?);
+                }
+                Ok(values)
+            })
+            .await?;
+        let rows: Vec<(bool,)> = conn.query_collect(SSL_QUERY).await?;
+        Ok((values, rows[0].0))
+    })
+}
+
+fn within<T: Send + 'static>(timeout: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(f());
+    });
+    receiver
+        .recv_timeout(timeout)
+        .expect("did not finish within the timeout")
+}
+
 fn certificate_error(error: &Error) -> Option<&CertificateError> {
     match error {
         Error::Tls(TlsError::HandshakeFailed(rustls::Error::InvalidCertificate(
@@ -240,10 +297,15 @@ const DRIVERS: [(&str, fn(Opts) -> Result<bool, Error>); 3] = [
     ("compio", connect_compio),
 ];
 
+const PIPELINE_DRIVERS: [(&str, fn(Opts) -> Result<PipelineResults, Error>); 2] = [
+    ("sync", pipeline_large_results_sync),
+    ("tokio", pipeline_large_results_tokio),
+];
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[test]
-fn tls_modes_against_tls_server() {
+fn tls_modes_and_pipeline_against_tls_server() {
     let server = TlsServer::start();
     let mut accepted = vec![(TlsMode::Insecure, None), (TlsMode::ChannelBinding, None)];
     let mut rejected = vec![
@@ -280,6 +342,19 @@ fn tls_modes_against_tls_server() {
                     .is_err_and(|error| certificate_error(error) == Some(expected)),
                 "{driver} {tls_mode:?} {certificate_authority:?}: {is_tls:?}"
             );
+        }
+    }
+    let expected = "x".repeat(PIPELINE_VALUE_LENGTH);
+    for (driver, run_pipeline) in PIPELINE_DRIVERS {
+        let opts = server.opts(TlsMode::Pki, Some("trusted_ca"));
+        let (values, is_tls) = within(Duration::from_secs(60), move || run_pipeline(opts))
+            .map_err(|error| format!("{driver}: {error:?}"))
+            .unwrap();
+        assert!(is_tls, "{driver}");
+        assert_eq!(values.len(), PIPELINE_STATEMENT_COUNT, "{driver}");
+        for rows in &values {
+            assert_eq!(rows.len(), 1, "{driver}");
+            assert_eq!(rows[0].0, expected, "{driver}");
         }
     }
 }
