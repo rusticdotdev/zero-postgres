@@ -1,5 +1,10 @@
 //! Async stream abstraction for compio with read buffering.
 
+use std::future::poll_fn;
+use std::ops::ControlFlow;
+use std::pin::{Pin, pin};
+use std::task::Poll;
+
 use compio::buf::{BufResult, IntoInner, IoBuf, IoBufMut};
 use compio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use compio::net::TcpStream;
@@ -8,6 +13,9 @@ use compio::net::UnixStream;
 
 #[cfg(feature = "compio-tls")]
 use compio::tls::TlsStream;
+
+use crate::buffer_set::BufferSet;
+use crate::error::{Error, Result};
 
 const READ_BUF_CAPACITY: usize = 8192;
 
@@ -32,6 +40,14 @@ pub struct Stream {
     read_pos: usize,
     #[cfg(feature = "compio-tls")]
     tls_server_end_point: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+pub struct PendingWrite {
+    write_pos: usize,
+    flush_pending: bool,
+    in_flight: Option<Pin<Box<dyn Future<Output = BufResult<(), Vec<u8>>>>>>,
+    spare_buffer: Vec<u8>,
 }
 
 impl Stream {
@@ -64,7 +80,7 @@ impl Stream {
         self,
         host: &str,
         config: std::sync::Arc<rustls::ClientConfig>,
-    ) -> Result<Self, crate::error::Error> {
+    ) -> Result<Self> {
         let unread_len = self.available();
         match self.inner {
             StreamInner::Tcp(tcp_stream) => {
@@ -178,22 +194,9 @@ impl Stream {
             .ok_or_else(|| {
                 crate::error::Error::ProtocolBug("protocol: header shorter than 5 bytes".into())
             })?;
-        let length = u32::from_be_bytes(*len_bytes) as usize;
-        if length < 4 {
-            return Err(crate::error::Error::ProtocolBug(format!(
-                "message length {length} is shorter than its own 4-byte length field"
-            )));
-        }
-        if let Some(max_length) = max_length
-            && length > max_length
-        {
-            return Err(crate::error::Error::ProtocolBug(format!(
-                "message length {length} exceeds the limit of {max_length}"
-            )));
-        }
+        let payload_len = payload_length(*len_bytes, max_length)?;
         self.read_pos += 5;
 
-        let payload_len = length - 4;
         if payload_len == 0 {
             buffer_set.read_buffer.clear();
             return Ok(());
@@ -219,6 +222,104 @@ impl Stream {
         }
 
         Ok(())
+    }
+
+    pub async fn read_message_while_writing(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        pending_write: &mut PendingWrite,
+    ) -> Result<()> {
+        if !pending_write.has_unsent(&buffer_set.write_buffer) {
+            return self.read_message(buffer_set, None).await;
+        }
+        match &mut self.inner {
+            StreamInner::Tcp(r) => {
+                let socket = r.clone();
+                self.read_message_while_writing_to(socket, buffer_set, pending_write)
+                    .await
+            }
+            #[cfg(feature = "compio-tls")]
+            StreamInner::Tls(r) => {
+                read_tls_message_while_writing(
+                    r,
+                    &mut self.read_buf,
+                    &mut self.read_pos,
+                    buffer_set,
+                    pending_write,
+                )
+                .await
+            }
+            #[cfg(unix)]
+            StreamInner::Unix(r) => {
+                let socket = r.clone();
+                self.read_message_while_writing_to(socket, buffer_set, pending_write)
+                    .await
+            }
+        }
+    }
+
+    async fn read_message_while_writing_to<S: AsyncWrite + Clone + 'static>(
+        &mut self,
+        socket: S,
+        buffer_set: &mut BufferSet,
+        pending_write: &mut PendingWrite,
+    ) -> Result<()> {
+        pending_write.start(&socket, &mut buffer_set.write_buffer);
+        let mut write_buffer = std::mem::take(&mut buffer_set.write_buffer);
+        let result = {
+            let mut read = pin!(self.read_message(buffer_set, None));
+            loop {
+                let Some(in_flight) = pending_write.in_flight.as_mut() else {
+                    break read.await;
+                };
+                let polled = poll_fn(|cx| match read.as_mut().poll(cx) {
+                    Poll::Ready(result) => Poll::Ready(ControlFlow::Break(result)),
+                    Poll::Pending => in_flight.as_mut().poll(cx).map(ControlFlow::Continue),
+                })
+                .await;
+                match polled {
+                    ControlFlow::Break(result) => break result,
+                    ControlFlow::Continue(BufResult(sent, sent_buffer)) => {
+                        pending_write.in_flight = None;
+                        match sent {
+                            Ok(()) => {
+                                pending_write.send_next(&socket, sent_buffer, &mut write_buffer)
+                            }
+                            Err(error) => break Err(error.into()),
+                        }
+                    }
+                }
+            }
+        };
+        buffer_set.write_buffer = write_buffer;
+        result
+    }
+
+    pub async fn finish_writing(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        pending_write: &mut PendingWrite,
+    ) -> Result<()> {
+        match &mut self.inner {
+            StreamInner::Tcp(r) => pending_write.finish(r, &mut buffer_set.write_buffer).await,
+            #[cfg(feature = "compio-tls")]
+            StreamInner::Tls(r) => {
+                let write_buffer = &mut buffer_set.write_buffer;
+                let tls: &mut TlsStream<TcpStream> = r;
+                futures_util::AsyncWriteExt::write_all(
+                    tls,
+                    &write_buffer[pending_write.write_pos..],
+                )
+                .await?;
+                futures_util::AsyncWriteExt::flush(tls).await?;
+                write_buffer.clear();
+                pending_write.write_pos = 0;
+                pending_write.flush_pending = false;
+                Ok(())
+            }
+            #[cfg(unix)]
+            StreamInner::Unix(r) => pending_write.finish(r, &mut buffer_set.write_buffer).await,
+        }
     }
 
     // --- Raw (unbuffered) I/O ---
@@ -280,5 +381,173 @@ impl Stream {
             #[cfg(unix)]
             StreamInner::Unix(_) => false,
         }
+    }
+}
+
+impl PendingWrite {
+    pub fn has_unsent(&self, write_buffer: &[u8]) -> bool {
+        self.in_flight.is_some() || self.flush_pending || self.write_pos < write_buffer.len()
+    }
+
+    fn start<S: AsyncWrite + Clone + 'static>(&mut self, socket: &S, write_buffer: &mut Vec<u8>) {
+        if self.in_flight.is_none() {
+            let spare_buffer = std::mem::take(&mut self.spare_buffer);
+            self.send_next(socket, spare_buffer, write_buffer);
+        }
+    }
+
+    fn send_next<S: AsyncWrite + Clone + 'static>(
+        &mut self,
+        socket: &S,
+        mut sent_buffer: Vec<u8>,
+        write_buffer: &mut Vec<u8>,
+    ) {
+        sent_buffer.clear();
+        let unsent = std::mem::replace(write_buffer, sent_buffer);
+        match unsent.is_empty() {
+            true => self.spare_buffer = unsent,
+            false => self.in_flight = Some(send_all(socket.clone(), unsent)),
+        }
+    }
+
+    async fn finish<S: AsyncWrite + Clone + 'static>(
+        &mut self,
+        socket: &S,
+        write_buffer: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.start(socket, write_buffer);
+        while let Some(in_flight) = self.in_flight.take() {
+            let BufResult(sent, sent_buffer) = in_flight.await;
+            sent?;
+            self.send_next(socket, sent_buffer, write_buffer);
+        }
+        Ok(())
+    }
+}
+
+fn send_all<S: AsyncWrite + 'static>(
+    mut socket: S,
+    buffer: Vec<u8>,
+) -> Pin<Box<dyn Future<Output = BufResult<(), Vec<u8>>>>> {
+    Box::pin(async move { socket.write_all(buffer).await })
+}
+
+fn payload_length(length_bytes: [u8; 4], max_length: Option<usize>) -> Result<usize> {
+    let length = u32::from_be_bytes(length_bytes) as usize;
+    match max_length {
+        _ if length < 4 => Err(Error::ProtocolBug(format!(
+            "message length {length} is shorter than its own 4-byte length field"
+        ))),
+        Some(max_length) if length > max_length => Err(Error::ProtocolBug(format!(
+            "message length {length} exceeds the limit of {max_length}"
+        ))),
+        _ => Ok(length - 4),
+    }
+}
+
+#[cfg(feature = "compio-tls")]
+async fn read_tls_message_while_writing(
+    tls: &mut TlsStream<TcpStream>,
+    read_buf: &mut Vec<u8>,
+    read_pos: &mut usize,
+    buffer_set: &mut BufferSet,
+    pending_write: &mut PendingWrite,
+) -> Result<()> {
+    let BufferSet {
+        read_buffer,
+        write_buffer,
+        type_byte,
+        ..
+    } = buffer_set;
+    let (mut reader, mut writer) = futures_util::AsyncReadExt::split(tls);
+    let mut read = pin!(read_tls_message(
+        &mut reader,
+        read_buf,
+        read_pos,
+        type_byte,
+        read_buffer
+    ));
+    let result = loop {
+        let write_pending = pending_write.write_pos < write_buffer.len();
+        if !write_pending && !pending_write.flush_pending {
+            break read.await;
+        }
+        let unsent = &write_buffer[pending_write.write_pos..];
+        let polled = poll_fn(|cx| match read.as_mut().poll(cx) {
+            Poll::Ready(result) => Poll::Ready(ControlFlow::Break(result)),
+            Poll::Pending => match write_pending {
+                true => futures_util::AsyncWrite::poll_write(Pin::new(&mut writer), cx, unsent)
+                    .map(|sent| ControlFlow::Continue(sent.map(Some))),
+                false => futures_util::AsyncWrite::poll_flush(Pin::new(&mut writer), cx)
+                    .map(|flushed| ControlFlow::Continue(flushed.map(|()| None))),
+            },
+        })
+        .await;
+        match polled {
+            ControlFlow::Break(result) => break result,
+            ControlFlow::Continue(Ok(Some(0))) => {
+                break Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into());
+            }
+            ControlFlow::Continue(Ok(Some(written))) => {
+                pending_write.write_pos += written;
+                pending_write.flush_pending = true;
+            }
+            ControlFlow::Continue(Ok(None)) => pending_write.flush_pending = false,
+            ControlFlow::Continue(Err(error)) => break Err(error.into()),
+        }
+    };
+    if pending_write.write_pos == write_buffer.len() {
+        write_buffer.clear();
+        pending_write.write_pos = 0;
+    }
+    result
+}
+
+#[cfg(feature = "compio-tls")]
+async fn read_tls_message<R: futures_util::AsyncRead + Unpin>(
+    reader: &mut R,
+    read_buf: &mut Vec<u8>,
+    read_pos: &mut usize,
+    type_byte: &mut u8,
+    read_buffer: &mut Vec<u8>,
+) -> Result<()> {
+    while read_buf.len() - *read_pos < 5 {
+        fill_tls_buf(reader, read_buf, read_pos).await?;
+    }
+    let [header_type_byte, length_bytes @ ..] = *read_buf[*read_pos..]
+        .first_chunk::<5>()
+        .ok_or_else(|| Error::ProtocolBug("protocol: header shorter than 5 bytes".into()))?;
+    let payload_len = payload_length(length_bytes, None)?;
+    *type_byte = header_type_byte;
+    *read_pos += 5;
+
+    read_buffer.clear();
+    read_buffer.reserve(payload_len);
+    let from_buf = (read_buf.len() - *read_pos).min(payload_len);
+    read_buffer.extend_from_slice(&read_buf[*read_pos..*read_pos + from_buf]);
+    *read_pos += from_buf;
+    read_buffer.resize(payload_len, 0);
+    futures_util::AsyncReadExt::read_exact(reader, &mut read_buffer[from_buf..]).await?;
+    Ok(())
+}
+
+#[cfg(feature = "compio-tls")]
+async fn fill_tls_buf<R: futures_util::AsyncRead + Unpin>(
+    reader: &mut R,
+    read_buf: &mut Vec<u8>,
+    read_pos: &mut usize,
+) -> std::io::Result<()> {
+    read_buf.drain(..*read_pos);
+    *read_pos = 0;
+    let filled = read_buf.len();
+    read_buf.resize(read_buf.capacity(), 0);
+    let read = futures_util::AsyncReadExt::read(reader, &mut read_buf[filled..]).await;
+    read_buf.truncate(filled + read.as_ref().map_or(0, |received| *received));
+    match read? {
+        0 => Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "connection closed",
+        )),
+        _ => Ok(()),
     }
 }

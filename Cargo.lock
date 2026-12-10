@@ -3071,6 +3071,7 @@ dependencies = [
  "diesel",
  "fraction",
  "futures-rustls",
+ "futures-util",
  "hmac",
  "jiff",
  "libgssapi",

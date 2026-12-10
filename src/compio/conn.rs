@@ -25,7 +25,7 @@ use crate::state::{StateMachine, merge_handler_error};
 use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
-use super::stream::Stream;
+use super::stream::{PendingWrite, Stream};
 
 type AsyncMessageHandlerBox = Option<Box<dyn FnMut(&crate::state::action::AsyncMessage)>>;
 
@@ -401,12 +401,30 @@ impl Conn {
         self.drive_state_machine(state_machine).await
     }
 
+    pub(crate) async fn drive_while_writing<S: StateMachine>(
+        &mut self,
+        state_machine: &mut S,
+        pending_write: &mut PendingWrite,
+    ) -> Result<()> {
+        self.drive_state_machine_while_writing(state_machine, Some(pending_write))
+            .await
+    }
+
     #[cfg(feature = "lowlevel")]
     pub fn buffer_set_and_type_registry(&mut self) -> (&mut crate::BufferSet, &TypeRegistry) {
         (&mut self.buffer_set, &self.type_registry)
     }
 
     async fn drive_state_machine<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
+        self.drive_state_machine_while_writing(state_machine, None)
+            .await
+    }
+
+    async fn drive_state_machine_while_writing<S: StateMachine>(
+        &mut self,
+        state_machine: &mut S,
+        mut pending_write: Option<&mut PendingWrite>,
+    ) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
@@ -418,7 +436,12 @@ impl Conn {
                     ));
                 }
                 Action::ReadMessage => {
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        pending_write.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::Write => {
                     let buf = std::mem::take(&mut conn.buffer_set.write_buffer);
@@ -433,7 +456,12 @@ impl Conn {
                     conn.buffer_set.write_buffer = buf;
                     result?;
                     conn.stream.flush().await?;
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        pending_write.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::TlsHandshake => {
                     return Err(Error::ProtocolBug(
@@ -453,11 +481,21 @@ impl Conn {
                 }
                 Action::HandleAsyncMessageAndReadMessage(async_msg) => {
                     conn.handle_async_message(async_msg);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        pending_write.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::NonFatalError(error) => {
                     pending_error.get_or_insert(error);
-                    conn.stream.read_message(&mut conn.buffer_set, None).await?;
+                    read_next_message(
+                        &mut conn.stream,
+                        &mut conn.buffer_set,
+                        pending_write.as_deref_mut(),
+                    )
+                    .await?;
                 }
                 Action::ReadyForQuery(transaction_status) => {
                     conn.transaction_status = transaction_status;
@@ -987,5 +1025,20 @@ pub(crate) async fn timeout<T>(
     match compio::time::timeout(duration, future).await {
         Ok(result) => result,
         Err(_elapsed) => Err(Error::Network(std::io::ErrorKind::TimedOut.into())),
+    }
+}
+
+async fn read_next_message(
+    stream: &mut Stream,
+    buffer_set: &mut crate::buffer_set::BufferSet,
+    pending_write: Option<&mut PendingWrite>,
+) -> Result<()> {
+    match pending_write {
+        Some(pending_write) => {
+            stream
+                .read_message_while_writing(buffer_set, pending_write)
+                .await
+        }
+        None => stream.read_message(buffer_set, None).await,
     }
 }

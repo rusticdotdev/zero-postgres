@@ -6,8 +6,10 @@
 use std::env;
 #[cfg(feature = "lowlevel")]
 use std::panic::AssertUnwindSafe;
+use std::sync::mpsc;
 #[cfg(feature = "lowlevel")]
 use std::task::Poll;
+use std::thread;
 use std::time::Duration;
 use zero_postgres::Error;
 #[cfg(feature = "lowlevel")]
@@ -1035,4 +1037,93 @@ async fn pipeline_stays_aborted_until_sync() -> Result<(), Error> {
     assert!(!conn.is_broken());
     verify_connection(&mut conn).await?;
     Ok(())
+}
+
+fn within<T: Send + 'static>(
+    timeout: Duration,
+    f: impl AsyncFnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(compio::runtime::Runtime::new().map(|runtime| runtime.block_on(f())));
+    });
+    Ok(receiver
+        .recv_timeout(timeout)
+        .expect("did not finish within the timeout")?)
+}
+
+#[test]
+fn pipeline_sync_with_results_larger_than_socket_buffers() -> Result<(), Error> {
+    const STATEMENT_COUNT: usize = 100_000;
+    const VALUE_LENGTH: usize = 1000;
+    let expected = "x".repeat(VALUE_LENGTH);
+
+    within(Duration::from_secs(60), async move || {
+        let mut conn = get_conn().await?;
+        let values = conn
+            .pipeline(async |p| {
+                for _ in 0..STATEMENT_COUNT {
+                    p.exec("SELECT repeat('x', $1::int)", (VALUE_LENGTH as i32,))?;
+                }
+                p.sync().await?;
+                let mut values = Vec::with_capacity(STATEMENT_COUNT);
+                for _ in 0..STATEMENT_COUNT {
+                    let rows: Vec<(String,)> = p.read_collect().await?;
+                    values.push(rows);
+                }
+                Ok(values)
+            })
+            .await?;
+
+        assert_eq!(values.len(), STATEMENT_COUNT);
+        for rows in &values {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, expected);
+        }
+        verify_connection(&mut conn).await
+    })?
+}
+
+#[test]
+fn pipeline_sync_with_requests_larger_than_socket_buffers() -> Result<(), Error> {
+    const STATEMENT_COUNT: usize = 200_000;
+    const PAYLOAD_LENGTH: usize = 256;
+    let payload: Vec<u8> = (0..PAYLOAD_LENGTH).map(|i| (i % 251) as u8).collect();
+
+    within(Duration::from_secs(60), async move || {
+        let mut conn = get_conn().await?;
+        conn.query_drop(
+            "CREATE TEMP TABLE _pipeline_large_request_test_compio (id int, payload bytea)",
+        )
+        .await?;
+
+        conn.pipeline(async |p| {
+            for id in 0..STATEMENT_COUNT {
+                p.exec(
+                    "INSERT INTO _pipeline_large_request_test_compio (id, payload) VALUES ($1, $2)",
+                    (id as i32, &payload),
+                )?;
+            }
+            p.sync().await?;
+            for _ in 0..STATEMENT_COUNT {
+                p.read_drop().await?;
+            }
+            Ok(())
+        })
+        .await?;
+
+        let rows: Vec<(i64, i64)> = conn
+            .query_collect(
+                "SELECT count(*), sum(length(payload)) FROM _pipeline_large_request_test_compio",
+            )
+            .await?;
+        assert_eq!(
+            rows,
+            [(
+                STATEMENT_COUNT as i64,
+                (STATEMENT_COUNT * PAYLOAD_LENGTH) as i64
+            )]
+        );
+        verify_connection(&mut conn).await
+    })?
 }

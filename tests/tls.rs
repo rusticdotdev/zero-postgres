@@ -272,6 +272,27 @@ fn pipeline_large_results_tokio(opts: Opts) -> Result<PipelineResults, Error> {
     })
 }
 
+fn pipeline_large_results_compio(opts: Opts) -> Result<PipelineResults, Error> {
+    compio::runtime::Runtime::new()?.block_on(async {
+        let mut conn = zero_postgres::compio::Conn::new(opts).await?;
+        let values = conn
+            .pipeline(async |p| {
+                for _ in 0..PIPELINE_STATEMENT_COUNT {
+                    p.exec(PIPELINE_QUERY, (PIPELINE_VALUE_LENGTH as i32,))?;
+                }
+                p.sync().await?;
+                let mut values = Vec::with_capacity(PIPELINE_STATEMENT_COUNT);
+                for _ in 0..PIPELINE_STATEMENT_COUNT {
+                    values.push(p.read_collect().await?);
+                }
+                Ok(values)
+            })
+            .await?;
+        let rows: Vec<(bool,)> = conn.query_collect(SSL_QUERY).await?;
+        Ok((values, rows[0].0))
+    })
+}
+
 fn within<T: Send + 'static>(timeout: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
@@ -297,9 +318,10 @@ const DRIVERS: [(&str, fn(Opts) -> Result<bool, Error>); 3] = [
     ("compio", connect_compio),
 ];
 
-const PIPELINE_DRIVERS: [(&str, fn(Opts) -> Result<PipelineResults, Error>); 2] = [
+const PIPELINE_DRIVERS: [(&str, fn(Opts) -> Result<PipelineResults, Error>); 3] = [
     ("sync", pipeline_large_results_sync),
     ("tokio", pipeline_large_results_tokio),
+    ("compio", pipeline_large_results_compio),
 ];
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
