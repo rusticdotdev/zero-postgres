@@ -6,7 +6,6 @@ use crate::protocol::backend::{
     BindComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, NoData,
     ParseComplete, RawMessage, ReadyForQuery, RowDescription, msg_type,
 };
-use crate::protocol::frontend::{write_flush, write_sync};
 use crate::state::extended::PreparedStatement;
 
 use super::StateMachine;
@@ -25,49 +24,6 @@ fn async_message(buffer_set: &BufferSet) -> Result<Action> {
     Ok(Action::HandleAsyncMessageAndReadMessage(
         AsyncMessage::parse(&msg)?,
     ))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PipelineSendState {
-    Initial,
-    Writing,
-}
-
-pub struct PipelineSendStateMachine {
-    state: PipelineSendState,
-    write_message: fn(&mut Vec<u8>),
-}
-
-impl PipelineSendStateMachine {
-    pub fn flush() -> Self {
-        Self {
-            state: PipelineSendState::Initial,
-            write_message: write_flush,
-        }
-    }
-
-    pub fn sync() -> Self {
-        Self {
-            state: PipelineSendState::Initial,
-            write_message: write_sync,
-        }
-    }
-}
-
-impl StateMachine for PipelineSendStateMachine {
-    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
-        match self.state {
-            PipelineSendState::Initial => {
-                (self.write_message)(&mut buffer_set.write_buffer);
-                self.state = PipelineSendState::Writing;
-                Ok(Action::Write)
-            }
-            PipelineSendState::Writing => {
-                buffer_set.write_buffer.clear();
-                Ok(Action::Finished)
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
