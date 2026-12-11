@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use crate::buffer_pool::PooledBufferSet;
+use crate::consts::MAX_STARTUP_MESSAGE_LENGTH;
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
 use crate::handler::{
@@ -21,7 +22,7 @@ use crate::protocol::frontend::write_terminate;
 use crate::protocol::types::TransactionStatus;
 use crate::reported_parameters::ReportedParameters;
 use crate::state::action::{Action, AsyncMessage};
-use crate::state::connection::{ConnectionStateMachine, MAX_STARTUP_MESSAGE_LENGTH};
+use crate::state::connection::ConnectionStateMachine;
 use crate::state::extended::{
     BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
 };

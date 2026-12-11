@@ -10,7 +10,8 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustls::{ClientConnection, StreamOwned};
 
 use crate::buffer_set::BufferSet;
-use crate::error::{Error, Result};
+use crate::error::Result;
+use crate::protocol::backend::payload_length;
 
 pub enum Stream {
     Tcp(BufReader<TcpStream>),
@@ -95,13 +96,13 @@ impl Stream {
     pub fn read_message(
         &mut self,
         buffer_set: &mut BufferSet,
-        max_length: Option<usize>,
+        max_length: Option<u32>,
     ) -> Result<()> {
         buffer_set.type_byte = self.read_u8()?;
 
         let mut length_bytes = [0u8; 4];
         self.read_exact(&mut length_bytes)?;
-        let payload_len = payload_length(length_bytes, max_length)?;
+        let payload_len = payload_length(buffer_set.type_byte, length_bytes, max_length)?;
         buffer_set.read_buffer.clear();
         buffer_set.read_buffer.resize(payload_len, 0);
         self.read_exact(&mut buffer_set.read_buffer)?;
@@ -145,7 +146,7 @@ impl Stream {
         let mut header = [0u8; 5];
         self.read_exact_while_writing(&mut header, write_buffer, write_pos)?;
         let [header_type_byte, length_bytes @ ..] = header;
-        let payload_len = payload_length(length_bytes, None)?;
+        let payload_len = payload_length(header_type_byte, length_bytes, None)?;
         *type_byte = header_type_byte;
         read_buffer.clear();
         read_buffer.resize(payload_len, 0);
@@ -293,19 +294,6 @@ impl Stream {
             #[cfg(unix)]
             Self::Unix(_) => false,
         }
-    }
-}
-
-fn payload_length(length_bytes: [u8; 4], max_length: Option<usize>) -> Result<usize> {
-    let length = u32::from_be_bytes(length_bytes) as usize;
-    match max_length {
-        _ if length < 4 => Err(Error::ProtocolBug(format!(
-            "message length {length} is shorter than its own 4-byte length field"
-        ))),
-        Some(max_length) if length > max_length => Err(Error::ProtocolBug(format!(
-            "message length {length} exceeds the limit of {max_length}"
-        ))),
-        _ => Ok(length - 4),
     }
 }
 

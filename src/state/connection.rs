@@ -24,7 +24,7 @@ use crate::reported_parameters::ReportedParameters;
 use super::action::{Action, AsyncMessage};
 use crate::buffer_set::BufferSet;
 
-pub const MAX_STARTUP_MESSAGE_LENGTH: usize = 30_000;
+pub use crate::consts::MAX_STARTUP_MESSAGE_LENGTH;
 
 /// Connection state during startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

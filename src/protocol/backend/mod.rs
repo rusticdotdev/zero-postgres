@@ -6,6 +6,9 @@ pub mod error;
 pub mod extended;
 pub mod query;
 
+use crate::consts::message_limit_from_server;
+use crate::error::{Error, Result};
+
 pub use auth::{
     AuthenticationMessage, BackendKeyData, NegotiateProtocolVersion, NotificationResponse,
     ParameterStatus, ReadyForQuery,
@@ -124,5 +127,23 @@ impl<'a> RawMessage<'a> {
                 | msg_type::NOTIFICATION_RESPONSE
                 | msg_type::PARAMETER_STATUS
         )
+    }
+}
+
+pub(crate) fn payload_length(
+    type_byte: u8,
+    length_bytes: [u8; 4],
+    max_length: Option<u32>,
+) -> Result<usize> {
+    let type_limit = message_limit_from_server(type_byte);
+    let max_length = max_length.map_or(type_limit, |max_length| max_length.min(type_limit));
+    match u32::from_be_bytes(length_bytes) {
+        length @ 0..4 => Err(Error::ProtocolBug(format!(
+            "message length {length} is shorter than its own 4-byte length field"
+        ))),
+        length if length > max_length => Err(Error::ProtocolBug(format!(
+            "message length {length} exceeds the limit of {max_length}"
+        ))),
+        length => Ok((length - 4) as usize),
     }
 }

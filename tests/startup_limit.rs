@@ -6,7 +6,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use zero_postgres::state::connection::MAX_STARTUP_MESSAGE_LENGTH;
+use zero_postgres::consts::MAX_STARTUP_MESSAGE_LENGTH;
 use zero_postgres::{Error, Opts};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -91,7 +91,7 @@ enum Expected {
 }
 
 fn length_cases() -> Result<[(u32, Expected); 6], Box<dyn std::error::Error>> {
-    let limit = u32::try_from(MAX_STARTUP_MESSAGE_LENGTH)?;
+    let limit = MAX_STARTUP_MESSAGE_LENGTH;
     let exceeds = |length: u32| {
         Expected::ProtocolBug(format!(
             "message length {length} exceeds the limit of {MAX_STARTUP_MESSAGE_LENGTH}"

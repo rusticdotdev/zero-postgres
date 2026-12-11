@@ -24,6 +24,7 @@ mod tls;
 mod type_registry;
 
 // pub
+pub mod consts;
 pub mod conversion;
 pub mod handler;
 pub mod protocol;

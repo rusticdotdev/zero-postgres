@@ -15,7 +15,8 @@ use compio::net::UnixStream;
 use compio::tls::TlsStream;
 
 use crate::buffer_set::BufferSet;
-use crate::error::{Error, Result};
+use crate::error::Result;
+use crate::protocol::backend::payload_length;
 
 const READ_BUF_CAPACITY: usize = 8192;
 
@@ -184,7 +185,7 @@ impl Stream {
     pub async fn read_message(
         &mut self,
         buffer_set: &mut crate::buffer_set::BufferSet,
-        max_length: Option<usize>,
+        max_length: Option<u32>,
     ) -> crate::error::Result<()> {
         // Read 5-byte header from buffer
         self.ensure(5).await?;
@@ -194,7 +195,7 @@ impl Stream {
             .ok_or_else(|| {
                 crate::error::Error::ProtocolBug("protocol: header shorter than 5 bytes".into())
             })?;
-        let payload_len = payload_length(*len_bytes, max_length)?;
+        let payload_len = payload_length(buffer_set.type_byte, *len_bytes, max_length)?;
         self.read_pos += 5;
 
         if payload_len == 0 {
@@ -432,19 +433,6 @@ fn send_all<S: AsyncWrite + 'static>(
     Box::pin(async move { socket.write_all(buffer).await })
 }
 
-fn payload_length(length_bytes: [u8; 4], max_length: Option<usize>) -> Result<usize> {
-    let length = u32::from_be_bytes(length_bytes) as usize;
-    match max_length {
-        _ if length < 4 => Err(Error::ProtocolBug(format!(
-            "message length {length} is shorter than its own 4-byte length field"
-        ))),
-        Some(max_length) if length > max_length => Err(Error::ProtocolBug(format!(
-            "message length {length} exceeds the limit of {max_length}"
-        ))),
-        _ => Ok(length - 4),
-    }
-}
-
 #[cfg(feature = "compio-tls")]
 async fn read_tls_message_while_writing(
     tls: &mut TlsStream<TcpStream>,
@@ -514,10 +502,11 @@ async fn read_tls_message<R: futures_util::AsyncRead + Unpin>(
     while read_buf.len() - *read_pos < 5 {
         fill_tls_buf(reader, read_buf, read_pos).await?;
     }
-    let [header_type_byte, length_bytes @ ..] = *read_buf[*read_pos..]
-        .first_chunk::<5>()
-        .ok_or_else(|| Error::ProtocolBug("protocol: header shorter than 5 bytes".into()))?;
-    let payload_len = payload_length(length_bytes, None)?;
+    let [header_type_byte, length_bytes @ ..] =
+        *read_buf[*read_pos..].first_chunk::<5>().ok_or_else(|| {
+            crate::error::Error::ProtocolBug("protocol: header shorter than 5 bytes".into())
+        })?;
+    let payload_len = payload_length(header_type_byte, length_bytes, None)?;
     *type_byte = header_type_byte;
     *read_pos += 5;
 

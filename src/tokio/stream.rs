@@ -9,7 +9,8 @@ use tokio::net::UnixStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::buffer_set::BufferSet;
-use crate::error::{Error, Result};
+use crate::error::Result;
+use crate::protocol::backend::payload_length;
 
 pub enum Stream {
     Tcp(BufReader<TcpStream>),
@@ -90,7 +91,7 @@ impl Stream {
     pub async fn read_message(
         &mut self,
         buffer_set: &mut BufferSet,
-        max_length: Option<usize>,
+        max_length: Option<u32>,
     ) -> Result<()> {
         let BufferSet {
             read_buffer,
@@ -168,27 +169,13 @@ async fn read_message<R: AsyncRead + Unpin>(
     reader: &mut R,
     type_byte: &mut u8,
     read_buffer: &mut Vec<u8>,
-    max_length: Option<usize>,
+    max_length: Option<u32>,
 ) -> Result<()> {
     *type_byte = reader.read_u8().await?;
 
     let mut length_bytes = [0u8; 4];
     reader.read_exact(&mut length_bytes).await?;
-    let length = u32::from_be_bytes(length_bytes) as usize;
-    if length < 4 {
-        return Err(Error::ProtocolBug(format!(
-            "message length {length} is shorter than its own 4-byte length field"
-        )));
-    }
-    if let Some(max_length) = max_length
-        && length > max_length
-    {
-        return Err(Error::ProtocolBug(format!(
-            "message length {length} exceeds the limit of {max_length}"
-        )));
-    }
-
-    let payload_len = length - 4;
+    let payload_len = payload_length(*type_byte, length_bytes, max_length)?;
     read_buffer.clear();
     read_buffer.resize(payload_len, 0);
     reader.read_exact(read_buffer).await?;
