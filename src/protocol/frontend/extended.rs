@@ -12,11 +12,18 @@ use crate::protocol::types::{FormatCode, Oid};
 /// - `param_oids`: Parameter type OIDs (0 = let server infer)
 pub fn write_parse(buf: &mut Vec<u8>, name: &str, query: &str, param_oids: &[Oid]) -> Result<()> {
     super::reject_nul_byte(query, "query")?;
+    let Ok(param_count) = u16::try_from(param_oids.len()) else {
+        return Err(Error::InvalidUsage(format!(
+            "{} parameters exceed the protocol limit of {}",
+            param_oids.len(),
+            u16::MAX
+        )));
+    };
     log::debug!("PARSE {query}");
     let mut msg = MessageBuilder::new(buf, super::msg_type::PARSE);
     msg.write_cstr(name);
     msg.write_cstr(query);
-    msg.write_i16(param_oids.len() as i16);
+    msg.write_u16(param_count);
     for &oid in param_oids {
         msg.write_i32(oid as i32);
     }
@@ -51,6 +58,13 @@ pub fn write_bind<P: ToParams + ?Sized>(
             target_oids.len()
         )));
     }
+    let Ok(param_count) = u16::try_from(params.param_count()) else {
+        return Err(Error::InvalidUsage(format!(
+            "{} parameters exceed the protocol limit of {}",
+            params.param_count(),
+            u16::MAX
+        )));
+    };
     log::debug!(
         "BIND {} {}",
         if statement_name.is_empty() {
@@ -71,14 +85,13 @@ pub fn write_bind<P: ToParams + ?Sized>(
     msg.write_cstr(statement_name);
 
     // Parameter format codes: one per parameter
-    let param_count = params.param_count();
-    msg.write_i16(param_count as i16);
+    msg.write_u16(param_count);
     for &oid in target_oids {
         msg.write_i16(types.preferred_format(oid) as i16);
     }
 
     // Parameter values (count + length-prefixed data)
-    msg.write_i16(param_count as i16);
+    msg.write_u16(param_count);
     params.encode(target_oids, msg.buf(), types)?;
 
     // Result format codes: 1 code that applies to all columns (binary)
