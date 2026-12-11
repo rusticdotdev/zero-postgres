@@ -3,7 +3,8 @@
 use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
+use crate::protocol::backend::protocol_bug;
 use crate::protocol::codec::read_cstr;
 use crate::protocol::types::{FormatCode, Oid};
 
@@ -75,17 +76,16 @@ pub struct RowDescription<'a> {
 impl<'a> RowDescription<'a> {
     /// Parse a RowDescription message from payload bytes.
     pub fn parse(payload: &'a [u8]) -> Result<Self> {
-        let (num_fields, mut data) = U16BE::ref_from_prefix(payload).map_err(|_unhelpful_err| {
-            Error::ProtocolBug("RowDescription: missing field count".into())
-        })?;
+        let Ok((num_fields, mut data)) = U16BE::ref_from_prefix(payload) else {
+            return protocol_bug("RowDescription: missing field count");
+        };
         let mut fields = Vec::with_capacity(usize::from(num_fields.get()));
 
         for _ in 0..num_fields.get() {
             let (name, rest) = read_cstr(data)?;
-            let (tail, rest) =
-                FieldDescriptionTail::ref_from_prefix(rest).map_err(|_unhelpful_err| {
-                    Error::ProtocolBug("RowDescription: truncated field description".into())
-                })?;
+            let Ok((tail, rest)) = FieldDescriptionTail::ref_from_prefix(rest) else {
+                return protocol_bug("RowDescription: truncated field description");
+            };
 
             fields.push(FieldDescription { name, tail });
 
@@ -136,8 +136,9 @@ pub struct DataRow<'a> {
 impl<'a> DataRow<'a> {
     /// Parse a DataRow message from payload bytes.
     pub fn parse(payload: &'a [u8]) -> Result<Self> {
-        let (head, columns_data) = DataRowHead::ref_from_prefix(payload)
-            .map_err(|_unhelpful_err| Error::ProtocolBug("DataRow: missing column count".into()))?;
+        let Ok((head, columns_data)) = DataRowHead::ref_from_prefix(payload) else {
+            return protocol_bug("DataRow: missing column count");
+        };
 
         Ok(Self {
             num_columns: head.num_columns.get(),
@@ -266,6 +267,7 @@ impl EmptyQueryResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
 
     fn rows_affected(tag: &str) -> Option<u64> {
         CommandComplete { tag }.rows_affected()

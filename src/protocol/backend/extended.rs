@@ -2,7 +2,8 @@
 
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
+use crate::protocol::backend::protocol_bug;
 use crate::protocol::types::Oid;
 use zerocopy::byteorder::big_endian::{U16 as U16BE, U32 as U32BE};
 
@@ -79,15 +80,14 @@ pub struct ParameterDescription {
 impl ParameterDescription {
     /// Parse a ParameterDescription message from payload bytes.
     pub fn parse(payload: &[u8]) -> Result<Self> {
-        let (head, rest) =
-            ParameterDescriptionHead::ref_from_prefix(payload).map_err(|_unhelpful_err| {
-                Error::ProtocolBug("ParameterDescription: missing parameter count".into())
-            })?;
-        let (oids, _) =
+        let Ok((head, rest)) = ParameterDescriptionHead::ref_from_prefix(payload) else {
+            return protocol_bug("ParameterDescription: missing parameter count");
+        };
+        let Ok((oids, _)) =
             <[U32BE]>::ref_from_prefix_with_elems(rest, usize::from(head.num_params.get()))
-                .map_err(|_unhelpful_err| {
-                    Error::ProtocolBug("ParameterDescription: truncated parameter OIDs".into())
-                })?;
+        else {
+            return protocol_bug("ParameterDescription: truncated parameter OIDs");
+        };
 
         Ok(Self {
             param_oids: oids.iter().map(|oid| oid.get()).collect(),
@@ -118,6 +118,7 @@ impl ParameterDescription {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
 
     fn assert_protocol_bug<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
         assert!(

@@ -147,3 +147,9 @@ pub(crate) fn payload_length(
         length => Ok((length - 4) as usize),
     }
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn protocol_bug<T>(message: &str) -> Result<T> {
+    Err(Error::ProtocolBug(message.into()))
+}
