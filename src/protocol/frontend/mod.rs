@@ -20,8 +20,8 @@ pub use extended::{
 pub use simple::write_query;
 pub use startup::{write_cancel_request, write_ssl_request, write_startup, write_terminate};
 
-pub(crate) fn contains_nul_byte(value: &str) -> bool {
-    memchr::memchr(0, value.as_bytes()).is_some()
+pub(crate) fn contains_nul_byte(value: impl AsRef<[u8]>) -> bool {
+    memchr::memchr(0, value.as_ref()).is_some()
 }
 
 pub(crate) fn reject_nul_byte(value: &str, field: &str) -> crate::error::Result<()> {
@@ -33,7 +33,10 @@ pub(crate) fn reject_nul_byte(value: &str, field: &str) -> crate::error::Result<
     Ok(())
 }
 
-pub(crate) fn reject_nul_byte_in_opts(value: &str, field: &str) -> crate::error::Result<()> {
+pub(crate) fn reject_nul_byte_in_opts(
+    value: impl AsRef<[u8]>,
+    field: &str,
+) -> crate::error::Result<()> {
     if contains_nul_byte(value) {
         return Err(crate::error::Error::InvalidOpts(format!(
             "NUL byte in {field}"

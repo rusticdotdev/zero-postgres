@@ -226,6 +226,10 @@ impl<'a> MessageBuilder<'a> {
         write_cstr(self.buf, s);
     }
 
+    pub fn write_cstring(&mut self, s: &[u8]) {
+        write_cstring(self.buf, s);
+    }
+
     /// Finish building the message and fill in the length field.
     pub fn finish(self) {
         let len = (self.buf.len() - self.start) as u32;

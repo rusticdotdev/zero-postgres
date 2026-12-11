@@ -39,10 +39,10 @@ struct TlsServer {
 }
 
 impl TlsServer {
-    fn start() -> Self {
+    fn start(name: &str) -> Self {
         let bin_dir = postgres_bin_dir();
         let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("tls-server-{}", std::process::id()));
+            .join(format!("{name}-server-{}", std::process::id()));
         if directory.exists() {
             fs::remove_dir_all(&directory).unwrap();
         }
@@ -328,7 +328,7 @@ const PIPELINE_DRIVERS: [(&str, fn(Opts) -> Result<PipelineResults, Error>); 3] 
 
 #[test]
 fn tls_modes_and_pipeline_against_tls_server() {
-    let server = TlsServer::start();
+    let server = TlsServer::start("tls");
     let mut accepted = vec![(TlsMode::Insecure, None), (TlsMode::ChannelBinding, None)];
     let mut rejected = vec![
         (TlsMode::Pki, None, CertificateError::UnknownIssuer),
@@ -378,5 +378,30 @@ fn tls_modes_and_pipeline_against_tls_server() {
             assert_eq!(rows.len(), 1, "{driver}");
             assert_eq!(rows[0].0, expected, "{driver}");
         }
+    }
+}
+
+#[test]
+fn scram_password_is_saslprep_normalized() {
+    let server = TlsServer::start("scram");
+    let mut conn = zero_postgres::sync::Conn::new(server.opts(TlsMode::Insecure, None)).unwrap();
+    conn.query_drop("CREATE ROLE saslprep LOGIN PASSWORD 'pass\u{00A0}word'")
+        .unwrap();
+    for (driver, connect) in DRIVERS {
+        for password in ["pass\u{00A0}word", "pass word"] {
+            let mut opts = server.opts(TlsMode::Insecure, None);
+            opts.user = "saslprep".to_string();
+            opts.password = Some(password.into());
+            let result = connect(opts);
+            assert!(result.is_ok(), "{driver} {password:?}: {result:?}");
+        }
+        let mut opts = server.opts(TlsMode::Insecure, None);
+        opts.user = "saslprep".to_string();
+        opts.password = Some("password".into());
+        let result = connect(opts);
+        assert!(
+            matches!(&result, Err(Error::Server(_))),
+            "{driver}: {result:?}"
+        );
     }
 }

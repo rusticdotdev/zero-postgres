@@ -100,10 +100,10 @@ pub struct Opts {
     ///
     /// Default: `None`
     #[debug("{}", if password.is_some() { "Some(***)" } else { "None" })]
-    pub password: Option<String>,
+    pub password: Option<Vec<u8>>,
 
     #[debug("{}", if password_fn.is_some() { "Some(..)" } else { "None" })]
-    pub password_fn: Option<Arc<dyn Fn() -> Result<String, Error> + Send + Sync>>,
+    pub password_fn: Option<Arc<dyn Fn() -> Result<Vec<u8>, Error> + Send + Sync>>,
 
     #[debug("{}", if oauth_bearer_token_fn.is_some() { "Some(..)" } else { "None" })]
     pub oauth_bearer_token_fn:
@@ -186,7 +186,7 @@ pub struct Opts {
 }
 
 impl Opts {
-    pub(crate) fn get_password(&self) -> Result<Option<Cow<'_, str>>, Error> {
+    pub(crate) fn get_password(&self) -> Result<Option<Cow<'_, [u8]>>, Error> {
         if let Some(password_fn) = &self.password_fn {
             return password_fn().map(|password| Some(Cow::Owned(password)));
         }
@@ -288,7 +288,9 @@ impl TryFrom<&Url> for Opts {
             host: url.host_str().unwrap_or("localhost").to_string(),
             port: url.port().unwrap_or(5432),
             user: percent_decode(url.username())?,
-            password: url.password().map(percent_decode).transpose()?,
+            password: url
+                .password()
+                .map(|password| percent_encoding::percent_decode_str(password).collect()),
             database: match url.path().strip_prefix('/') {
                 Some(s) if !s.is_empty() => Some(percent_decode(s)?),
                 _ => None,
@@ -403,28 +405,34 @@ mod tests {
     fn decodes_encoded_credentials_and_database() {
         let opts = Opts::try_from("postgres://al%40ice:p%40ss%2Fw%3Frd@localhost/my%20db").unwrap();
         assert_eq!(opts.user.as_str(), "al@ice");
-        assert_eq!(opts.password.as_deref(), Some("p@ss/w?rd"));
+        assert_eq!(opts.password.as_deref(), Some(b"p@ss/w?rd".as_slice()));
         assert_eq!(opts.database.as_deref(), Some("my db"));
     }
 
     #[test]
     fn decodes_raw_at_sign_in_password() {
         let opts = Opts::try_from("postgres://alice:p@ss@localhost/db").unwrap();
-        assert_eq!(opts.password.as_deref(), Some("p@ss"));
+        assert_eq!(opts.password.as_deref(), Some(b"p@ss".as_slice()));
         assert_eq!(opts.host, "localhost");
+    }
+
+    #[test]
+    fn decodes_non_utf8_password() {
+        let opts = Opts::try_from("postgres://alice:pass%A0word@localhost/db").unwrap();
+        assert_eq!(opts.password.as_deref(), Some(b"pass\xA0word".as_slice()));
     }
 
     #[test]
     fn keeps_plain_values() {
         let opts = Opts::try_from("postgres://alice:secret@localhost/db").unwrap();
         assert_eq!(opts.user.as_str(), "alice");
-        assert_eq!(opts.password.as_deref(), Some("secret"));
+        assert_eq!(opts.password.as_deref(), Some(b"secret".as_slice()));
         assert_eq!(opts.database.as_deref(), Some("db"));
     }
 
     #[test]
     fn rejects_invalid_utf8() {
-        Opts::try_from("postgres://alice:%FF@localhost/db").unwrap_err();
+        Opts::try_from("postgres://%FF:secret@localhost/db").unwrap_err();
     }
 
     #[test]

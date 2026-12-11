@@ -196,7 +196,7 @@ impl<'a> ConnectionStateMachine<'a> {
         write_startup(write_buffer, params)
     }
 
-    fn required_password(&self) -> Result<Cow<'_, str>> {
+    fn required_password(&self) -> Result<Cow<'_, [u8]>> {
         self.options
             .get_password()
             .map_err(|error| {
@@ -1392,7 +1392,7 @@ mod tests {
             &auth_payload(5, &salt),
         )
         .unwrap();
-        let mut expected = md5_password(b"alice", "dynamic", &salt).into_bytes();
+        let mut expected = md5_password(b"alice", b"dynamic", &salt).into_bytes();
         expected.push(0);
         assert_eq!(md5_buffer_set.write_buffer, password_message(&expected));
     }
@@ -1404,7 +1404,7 @@ mod tests {
         let options = Opts {
             password_fn: Some(Arc::new(move || {
                 let call = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(format!("pw{call}"))
+                Ok(format!("pw{call}").into_bytes())
             })),
             ..Opts::default()
         };
@@ -1471,7 +1471,7 @@ mod tests {
     #[test]
     fn password_fn_may_return_empty_password() {
         let options = Opts {
-            password_fn: Some(Arc::new(|| Ok(String::new()))),
+            password_fn: Some(Arc::new(|| Ok(Vec::new()))),
             ..Opts::default()
         };
         let mut machine = auth_machine(&options);

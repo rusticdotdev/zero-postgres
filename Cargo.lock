@@ -3097,6 +3097,7 @@ dependencies = [
  "simdutf8",
  "smallvec",
  "socket2",
+ "stringprep",
  "thiserror",
  "time",
  "tokio",

@@ -84,6 +84,7 @@ futures-rustls = { version = "0.26", default-features = false, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["io"], optional = true }
 smallvec = "1.16.6"
 arrayvec = "0.7.8"
+stringprep = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
