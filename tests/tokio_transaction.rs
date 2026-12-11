@@ -97,7 +97,7 @@ async fn transaction_implicit_commit_on_ok() -> Result<(), Error> {
     // Return Ok without explicit commit - should auto-commit
     conn.transaction(async |conn, _tx| {
         conn.exec_drop(sql.as_str(), (42,)).await?;
-        Ok(())
+        Ok::<_, Error>(())
     })
     .await?;
 
@@ -138,7 +138,7 @@ async fn transaction_implicit_commit_with_return_value() -> Result<(), Error> {
     let result: i32 = conn
         .transaction(async |conn, _tx| {
             conn.exec_drop(sql.as_str(), (42,)).await?;
-            Ok(123)
+            Ok::<_, Error>(123)
         })
         .await?;
 
@@ -158,7 +158,7 @@ async fn transaction_implicit_commit_multiple_inserts() -> Result<(), Error> {
         for i in 1..=5 {
             conn.exec_drop(sql.as_str(), (i,)).await?;
         }
-        Ok(())
+        Ok::<_, Error>(())
     })
     .await?;
 
@@ -199,14 +199,14 @@ async fn transaction_connection_usable_after_implicit_commit() -> Result<(), Err
     // First transaction with implicit commit
     conn.transaction(async |conn, _tx| {
         conn.exec_drop(sql.as_str(), (1,)).await?;
-        Ok(())
+        Ok::<_, Error>(())
     })
     .await?;
 
     // Connection should be usable for another transaction
     conn.transaction(async |conn, _tx| {
         conn.exec_drop(sql.as_str(), (2,)).await?;
-        Ok(())
+        Ok::<_, Error>(())
     })
     .await?;
 
@@ -232,7 +232,7 @@ async fn transaction_connection_usable_after_implicit_rollback() -> Result<(), E
     // Connection should be usable for another transaction
     conn.transaction(async |conn, _tx| {
         conn.exec_drop(sql.as_str(), (2,)).await?;
-        Ok(())
+        Ok::<_, Error>(())
     })
     .await?;
 
@@ -247,7 +247,7 @@ async fn transaction_not_in_transaction_after_implicit_commit() -> Result<(), Er
 
     conn.transaction(async |conn, _tx| {
         assert!(conn.in_transaction());
-        Ok(())
+        Ok::<_, Error>(())
     })
     .await?;
 
@@ -284,7 +284,7 @@ async fn catch_unwind<F: Future>(future: F) -> std::thread::Result<F::Output> {
 async fn transaction_closure_panic_marks_connection_broken() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    let panicked = catch_unwind(conn.transaction::<_, ()>(async |conn, _tx| {
+    let panicked = catch_unwind(conn.transaction::<_, (), Error>(async |conn, _tx| {
         conn.query_drop("SELECT 1").await?;
         panic!("intentional panic");
     }))
@@ -306,7 +306,7 @@ async fn transaction_cancelled_in_closure_marks_connection_broken() -> Result<()
         conn.transaction(async |conn, _tx| {
             conn.query_drop("SELECT 1").await?;
             std::future::pending::<()>().await;
-            Ok(())
+            Ok::<_, Error>(())
         }),
     )
     .await;

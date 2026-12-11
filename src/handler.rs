@@ -278,18 +278,18 @@ impl<T, F, E> SimpleHandler for ForEachHandler<T, F>
 where
     T: for<'a> FromRow<'a>,
     F: FnMut(T) -> Result<(), E>,
-    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    E: From<Error>,
 {
-    type Error = Error;
+    type Error = E;
 
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<(), Error> {
-        let typed_row = T::from_row_text(cols.fields(), row, types)?;
-        (self.f)(typed_row).map_err(|error| Error::UserClosure(error.into()))
+    ) -> Result<(), E> {
+        let typed_row = T::from_row_text(cols.fields(), row, types).map_err(Error::from)?;
+        (self.f)(typed_row)
     }
 }
 
@@ -297,18 +297,18 @@ impl<T, F, E> ExtendedHandler for ForEachHandler<T, F>
 where
     T: for<'a> FromRow<'a>,
     F: FnMut(T) -> Result<(), E>,
-    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    E: From<Error>,
 {
-    type Error = Error;
+    type Error = E;
 
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         types: &TypeRegistry,
-    ) -> Result<(), Error> {
-        let typed_row = T::from_row_binary(cols.fields(), row, types)?;
-        (self.f)(typed_row).map_err(|error| Error::UserClosure(error.into()))
+    ) -> Result<(), E> {
+        let typed_row = T::from_row_binary(cols.fields(), row, types).map_err(Error::from)?;
+        (self.f)(typed_row)
     }
 }
 
@@ -341,18 +341,18 @@ impl<Row, F, E> ExtendedHandler for ForEachRefHandler<Row, F>
 where
     Row: for<'a> crate::conversion::ref_row::RefFromRow<'a>,
     F: for<'a> FnMut(&'a Row) -> Result<(), E>,
-    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    E: From<Error>,
 {
-    type Error = Error;
+    type Error = E;
 
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
         _types: &TypeRegistry,
-    ) -> Result<(), Error> {
-        let parsed = Row::ref_from_row_binary(cols.fields(), row)?;
-        (self.f)(parsed).map_err(|error| Error::UserClosure(error.into()))
+    ) -> Result<(), E> {
+        let parsed = Row::ref_from_row_binary(cols.fields(), row).map_err(Error::from)?;
+        (self.f)(parsed)
     }
 }
 

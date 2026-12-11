@@ -60,18 +60,20 @@ async fn bind_nul_byte_rejection_leaves_connection_usable() -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 enum UserError {
     #[error("stopped at row {0}")]
     Stop(i32),
+    #[error(transparent)]
+    Library(#[from] Error),
 }
 
-fn closure_stopped_at<T>(result: &std::result::Result<T, Error>, row: i32) -> bool {
-    matches!(result, Err(Error::UserClosure(source)) if source.downcast_ref::<UserError>() == Some(&UserError::Stop(row)))
+fn closure_stopped_at<T>(result: &std::result::Result<T, UserError>, row: i32) -> bool {
+    matches!(result, Err(UserError::Stop(stopped_at)) if *stopped_at == row)
 }
 
 fn closure_returned_protocol_bug<T>(result: &std::result::Result<T, Error>) -> bool {
-    matches!(result, Err(Error::UserClosure(source)) if matches!(source.downcast_ref::<Error>(), Some(Error::ProtocolBug(message)) if message == "from closure"))
+    matches!(result, Err(Error::ProtocolBug(message)) if message == "from closure")
 }
 
 struct ProtocolBugHandler;
@@ -168,7 +170,7 @@ async fn handler_error_does_not_hide_fatal_server_error() -> Result<()> {
         )
         .await;
     assert!(
-        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        matches!(&result, Err(UserError::Library(Error::Server(server))) if server.sqlstate_code() == "57P01"),
         "{result:?}"
     );
     assert!(conn.is_broken());
@@ -200,7 +202,7 @@ async fn pipeline_read_handler_error_keeps_connection_usable() -> Result<()> {
             assert!(!p.is_aborted());
 
             let rest: Vec<(i32,)> = p.read_collect().await?;
-            Ok((user_error, protocol_bug, rest))
+            Ok::<_, Error>((user_error, protocol_bug, rest))
         })
         .await?;
 
@@ -232,7 +234,7 @@ async fn unnamed_portal_handler_error_keeps_connection_usable() -> Result<()> {
             let has_more = portal.exec(0, &mut handler).await?;
             assert!(!has_more);
             assert_eq!(handler.into_rows(), [(5,)]);
-            Ok((user_error, protocol_bug))
+            Ok::<_, Error>((user_error, protocol_bug))
         })
         .await?;
 

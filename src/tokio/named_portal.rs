@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use crate::conversion::FromRow;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
 use crate::state::extended::{ExecutePortalStateMachine, SyncStateMachine};
 use crate::state::merge_handler_error;
@@ -100,11 +100,11 @@ impl<'tx> NamedPortal<'tx> {
         conn: &mut Conn,
         max_rows: u32,
         f: F,
-    ) -> Result<()>
+    ) -> std::result::Result<(), E>
     where
         T: for<'a> FromRow<'a>,
         F: FnMut(T) -> std::result::Result<(), E>,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: From<Error>,
     {
         let mut handler = ForEachHandler::<T, F>::new(f);
         self.exec(conn, max_rows, &mut handler).await

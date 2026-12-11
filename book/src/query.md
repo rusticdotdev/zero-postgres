@@ -13,7 +13,7 @@ impl Conn {
     fn query_drop(&mut self, sql: &str) -> Result<Option<u64>>;
     fn query_first<Row>(&mut self, sql: &str) -> Result<Option<Row>>;
     fn query_collect<Row>(&mut self, sql: &str) -> Result<Vec<Row>>;
-    fn query_foreach<Row, F, E>(&mut self, sql: &str, f: F) -> Result<()>;
+    fn query_foreach<Row, F, E>(&mut self, sql: &str, f: F) -> Result<(), E>;
 }
 ```
 
@@ -56,9 +56,9 @@ impl Conn {
     fn exec_drop<S, P>(&mut self, statement: S, params: P) -> Result<Option<u64>>;
     fn exec_first<Row, S, P>(&mut self, statement: S, params: P) -> Result<Option<Row>>;
     fn exec_collect<Row, S, P>(&mut self, statement: S, params: P) -> Result<Vec<Row>>;
-    fn exec_foreach<Row, S, P, F, E>(&mut self, statement: S, params: P, f: F) -> Result<()>;
+    fn exec_foreach<Row, S, P, F, E>(&mut self, statement: S, params: P, f: F) -> Result<(), E>;
     fn exec_batch<S, P>(&mut self, statement: S, params_list: &[P]) -> Result<()>;
-    fn exec_portal<S, P, F, T>(&mut self, statement: S, params: P, f: F) -> Result<T>;
+    fn exec_portal<S, P, F, T, E>(&mut self, statement: S, params: P, f: F) -> Result<T, E>;
     fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()>;
 }
 

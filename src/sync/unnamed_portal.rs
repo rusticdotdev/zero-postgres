@@ -36,11 +36,11 @@ impl<'a> UnnamedPortal<'a> {
     ///
     /// Returns `Ok(true)` if more rows available (PortalSuspended received).
     /// Returns `Ok(false)` if all rows fetched (CommandComplete received).
-    pub fn exec_foreach<T, F, E>(&mut self, max_rows: u32, f: F) -> Result<bool, Error>
+    pub fn exec_foreach<T, F, E>(&mut self, max_rows: u32, f: F) -> Result<bool, E>
     where
         T: for<'b> FromRow<'b>,
         F: FnMut(T) -> Result<(), E>,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: From<Error>,
     {
         let mut handler = ForEachHandler::<T, F>::new(f);
         self.exec(max_rows, &mut handler)

@@ -87,7 +87,7 @@ fn transaction_implicit_commit_on_ok() -> Result<(), Error> {
     // Return Ok without explicit commit - should auto-commit
     conn.transaction(|conn, _tx| {
         conn.exec_drop(sql.as_str(), (42,))?;
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     // Data should be committed
@@ -124,7 +124,7 @@ fn transaction_implicit_commit_with_return_value() -> Result<(), Error> {
     // Return Ok with a value without explicit commit
     let result: i32 = conn.transaction(|conn, _tx| {
         conn.exec_drop(sql.as_str(), (42,))?;
-        Ok(123)
+        Ok::<_, Error>(123)
     })?;
 
     assert_eq!(result, 123);
@@ -143,7 +143,7 @@ fn transaction_implicit_commit_multiple_inserts() -> Result<(), Error> {
         for i in 1..=5 {
             conn.exec_drop(sql.as_str(), (i,))?;
         }
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     assert_eq!(table.count(&mut conn)?, 5);
@@ -181,13 +181,13 @@ fn transaction_connection_usable_after_implicit_commit() -> Result<(), Error> {
     // First transaction with implicit commit
     conn.transaction(|conn, _tx| {
         conn.exec_drop(sql.as_str(), (1,))?;
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     // Connection should be usable for another transaction
     conn.transaction(|conn, _tx| {
         conn.exec_drop(sql.as_str(), (2,))?;
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     assert_eq!(table.count(&mut conn)?, 2);
@@ -210,7 +210,7 @@ fn transaction_connection_usable_after_implicit_rollback() -> Result<(), Error> 
     // Connection should be usable for another transaction
     conn.transaction(|conn, _tx| {
         conn.exec_drop(sql.as_str(), (2,))?;
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     assert_eq!(table.count(&mut conn)?, 1);
@@ -224,7 +224,7 @@ fn transaction_not_in_transaction_after_implicit_commit() -> Result<(), Error> {
 
     conn.transaction(|conn, _tx| {
         assert!(conn.in_transaction());
-        Ok(())
+        Ok::<_, Error>(())
     })?;
 
     assert!(!conn.in_transaction());
@@ -248,7 +248,7 @@ fn transaction_closure_panic_marks_connection_broken() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        conn.transaction::<_, ()>(|conn, _tx| {
+        conn.transaction::<_, (), Error>(|conn, _tx| {
             conn.query_drop("SELECT 1")?;
             panic!("intentional panic");
         })

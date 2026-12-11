@@ -4,6 +4,7 @@
 //!   DATABASE_URL=postgres://user:pass@localhost/test cargo run --example bench_zero_sync
 
 use std::env;
+use zero_postgres::Error;
 use zero_postgres::sync::Conn;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -64,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     p.read_drop()?;
                 }
 
-                Ok(())
+                Ok::<_, Error>(())
             })?;
         }
 

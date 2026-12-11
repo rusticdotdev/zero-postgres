@@ -7,6 +7,7 @@
 //!   DATABASE_URL=postgres://user:pass@localhost/mydb cargo run --example pipeline
 
 use std::env;
+use zero_postgres::Error;
 use zero_postgres::sync::Conn;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -58,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let inactive: Vec<(i32, String)> = p.read_collect()?;
             let count: Vec<(i64,)> = p.read_collect()?;
 
-            Ok((active, inactive, count))
+            Ok::<_, Error>((active, inactive, count))
         })?;
 
         println!("Active users:");
@@ -91,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let alice: Option<(String,)> = p.read_first()?;
             let bob: Option<(String,)> = p.read_first()?;
 
-            Ok((names, alice, bob))
+            Ok::<_, Error>((names, alice, bob))
         })?;
 
         println!(
@@ -121,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let active_count: Option<(i64,)> = p.read_first()?;
             p.read_drop()?;
 
-            Ok((all, active_count))
+            Ok::<_, Error>((all, active_count))
         })?;
 
         println!("All users (id > 0): {} rows", all.len());

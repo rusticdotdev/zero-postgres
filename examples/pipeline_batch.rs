@@ -8,6 +8,7 @@
 
 use std::env;
 use std::time::Instant;
+use zero_postgres::Error;
 use zero_postgres::sync::Conn;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -62,7 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ids.push(id);
                 }
             }
-            Ok(ids)
+            Ok::<_, Error>(ids)
         })?;
 
         println!(
@@ -99,7 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     updated += 1;
                 }
             }
-            Ok(updated)
+            Ok::<_, Error>(updated)
         })?;
 
         println!("Updated {} products", updated);
@@ -138,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.read_drop()?;
             let count: Option<(i64,)> = p.read_first()?;
 
-            Ok((id1, id2, expensive, count))
+            Ok::<_, Error>((id1, id2, expensive, count))
         })?;
 
         println!(
@@ -190,7 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for _ in 1..=50 {
                 p.read_drop()?;
             }
-            Ok(())
+            Ok::<_, Error>(())
         })?;
     }
     let pipeline_time = start4.elapsed();

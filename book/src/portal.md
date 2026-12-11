@@ -48,7 +48,7 @@ conn.exec_portal(&stmt, (), |portal| {
             break;
         }
     }
-    Ok(())
+    Ok::<_, Error>(())
 })?;
 ```
 
@@ -62,7 +62,7 @@ conn.exec_portal(&stmt, (), |portal| {
     })? {
         // continues until all rows processed
     }
-    Ok(())
+    Ok::<_, Error>(())
 })?;
 ```
 

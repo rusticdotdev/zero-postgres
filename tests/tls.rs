@@ -242,7 +242,7 @@ fn pipeline_large_results_sync(opts: Opts) -> Result<PipelineResults, Error> {
         for _ in 0..PIPELINE_STATEMENT_COUNT {
             values.push(p.read_collect()?);
         }
-        Ok(values)
+        Ok::<_, Error>(values)
     })?;
     let rows: Vec<(bool,)> = conn.query_collect(SSL_QUERY)?;
     Ok((values, rows[0].0))
@@ -264,7 +264,7 @@ fn pipeline_large_results_tokio(opts: Opts) -> Result<PipelineResults, Error> {
                 for _ in 0..PIPELINE_STATEMENT_COUNT {
                     values.push(p.read_collect().await?);
                 }
-                Ok(values)
+                Ok::<_, Error>(values)
             })
             .await?;
         let rows: Vec<(bool,)> = conn.query_collect(SSL_QUERY).await?;
@@ -285,7 +285,7 @@ fn pipeline_large_results_compio(opts: Opts) -> Result<PipelineResults, Error> {
                 for _ in 0..PIPELINE_STATEMENT_COUNT {
                     values.push(p.read_collect().await?);
                 }
-                Ok(values)
+                Ok::<_, Error>(values)
             })
             .await?;
         let rows: Vec<(bool,)> = conn.query_collect(SSL_QUERY).await?;

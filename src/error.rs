@@ -287,9 +287,6 @@ pub enum Error {
     #[error("Server inconsistent: {0}")]
     ServerInconsistent(String),
 
-    #[error("User closure failed: {0}")]
-    UserClosure(Box<dyn std::error::Error + Send + Sync>),
-
     #[error("Network error: {0}")]
     Network(#[from] std::io::Error),
 
@@ -475,8 +472,7 @@ impl Error {
             | Error::Encode(_)
             | Error::Decode(_)
             | Error::PipelineAborted
-            | Error::ServerInconsistent(_)
-            | Error::UserClosure(_) => false,
+            | Error::ServerInconsistent(_) => false,
             Error::InvalidOpts(_)
             | Error::Network(_)
             | Error::Tls(_)

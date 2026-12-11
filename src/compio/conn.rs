@@ -554,10 +554,10 @@ impl Conn {
     }
 
     /// Execute a simple query and call a closure for each row.
-    pub async fn query_foreach<T, F, E>(&mut self, sql: &str, f: F) -> Result<()>
+    pub async fn query_foreach<T, F, E>(&mut self, sql: &str, f: F) -> std::result::Result<(), E>
     where
         T: for<'a> crate::conversion::FromRow<'a>,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: From<Error>,
         F: FnMut(T) -> std::result::Result<(), E>,
     {
         let mut handler = crate::handler::ForEachHandler::<T, F>::new(f);
@@ -718,12 +718,17 @@ impl Conn {
     }
 
     /// Execute a statement and call a closure for each row.
-    pub async fn exec_foreach<T, S, P, F, E>(&mut self, statement: S, params: P, f: F) -> Result<()>
+    pub async fn exec_foreach<T, S, P, F, E>(
+        &mut self,
+        statement: S,
+        params: P,
+        f: F,
+    ) -> std::result::Result<(), E>
     where
         T: for<'a> crate::conversion::FromRow<'a>,
         S: IntoStatement,
         P: ToParams,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: From<Error>,
         F: FnMut(T) -> std::result::Result<(), E>,
     {
         let mut handler = crate::handler::ForEachHandler::<T, F>::new(f);
@@ -834,34 +839,30 @@ impl Conn {
     // === Low-Level Extended Query Protocol ===
 
     /// Execute a statement with iterative row fetching using a portal.
-    pub async fn exec_portal<S: IntoStatement, P, F, T>(
+    pub async fn exec_portal<S: IntoStatement, P, F, T, E>(
         &mut self,
         statement: S,
         params: P,
         f: F,
-    ) -> Result<T>
+    ) -> std::result::Result<T, E>
     where
         P: ToParams,
-        F: AsyncFnOnce(&mut super::unnamed_portal::UnnamedPortal<'_>) -> Result<T>,
+        F: AsyncFnOnce(&mut super::unnamed_portal::UnnamedPortal<'_>) -> std::result::Result<T, E>,
+        E: From<Error>,
     {
-        let result = self.exec_portal_inner(statement, &params, f).await;
-        if let Err(e) = &result
-            && e.is_connection_broken()
-        {
-            self.is_broken = true;
-        }
-        result
+        self.exec_portal_inner(statement, &params, f).await
     }
 
-    async fn exec_portal_inner<S: IntoStatement, P, F, T>(
+    async fn exec_portal_inner<S: IntoStatement, P, F, T, E>(
         &mut self,
         statement: S,
         params: &P,
         f: F,
-    ) -> Result<T>
+    ) -> std::result::Result<T, E>
     where
         P: ToParams,
-        F: AsyncFnOnce(&mut super::unnamed_portal::UnnamedPortal<'_>) -> Result<T>,
+        F: AsyncFnOnce(&mut super::unnamed_portal::UnnamedPortal<'_>) -> std::result::Result<T, E>,
+        E: From<Error>,
     {
         // Create bind state machine for unnamed portal
         let mut state_machine = BindStateMachine::bind(
@@ -893,7 +894,7 @@ impl Conn {
         match (result, sync_result) {
             (Ok(v), Ok(())) => Ok(v),
             (Err(e), _) => Err(e),
-            (Ok(_), Err(e)) => Err(e),
+            (Ok(_), Err(e)) => Err(e.into()),
         }
     }
 
@@ -957,9 +958,10 @@ impl Conn {
     }
 
     /// Run a pipeline of batched queries.
-    pub async fn pipeline<'stmt, T, F>(&mut self, f: F) -> Result<T>
+    pub async fn pipeline<'stmt, T, F, E>(&mut self, f: F) -> std::result::Result<T, E>
     where
-        F: AsyncFnOnce(&mut super::pipeline::Pipeline<'_, 'stmt>) -> Result<T>,
+        F: AsyncFnOnce(&mut super::pipeline::Pipeline<'_, 'stmt>) -> std::result::Result<T, E>,
+        E: From<Error>,
     {
         let mut pipeline = std::mem::DropGuard::new(
             super::pipeline::Pipeline::new_inner(self),
@@ -976,14 +978,13 @@ impl Conn {
     /// Execute a closure within a transaction.
     ///
     /// See [`sync::Conn::transaction()`](crate::sync::Conn::transaction).
-    pub async fn transaction<F, R>(&mut self, f: F) -> Result<R>
+    pub async fn transaction<F, R, E>(&mut self, f: F) -> std::result::Result<R, E>
     where
-        F: AsyncFnOnce(&mut Conn, super::transaction::Transaction) -> Result<R>,
+        F: AsyncFnOnce(&mut Conn, super::transaction::Transaction) -> std::result::Result<R, E>,
+        E: From<Error>,
     {
         if self.in_transaction() {
-            return Err(Error::InvalidUsage(
-                "nested transactions are not supported".into(),
-            ));
+            return Err(Error::InvalidUsage("nested transactions are not supported".into()).into());
         }
 
         self.query_drop("BEGIN").await?;

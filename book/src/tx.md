@@ -10,7 +10,7 @@ use zero_postgres::sync::Conn;
 conn.transaction(|conn, _tx| {
     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Bob",))?;
-    Ok(())
+    Ok::<_, Error>(())
 })?;
 ```
 
@@ -46,7 +46,7 @@ use zero_postgres::tokio::Conn;
 
 conn.transaction(async |conn, _tx| {
     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",)).await?;
-    Ok(())
+    Ok::<_, Error>(())
 }).await?;
 ```
 

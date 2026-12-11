@@ -25,7 +25,7 @@ async fn exec_portal_basic() -> Result<(), Error> {
             let has_more = portal.exec(0, &mut handler).await?;
             assert!(!has_more, "Expected all rows fetched");
             let rows: Vec<(i32,)> = handler.into_rows();
-            Ok(rows.iter().map(|(n,)| n).sum())
+            Ok::<_, Error>(rows.iter().map(|(n,)| n).sum())
         })
         .await?;
 
@@ -53,7 +53,7 @@ async fn exec_portal_batched() -> Result<(), Error> {
                     break;
                 }
             }
-            Ok((all_rows, batches))
+            Ok::<_, Error>((all_rows, batches))
         })
         .await?;
 
@@ -74,7 +74,7 @@ async fn exec_portal_empty_result() -> Result<(), Error> {
             let has_more = portal.exec(0, &mut handler).await?;
             assert!(!has_more, "Expected completion on empty result");
             let rows: Vec<(i32,)> = handler.into_rows();
-            Ok(rows.len())
+            Ok::<_, Error>(rows.len())
         })
         .await?;
 
@@ -93,7 +93,7 @@ async fn exec_portal_with_params() -> Result<(), Error> {
             let mut handler = CollectHandler::new();
             portal.exec(0, &mut handler).await?;
             let rows: Vec<(i32,)> = handler.into_rows();
-            Ok(rows.iter().map(|(n,)| n).sum())
+            Ok::<_, Error>(rows.iter().map(|(n,)| n).sum())
         })
         .await?;
 
@@ -112,7 +112,7 @@ async fn exec_portal_closure_returns_value() -> Result<(), Error> {
             let mut handler = CollectHandler::new();
             portal.exec(0, &mut handler).await?;
             let rows: Vec<(i32,)> = handler.into_rows();
-            Ok(rows[0].0)
+            Ok::<_, Error>(rows[0].0)
         })
         .await?;
 
@@ -129,7 +129,7 @@ async fn exec_portal_with_raw_sql() -> Result<(), Error> {
             let mut handler = CollectHandler::new();
             portal.exec(0, &mut handler).await?;
             let rows: Vec<(i32,)> = handler.into_rows();
-            Ok(rows.iter().map(|(n,)| n).sum())
+            Ok::<_, Error>(rows.iter().map(|(n,)| n).sum())
         })
         .await?;
 
@@ -149,7 +149,7 @@ async fn exec_portal_with_raw_sql_and_params() -> Result<(), Error> {
                 let mut handler = CollectHandler::new();
                 portal.exec(0, &mut handler).await?;
                 let rows: Vec<(i32,)> = handler.into_rows();
-                Ok(rows.iter().map(|(n,)| n).sum())
+                Ok::<_, Error>(rows.iter().map(|(n,)| n).sum())
             },
         )
         .await?;
@@ -176,7 +176,7 @@ async fn exec_portal_raw_sql_batched() -> Result<(), Error> {
                     break;
                 }
             }
-            Ok((all_rows, batches))
+            Ok::<_, Error>((all_rows, batches))
         })
         .await?;
 
@@ -201,7 +201,7 @@ async fn exec_portal_foreach_basic() -> Result<(), Error> {
                 })
                 .await?;
             assert!(!has_more, "Expected all rows fetched");
-            Ok(sum)
+            Ok::<_, Error>(sum)
         })
         .await?;
 
@@ -231,7 +231,7 @@ async fn exec_portal_foreach_batched() -> Result<(), Error> {
                     break;
                 }
             }
-            Ok((all_rows, batches))
+            Ok::<_, Error>((all_rows, batches))
         })
         .await?;
 
@@ -249,7 +249,7 @@ async fn exec_portal_empty_query() -> Result<(), Error> {
             let mut handler = CollectHandler::new();
             let has_more = portal.exec(0, &mut handler).await?;
             assert!(!has_more);
-            Ok(handler.into_rows())
+            Ok::<_, Error>(handler.into_rows())
         })
         .await?;
 

@@ -25,7 +25,7 @@
 //!     let inactive: Option<(i32, String)> = p.read_first().await?;
 //!     let count: Vec<(i64,)> = p.read_collect().await?;
 //!
-//!     Ok((active, inactive, count))
+//!     Ok::<_, Error>((active, inactive, count))
 //! }).await?;
 //! ```
 
@@ -154,7 +154,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     ///
     ///     let r1: Vec<(i32, String)> = p.read_collect().await?;
     ///     let r2: Option<(i64,)> = p.read_first().await?;
-    ///     Ok((r1, r2))
+    ///     Ok::<_, Error>((r1, r2))
     /// }).await?;
     /// ```
     pub fn exec<S: IntoStatement + 'stmt, P: ToParams>(

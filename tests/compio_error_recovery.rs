@@ -56,7 +56,9 @@ async fn server_errors_leave_connection_usable() -> Result<(), Error> {
     conn.query_drop("SELECT 1").await?;
 
     let err = conn
-        .exec_portal("SELECT $1::int4", ("abc",), async |_portal| Ok(()))
+        .exec_portal("SELECT $1::int4", ("abc",), async |_portal| {
+            Ok::<_, Error>(())
+        })
         .await
         .expect_err("bind should fail");
     assert_eq!(err.sqlstate_code(), Some("22P02"), "{err}");
@@ -178,18 +180,20 @@ async fn prepare_batch_server_error_leaves_connection_usable() -> Result<(), Err
     Ok(())
 }
 
-#[derive(Debug, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 enum UserError {
     #[error("stopped at row {0}")]
     Stop(i32),
+    #[error(transparent)]
+    Library(#[from] Error),
 }
 
-fn closure_stopped_at<T>(result: &std::result::Result<T, Error>, row: i32) -> bool {
-    matches!(result, Err(Error::UserClosure(source)) if source.downcast_ref::<UserError>() == Some(&UserError::Stop(row)))
+fn closure_stopped_at<T>(result: &std::result::Result<T, UserError>, row: i32) -> bool {
+    matches!(result, Err(UserError::Stop(stopped_at)) if *stopped_at == row)
 }
 
 fn closure_returned_protocol_bug<T>(result: &std::result::Result<T, Error>) -> bool {
-    matches!(result, Err(Error::UserClosure(source)) if matches!(source.downcast_ref::<Error>(), Some(Error::ProtocolBug(message)) if message == "from closure"))
+    matches!(result, Err(Error::ProtocolBug(message)) if message == "from closure")
 }
 
 struct ProtocolBugHandler;
@@ -286,7 +290,7 @@ async fn handler_error_does_not_hide_fatal_server_error() -> Result<(), Error> {
         )
         .await;
     assert!(
-        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        matches!(&result, Err(UserError::Library(Error::Server(server))) if server.sqlstate_code() == "57P01"),
         "{result:?}"
     );
     assert!(conn.is_broken());
@@ -318,7 +322,7 @@ async fn pipeline_read_handler_error_keeps_connection_usable() -> Result<(), Err
             assert!(!p.is_aborted());
 
             let rest: Vec<(i32,)> = p.read_collect().await?;
-            Ok((user_error, protocol_bug, rest))
+            Ok::<_, Error>((user_error, protocol_bug, rest))
         })
         .await?;
 
@@ -350,7 +354,7 @@ async fn unnamed_portal_handler_error_keeps_connection_usable() -> Result<(), Er
             let has_more = portal.exec(0, &mut handler).await?;
             assert!(!has_more);
             assert_eq!(handler.into_rows(), [(5,)]);
-            Ok((user_error, protocol_bug))
+            Ok::<_, Error>((user_error, protocol_bug))
         })
         .await?;
 
@@ -422,7 +426,7 @@ async fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() ->
             p.sync().await?;
             let insert = p.read_drop().await;
             let rows = p.read_collect::<(i32,)>().await;
-            Ok((insert, rows))
+            Ok::<_, Error>((insert, rows))
         })
         .await?;
 
@@ -541,7 +545,7 @@ async fn unnamed_portal_exec_after_error_keeps_connection_usable() -> Result<(),
                 matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "34000"),
                 "{result:?}"
             );
-            Ok(())
+            Ok::<_, Error>(())
         },
     )
     .await?;
@@ -560,7 +564,7 @@ async fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
             p.exec(&stmt, (2_i32,))?;
             p.sync().await?;
             let rows = p.read_collect::<(i32,)>().await?;
-            Ok((encode, rows))
+            Ok::<_, Error>((encode, rows))
         })
         .await?;
 

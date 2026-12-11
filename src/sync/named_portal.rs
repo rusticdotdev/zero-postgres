@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 
 use crate::conversion::FromRow;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
 use crate::state::extended::{ExecutePortalStateMachine, SyncStateMachine};
 use crate::state::merge_handler_error;
@@ -93,11 +93,16 @@ impl<'tx> NamedPortal<'tx> {
     /// Execute the portal and call a closure for each row.
     ///
     /// Fetches up to `max_rows` rows. Pass 0 to fetch all remaining rows.
-    pub fn exec_foreach<T, F, E>(&mut self, conn: &mut Conn, max_rows: u32, f: F) -> Result<()>
+    pub fn exec_foreach<T, F, E>(
+        &mut self,
+        conn: &mut Conn,
+        max_rows: u32,
+        f: F,
+    ) -> std::result::Result<(), E>
     where
         T: for<'a> FromRow<'a>,
         F: FnMut(T) -> std::result::Result<(), E>,
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        E: From<Error>,
     {
         let mut handler = ForEachHandler::<T, F>::new(f);
         self.exec(conn, max_rows, &mut handler)

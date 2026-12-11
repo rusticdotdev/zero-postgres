@@ -46,7 +46,9 @@ async fn server_errors_leave_connection_usable() -> Result<(), Error> {
     conn.query_drop("SELECT 1").await?;
 
     let err = conn
-        .exec_portal("SELECT $1::int4", ("abc",), async |_portal| Ok(()))
+        .exec_portal("SELECT $1::int4", ("abc",), async |_portal| {
+            Ok::<_, Error>(())
+        })
         .await
         .expect_err("bind should fail");
     assert_eq!(err.sqlstate_code(), Some("22P02"), "{err}");
@@ -196,7 +198,7 @@ async fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() ->
             p.sync().await?;
             let insert = p.read_drop().await;
             let rows = p.read_collect::<(i32,)>().await;
-            Ok((insert, rows))
+            Ok::<_, Error>((insert, rows))
         })
         .await?;
 
@@ -315,7 +317,7 @@ async fn unnamed_portal_exec_after_error_keeps_connection_usable() -> Result<(),
                 matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "34000"),
                 "{result:?}"
             );
-            Ok(())
+            Ok::<_, Error>(())
         },
     )
     .await?;
@@ -334,7 +336,7 @@ async fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
             p.exec(&stmt, (2_i32,))?;
             p.sync().await?;
             let rows = p.read_collect::<(i32,)>().await?;
-            Ok((encode, rows))
+            Ok::<_, Error>((encode, rows))
         })
         .await?;
 

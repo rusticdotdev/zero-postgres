@@ -23,7 +23,7 @@ let (active_users, count) = conn.pipeline(|p| {
     let active_users: Vec<(i32, String)> = p.read_collect()?;
     let count: Vec<(i64,)> = p.read_collect()?;
 
-    Ok((active_users, count))
+    Ok::<_, Error>((active_users, count))
 })?;
 ```
 

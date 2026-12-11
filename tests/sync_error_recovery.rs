@@ -50,7 +50,7 @@ fn server_errors_leave_connection_usable() -> Result<(), Error> {
     conn.query_drop("SELECT 1")?;
 
     let err = conn
-        .exec_portal("SELECT $1::int4", ("abc",), |_portal| Ok(()))
+        .exec_portal("SELECT $1::int4", ("abc",), |_portal| Ok::<_, Error>(()))
         .expect_err("bind should fail");
     assert_eq!(err.sqlstate_code(), Some("22P02"), "{err}");
     assert!(!conn.is_broken());
@@ -181,7 +181,7 @@ fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() -> Resul
         p.sync()?;
         let insert = p.read_drop();
         let rows = p.read_collect::<(i32,)>();
-        Ok((insert, rows))
+        Ok::<_, Error>((insert, rows))
     })?;
 
     assert!(
@@ -290,7 +290,7 @@ fn unnamed_portal_exec_after_error_keeps_connection_usable() -> Result<(), Error
                 matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "34000"),
                 "{result:?}"
             );
-            Ok(())
+            Ok::<_, Error>(())
         },
     )?;
 
@@ -307,7 +307,7 @@ fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
         p.exec(&stmt, (2_i32,))?;
         p.sync()?;
         let rows = p.read_collect::<(i32,)>()?;
-        Ok((encode, rows))
+        Ok::<_, Error>((encode, rows))
     })?;
 
     assert!(
