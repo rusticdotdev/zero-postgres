@@ -12,6 +12,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
+use super::timestamptz_text::parse_timestamptz_usecs;
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const PG_EPOCH: Date = jiff::civil::date(2000, 1, 1);
@@ -140,19 +141,21 @@ impl ToWireValue for Time {
 }
 
 impl FromWireValue<'_> for DateTime {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
-        if !matches!(oid, oid::TIMESTAMP | oid::TIMESTAMPTZ) {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
+    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+        match oid {
+            oid::TIMESTAMP => {
+                let s = simdutf8::compat::from_utf8(bytes)
+                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
+                DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", s)
+                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
+            }
+            oid::TIMESTAMPTZ => {
+                let usecs = parse_timestamptz_usecs(bytes)
+                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
+                Self::from_binary(oid, &usecs.to_be_bytes(), types)
+            }
+            _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        let s = s
-            .rfind(['+', '-'])
-            .filter(|&pos| pos > 10)
-            .map(|pos| &s[..pos])
-            .unwrap_or(s);
-        DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", s)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
     }
 
     fn from_binary(
@@ -205,14 +208,13 @@ impl ToWireValue for DateTime {
 }
 
 impl FromWireValue<'_> for Timestamp {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        Timestamp::strptime("%Y-%m-%d %H:%M:%S%.f%:::z", s)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamptz"))
+        let usecs = parse_timestamptz_usecs(bytes)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
+        Self::from_binary(oid, &usecs.to_be_bytes(), types)
     }
 
     fn from_binary(

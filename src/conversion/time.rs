@@ -8,6 +8,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
+use super::timestamptz_text::parse_timestamptz_usecs;
 use super::{FromWireValue, PG_EPOCH_JULIAN_DAY, ToWireValue, TypeRegistry};
 
 impl FromWireValue<'_> for time::Date {
@@ -138,26 +139,28 @@ impl ToWireValue for time::Time {
 }
 
 impl FromWireValue<'_> for time::PrimitiveDateTime {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
-        if !matches!(oid, oid::TIMESTAMP | oid::TIMESTAMPTZ) {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
+    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+        match oid {
+            oid::TIMESTAMP => {
+                let s = simdutf8::compat::from_utf8(bytes)
+                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
+                let format_with_micro = time::macros::format_description!(
+                    "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"
+                );
+                let format_without_micro = time::macros::format_description!(
+                    "[year]-[month]-[day] [hour]:[minute]:[second]"
+                );
+                time::PrimitiveDateTime::parse(s, &format_with_micro)
+                    .or_else(|_| time::PrimitiveDateTime::parse(s, &format_without_micro))
+                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
+            }
+            oid::TIMESTAMPTZ => {
+                let usecs = parse_timestamptz_usecs(bytes)
+                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
+                Self::from_binary(oid, &usecs.to_be_bytes(), types)
+            }
+            _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        // Remove timezone suffix if present for TIMESTAMPTZ
-        let s = s
-            .find(['+', '-'])
-            .filter(|&pos| pos > 10) // Make sure it's not the date separator
-            .map(|pos| &s[..pos])
-            .unwrap_or(s);
-        let format_with_micro = time::macros::format_description!(
-            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"
-        );
-        let format_without_micro =
-            time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-        time::PrimitiveDateTime::parse(s, &format_with_micro)
-            .or_else(|_| time::PrimitiveDateTime::parse(s, &format_without_micro))
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
     }
 
     fn from_binary(
@@ -214,31 +217,13 @@ impl ToWireValue for time::PrimitiveDateTime {
 }
 
 impl FromWireValue<'_> for time::OffsetDateTime {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        // PostgreSQL returns TIMESTAMPTZ with offset like "2024-01-15 10:30:00+00"
-        // Try various formats
-        let formats = [
-            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond][offset_hour]:[offset_minute]",
-            "[year]-[month]-[day] [hour]:[minute]:[second][offset_hour]:[offset_minute]",
-            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond][offset_hour]",
-            "[year]-[month]-[day] [hour]:[minute]:[second][offset_hour]",
-        ];
-        for fmt in &formats {
-            if let Ok(format) = time::format_description::parse_borrowed::<3>(fmt)
-                && let Ok(dt) = time::OffsetDateTime::parse(s, &format)
-            {
-                return Ok(dt);
-            }
-        }
-        Err(ValueDecodeError::malformed::<Self>(
-            oid,
-            "invalid timestamptz",
-        ))
+        let usecs = parse_timestamptz_usecs(bytes)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
+        Self::from_binary(oid, &usecs.to_be_bytes(), types)
     }
 
     fn from_binary(

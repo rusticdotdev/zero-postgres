@@ -15,6 +15,7 @@ pub mod ref_row;
 mod row;
 mod std_time;
 mod string;
+mod timestamptz_text;
 mod unit;
 
 pub use array::PgArray;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::conversion::timestamptz_text::tests::SERVER_TIMESTAMPS;
 
 #[test]
 fn date_text() {
@@ -100,6 +101,43 @@ fn timestamp_text() {
     assert_eq!(ts.hour(), 10);
     assert_eq!(ts.minute(), 30);
     assert_eq!(ts.second(), 45);
+}
+
+#[test]
+fn timestamptz_text_is_utc() {
+    let registry = TypeRegistry::default();
+    let expected = time::macros::datetime!(2024-01-15 16:00:45.123456);
+    for text in [
+        "2024-01-15 16:00:45.123456+00",
+        "2024-01-16 01:00:45.123456+09",
+        "2024-01-15 10:30:45.123456-05:30",
+    ] {
+        assert_eq!(
+            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry)
+                .unwrap(),
+            expected,
+            "{text}"
+        );
+        assert_eq!(
+            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry).unwrap(),
+            expected.assume_utc(),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        time::PrimitiveDateTime::from_text(
+            oid::TIMESTAMPTZ,
+            b"2024-01-15 16:00:45.123456+00",
+            &registry
+        )
+        .unwrap(),
+        time::PrimitiveDateTime::from_binary(
+            oid::TIMESTAMPTZ,
+            &758_649_645_123_456_i64.to_be_bytes(),
+            &registry
+        )
+        .unwrap()
+    );
 }
 
 #[test]
@@ -356,4 +394,26 @@ fn encode_sub_microsecond_errors() {
     datetime!(1950-01-15 10:30:45.000001 UTC)
         .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
         .unwrap();
+}
+
+#[test]
+fn timestamptz_text_matches_binary() {
+    let registry = TypeRegistry::default();
+    for (text, binary) in SERVER_TIMESTAMPS {
+        let binary = binary.to_be_bytes();
+        assert_eq!(
+            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry)
+                .map_err(|error| error.reason.to_string()),
+            time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &registry)
+                .map_err(|error| error.reason.to_string()),
+            "{text}"
+        );
+        assert_eq!(
+            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry)
+                .map_err(|error| error.reason.to_string()),
+            time::PrimitiveDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &registry)
+                .map_err(|error| error.reason.to_string()),
+            "{text}"
+        );
+    }
 }

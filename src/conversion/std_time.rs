@@ -7,21 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::timestamptz_text::parse_timestamptz_usecs;
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NANOS_PER_USEC: i128 = 1_000;
 
 const USECS_PER_SEC: i128 = 1_000_000;
 
-const USECS_PER_MINUTE: i128 = 60 * USECS_PER_SEC;
-
-const USECS_PER_HOUR: i128 = 60 * USECS_PER_MINUTE;
-
-const USECS_PER_DAY: i128 = 24 * USECS_PER_HOUR;
-
 const PG_EPOCH_UNIX_USECS: i128 = 946_684_800 * USECS_PER_SEC;
-
-const MAX_YEAR: u64 = 999_999;
 
 pub(super) const INTERVAL_TEXT_UNSUPPORTED: &str =
     "interval text format is not supported; use the extended query protocol";
@@ -131,144 +124,6 @@ impl ToWireValue for Interval {
     }
 }
 
-fn parse_digits(bytes: &[u8]) -> Option<u64> {
-    if bytes.is_empty() {
-        return None;
-    }
-    bytes.iter().try_fold(0_u64, |value, &byte| {
-        let digit = byte.checked_sub(b'0').filter(|&digit| digit <= 9)?;
-        value.checked_mul(10)?.checked_add(u64::from(digit))
-    })
-}
-
-fn parse_two_digits(bytes: &[u8]) -> Option<u64> {
-    if bytes.len() != 2 {
-        return None;
-    }
-    parse_digits(bytes)
-}
-
-fn parse_sexagesimal(bytes: &[u8]) -> Option<u64> {
-    parse_two_digits(bytes).filter(|&value| value < 60)
-}
-
-fn parse_seconds_usecs(bytes: &[u8]) -> Option<u64> {
-    let mut fields = bytes.splitn(2, |&byte| byte == b'.');
-    let seconds = parse_sexagesimal(fields.next()?)?;
-    let fraction_usecs = match fields.next() {
-        Some(fraction) => {
-            let scale = 10_u64.pow(6_u32.checked_sub(u32::try_from(fraction.len()).ok()?)?);
-            parse_digits(fraction)? * scale
-        }
-        None => 0,
-    };
-    Some(seconds * 1_000_000 + fraction_usecs)
-}
-
-fn parse_time_usecs(bytes: &[u8]) -> Option<i128> {
-    let mut fields = bytes.split(|&byte| byte == b':');
-    let hours = parse_digits(fields.next()?)?;
-    let minutes = parse_sexagesimal(fields.next()?)?;
-    let seconds_usecs = parse_seconds_usecs(fields.next()?)?;
-    if fields.next().is_some() {
-        return None;
-    }
-    Some(
-        i128::from(hours) * USECS_PER_HOUR
-            + i128::from(minutes) * USECS_PER_MINUTE
-            + i128::from(seconds_usecs),
-    )
-}
-
-fn parse_offset_usecs(bytes: &[u8]) -> Option<i128> {
-    let (sign, digits) = bytes.split_first()?;
-    let mut fields = digits.split(|&byte| byte == b':');
-    let hours = parse_two_digits(fields.next()?)?;
-    let minutes = match fields.next() {
-        Some(field) => parse_sexagesimal(field)?,
-        None => 0,
-    };
-    let seconds = match fields.next() {
-        Some(field) => parse_sexagesimal(field)?,
-        None => 0,
-    };
-    if fields.next().is_some() {
-        return None;
-    }
-    let usecs = i128::from(hours) * USECS_PER_HOUR
-        + i128::from(minutes) * USECS_PER_MINUTE
-        + i128::from(seconds) * USECS_PER_SEC;
-    match sign {
-        b'+' => Some(usecs),
-        b'-' => Some(-usecs),
-        _ => None,
-    }
-}
-
-fn is_leap_year(year: i64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-fn days_in_month(year: i64, month: u64) -> u64 {
-    match month {
-        4 | 6 | 9 | 11 => 30,
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        _ => 31,
-    }
-}
-
-fn unix_days(year: i64, month: u64, day: u64) -> i64 {
-    let shifted_year = if month <= 2 { year - 1 } else { year };
-    let era = shifted_year.div_euclid(400);
-    let year_of_era = shifted_year.rem_euclid(400);
-    let shifted_month = (month + 9) % 12;
-    let day_of_year = ((153 * shifted_month + 2) / 5 + day - 1) as i64;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-fn parse_timestamptz_unix_usecs(bytes: &[u8]) -> Option<i128> {
-    let (text, is_bc) = match bytes.strip_suffix(b" BC") {
-        Some(text) => (text, true),
-        None => (bytes, false),
-    };
-    let mut fields = text.splitn(2, |&byte| byte == b' ');
-    let mut date_fields = fields.next()?.split(|&byte| byte == b'-');
-    let time_and_offset = fields.next()?;
-
-    let era_year = date_fields
-        .next()
-        .filter(|field| field.len() >= 4)
-        .and_then(parse_digits)
-        .filter(|year| (1..=MAX_YEAR).contains(year))?;
-    let month = parse_two_digits(date_fields.next()?).filter(|month| (1..=12).contains(month))?;
-    let day = parse_two_digits(date_fields.next()?)?;
-    if date_fields.next().is_some() {
-        return None;
-    }
-    let year = if is_bc {
-        1 - i64::try_from(era_year).ok()?
-    } else {
-        i64::try_from(era_year).ok()?
-    };
-    if !(1..=days_in_month(year, month)).contains(&day) {
-        return None;
-    }
-
-    let offset_start = time_and_offset
-        .iter()
-        .position(|&byte| matches!(byte, b'+' | b'-'))?;
-    let (time, offset) = time_and_offset.split_at(offset_start);
-    if time.get(2) != Some(&b':') {
-        return None;
-    }
-    let time_usecs = parse_time_usecs(time).filter(|&usecs| usecs < USECS_PER_DAY)?;
-    let offset_usecs = parse_offset_usecs(offset)?;
-
-    Some(i128::from(unix_days(year, month, day)) * USECS_PER_DAY + time_usecs - offset_usecs)
-}
-
 fn system_time_from_unix_usecs(unix_usecs: i128) -> Result<SystemTime, ConversionReason> {
     let magnitude = unix_usecs.unsigned_abs();
     let secs = u64::try_from(magnitude / 1_000_000).ok();
@@ -285,20 +140,13 @@ fn system_time_from_unix_usecs(unix_usecs: i128) -> Result<SystemTime, Conversio
 }
 
 impl FromWireValue<'_> for SystemTime {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        if matches!(bytes, b"infinity" | b"-infinity") {
-            return Err(ValueDecodeError::out_of_range::<Self>(
-                oid,
-                "infinite timestamptz",
-            ));
-        }
-        let unix_usecs = parse_timestamptz_unix_usecs(bytes)
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid timestamptz"))?;
-        system_time_from_unix_usecs(unix_usecs)
-            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
+        let usecs = parse_timestamptz_usecs(bytes)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
+        Self::from_binary(oid, &usecs.to_be_bytes(), types)
     }
 
     fn from_binary(
