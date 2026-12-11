@@ -108,6 +108,12 @@ pub fn write_bind<P: ToParams + ?Sized>(
 /// - `max_rows`: Maximum number of rows to return (0 = unlimited)
 pub fn write_execute(buf: &mut Vec<u8>, portal: &str, max_rows: u32) -> Result<()> {
     super::reject_nul_byte(portal, "portal name")?;
+    let Ok(max_rows) = i32::try_from(max_rows) else {
+        return Err(Error::InvalidUsage(format!(
+            "max_rows {max_rows} exceeds the protocol limit of {}",
+            i32::MAX
+        )));
+    };
     log::debug!(
         "EXECUTE {} LIMIT {max_rows}",
         if portal.is_empty() {
@@ -118,7 +124,7 @@ pub fn write_execute(buf: &mut Vec<u8>, portal: &str, max_rows: u32) -> Result<(
     );
     let mut msg = MessageBuilder::new(buf, super::msg_type::EXECUTE);
     msg.write_cstr(portal);
-    msg.write_i32(max_rows as i32);
+    msg.write_i32(max_rows);
     msg.finish();
     Ok(())
 }
@@ -366,5 +372,21 @@ mod tests {
         // Length: 4 + 1 (empty string + null) + 4 (max_rows) = 9
         let len = i32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]);
         assert_eq!(len, 9);
+    }
+
+    #[test]
+    fn execute_max_rows_range() {
+        let mut buf = Vec::new();
+        write_execute(&mut buf, "", i32::MAX as u32).unwrap();
+        assert_eq!(&buf[buf.len() - 4..], &i32::MAX.to_be_bytes());
+
+        let mut untouched = vec![1, 2, 3];
+        let err = write_execute(&mut untouched, "", 1 << 31).unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidUsage(message)
+                if message == "max_rows 2147483648 exceeds the protocol limit of 2147483647"),
+            "{err}"
+        );
+        assert_eq!(untouched, [1, 2, 3]);
     }
 }
