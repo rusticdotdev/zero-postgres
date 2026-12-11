@@ -9,17 +9,21 @@ const MAX_SCRAM_ITERATIONS: u32 = 10_000_000;
 /// Write a PasswordMessage (cleartext or MD5 hashed password).
 pub fn write_password(buf: &mut Vec<u8>, password: &[u8]) -> Result<()> {
     super::reject_nul_byte_in_opts(password, "password")?;
-    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD)?;
     msg.write_cstring(password);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
-pub fn write_md5_password(buf: &mut Vec<u8>, username: &[u8], password: &[u8], salt: &[u8; 4]) {
+pub fn write_md5_password(
+    buf: &mut Vec<u8>,
+    username: &[u8],
+    password: &[u8],
+    salt: &[u8; 4],
+) -> Result<()> {
     let hashed = md5_password(username, password, salt);
-    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD)?;
     msg.write_cstr(&hashed);
-    msg.finish();
+    msg.finish()
 }
 
 fn lowercase_hex(bytes: &[u8]) -> String {
@@ -63,27 +67,31 @@ pub fn md5_password(username: &[u8], password: &[u8], salt: &[u8; 4]) -> String 
 ///
 /// mechanism: SASL mechanism name (e.g., "SCRAM-SHA-256")
 /// initial_response: Client-first-message for SCRAM
-pub fn write_sasl_initial_response(buf: &mut Vec<u8>, mechanism: &str, initial_response: &[u8]) {
-    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD);
+pub fn write_sasl_initial_response(
+    buf: &mut Vec<u8>,
+    mechanism: &str,
+    initial_response: &[u8],
+) -> Result<()> {
+    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD)?;
     msg.write_cstr(mechanism);
     msg.write_i32(initial_response.len() as i32);
     msg.write_bytes(initial_response);
-    msg.finish();
+    msg.finish()
 }
 
 /// Write a SASLResponse message.
 ///
 /// response: Client-final-message for SCRAM
-pub fn write_sasl_response(buf: &mut Vec<u8>, response: &[u8]) {
-    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD);
+pub fn write_sasl_response(buf: &mut Vec<u8>, response: &[u8]) -> Result<()> {
+    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD)?;
     msg.write_bytes(response);
-    msg.finish();
+    msg.finish()
 }
 
-pub fn write_gss_response(buf: &mut Vec<u8>, token: &[u8]) {
-    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD);
+pub fn write_gss_response(buf: &mut Vec<u8>, token: &[u8]) -> Result<()> {
+    let mut msg = MessageBuilder::new(buf, super::msg_type::PASSWORD)?;
     msg.write_bytes(token);
-    msg.finish();
+    msg.finish()
 }
 
 /// SCRAM-SHA-256 client implementation.
@@ -364,7 +372,8 @@ mod tests {
             b"postgres",
             b"password",
             &[0x01, 0x02, 0x03, 0x04],
-        );
+        )
+        .unwrap();
 
         let mut expected = vec![b'p'];
         expected.extend_from_slice(&40_i32.to_be_bytes());
@@ -376,7 +385,7 @@ mod tests {
     #[test]
     fn gss_response_carries_token_verbatim() {
         let mut buf = Vec::new();
-        write_gss_response(&mut buf, &[0x60, 0x00, 0xff]);
+        write_gss_response(&mut buf, &[0x60, 0x00, 0xff]).unwrap();
 
         assert_eq!(buf, [b'p', 0, 0, 0, 7, 0x60, 0x00, 0xff]);
     }

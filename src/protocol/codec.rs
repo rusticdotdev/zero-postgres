@@ -2,6 +2,7 @@
 //!
 //! PostgreSQL uses big-endian (network byte order) for all integers.
 
+use crate::consts::{STARTUP_PACKET_LIMIT_FROM_CLIENT, message_limit_from_client};
 use crate::error::{Error, Result};
 use zerocopy::FromBytes;
 
@@ -167,23 +168,37 @@ pub fn write_cstr(out: &mut Vec<u8>, s: &str) {
 /// - Payload (Length - 4 bytes)
 pub struct MessageBuilder<'a> {
     buf: &'a mut Vec<u8>,
+    message_start: usize,
     start: usize,
+    limit: u32,
 }
 
 impl<'a> MessageBuilder<'a> {
     /// Start building a message with a type byte.
-    pub fn new(buf: &'a mut Vec<u8>, type_byte: u8) -> Self {
+    pub fn new(buf: &'a mut Vec<u8>, type_byte: u8) -> Result<Self> {
+        let limit = message_limit_from_client(type_byte)?;
+        let message_start = buf.len();
         buf.push(type_byte);
         let start = buf.len();
         buf.extend_from_slice(&[0, 0, 0, 0]); // Placeholder for length
-        Self { buf, start }
+        Ok(Self {
+            buf,
+            message_start,
+            start,
+            limit,
+        })
     }
 
     /// Start building a startup message (no type byte).
     pub fn new_startup(buf: &'a mut Vec<u8>) -> Self {
         let start = buf.len();
         buf.extend_from_slice(&[0, 0, 0, 0]); // Placeholder for length
-        Self { buf, start }
+        Self {
+            buf,
+            message_start: start,
+            start,
+            limit: STARTUP_PACKET_LIMIT_FROM_CLIENT,
+        }
     }
 
     /// Get mutable access to the underlying buffer.
@@ -231,8 +246,36 @@ impl<'a> MessageBuilder<'a> {
     }
 
     /// Finish building the message and fill in the length field.
-    pub fn finish(self) {
-        let len = (self.buf.len() - self.start) as u32;
-        self.buf[self.start..self.start + 4].copy_from_slice(&len.to_be_bytes());
+    pub fn finish(self) -> Result<()> {
+        let len = self.buf.len() - self.start;
+        match u32::try_from(len) {
+            Ok(len) if len <= self.limit => {
+                self.buf[self.start..self.start + 4].copy_from_slice(&len.to_be_bytes());
+                Ok(())
+            }
+            _ => {
+                self.buf.truncate(self.message_start);
+                Err(Error::InvalidUsage(format!(
+                    "message length {len} exceeds the server limit {}",
+                    self.limit
+                )))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_message_type_is_protocol_bug() {
+        let mut buf = vec![1, 2, 3];
+        let err = MessageBuilder::new(&mut buf, b'?').err();
+        assert!(
+            matches!(&err, Some(Error::ProtocolBug(message)) if message == "unknown frontend message type"),
+            "{err:?}"
+        );
+        assert_eq!(buf, [1, 2, 3]);
     }
 }

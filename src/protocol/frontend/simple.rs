@@ -9,10 +9,9 @@ use crate::protocol::codec::MessageBuilder;
 pub fn write_query(buf: &mut Vec<u8>, query: &str) -> Result<()> {
     super::reject_nul_byte(query, "query")?;
     log::debug!("QUERY {query}");
-    let mut msg = MessageBuilder::new(buf, super::msg_type::QUERY);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::QUERY)?;
     msg.write_cstr(query);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 #[cfg(test)]

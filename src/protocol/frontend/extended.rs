@@ -20,15 +20,14 @@ pub fn write_parse(buf: &mut Vec<u8>, name: &str, query: &str, param_oids: &[Oid
         )));
     };
     log::debug!("PARSE {query}");
-    let mut msg = MessageBuilder::new(buf, super::msg_type::PARSE);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::PARSE)?;
     msg.write_cstr(name);
     msg.write_cstr(query);
     msg.write_u16(param_count);
     for &oid in param_oids {
         msg.write_i32(oid as i32);
     }
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 /// Write a Bind message to create a portal from a prepared statement.
@@ -78,7 +77,7 @@ pub fn write_bind<P: ToParams + ?Sized>(
             portal
         }
     );
-    let mut msg = MessageBuilder::new(buf, super::msg_type::BIND);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::BIND)?;
 
     // Portal and statement names
     msg.write_cstr(portal);
@@ -98,8 +97,7 @@ pub fn write_bind<P: ToParams + ?Sized>(
     msg.write_i16(1);
     msg.write_i16(FormatCode::Binary as i16);
 
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 /// Write an Execute message to run a portal.
@@ -122,11 +120,10 @@ pub fn write_execute(buf: &mut Vec<u8>, portal: &str, max_rows: u32) -> Result<(
             portal
         }
     );
-    let mut msg = MessageBuilder::new(buf, super::msg_type::EXECUTE);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::EXECUTE)?;
     msg.write_cstr(portal);
     msg.write_i32(max_rows);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 /// Write a Describe message to get metadata.
@@ -143,11 +140,10 @@ pub fn write_describe(buf: &mut Vec<u8>, describe_type: u8, name: &str) -> Resul
         },
     )?;
     log::debug!("DESCRIBE({}) {name}", describe_type as char);
-    let mut msg = MessageBuilder::new(buf, super::msg_type::DESCRIBE);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::DESCRIBE)?;
     msg.write_u8(describe_type);
     msg.write_cstr(name);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 /// Write a Describe message for a statement.
@@ -174,11 +170,10 @@ pub fn write_close(buf: &mut Vec<u8>, close_type: u8, name: &str) -> Result<()> 
         },
     )?;
     log::debug!("CLOSE({}) {name}", close_type as char);
-    let mut msg = MessageBuilder::new(buf, super::msg_type::CLOSE);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::CLOSE)?;
     msg.write_u8(close_type);
     msg.write_cstr(name);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 /// Write a Close message for a statement.
@@ -199,8 +194,8 @@ pub fn write_close_portal(buf: &mut Vec<u8>, name: &str) -> Result<()> {
 /// - Server responds with ReadyForQuery
 pub fn write_sync(buf: &mut Vec<u8>) {
     log::debug!("SYNC");
-    let msg = MessageBuilder::new(buf, super::msg_type::SYNC);
-    msg.finish();
+    buf.push(super::msg_type::SYNC);
+    buf.extend_from_slice(&4_i32.to_be_bytes());
 }
 
 /// Write a Flush message.
@@ -209,8 +204,8 @@ pub fn write_sync(buf: &mut Vec<u8>) {
 /// Useful for pipelining when you need intermediate results.
 pub fn write_flush(buf: &mut Vec<u8>) {
     log::debug!("FLUSH");
-    let msg = MessageBuilder::new(buf, super::msg_type::FLUSH);
-    msg.finish();
+    buf.push(super::msg_type::FLUSH);
+    buf.extend_from_slice(&4_i32.to_be_bytes());
 }
 
 #[cfg(test)]
@@ -341,6 +336,21 @@ mod tests {
             );
             assert_eq!(buf, [1, 2, 3], "case {index}");
         }
+    }
+
+    #[test]
+    fn close_rejects_message_over_server_limit() {
+        let mut accepted = vec![1, 2, 3];
+        write_close_statement(&mut accepted, &"s".repeat(9994)).unwrap();
+        assert_eq!(&accepted[4..8], &10_000_i32.to_be_bytes());
+
+        let mut rejected = vec![1, 2, 3];
+        let err = write_close_statement(&mut rejected, &"s".repeat(9995)).unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidUsage(message) if message == "message length 10001 exceeds the server limit 10000"),
+            "{err}"
+        );
+        assert_eq!(rejected, [1, 2, 3]);
     }
 
     #[test]

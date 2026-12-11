@@ -20,9 +20,8 @@ pub const CANCEL_REQUEST_CODE: i32 = 80877102;
 /// This is sent before StartupMessage to request TLS encryption.
 /// Server responds with single byte: 'S' (accepted) or 'N' (rejected).
 pub fn write_ssl_request(buf: &mut Vec<u8>) {
-    let mut msg = MessageBuilder::new_startup(buf);
-    msg.write_i32(SSL_REQUEST_CODE);
-    msg.finish();
+    buf.extend_from_slice(&8_i32.to_be_bytes());
+    buf.extend_from_slice(&SSL_REQUEST_CODE.to_be_bytes());
 }
 
 /// Write a StartupMessage.
@@ -60,8 +59,7 @@ pub fn write_startup_with_version<'a>(
 
     // Terminator
     msg.write_u8(0);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 /// Write a CancelRequest message.
@@ -70,20 +68,20 @@ pub fn write_startup_with_version<'a>(
 /// The server closes the connection immediately with no response.
 ///
 /// In protocol 3.2, the secret key is variable-length (4-256 bytes).
-pub fn write_cancel_request(buf: &mut Vec<u8>, pid: u32, secret_key: &[u8]) {
+pub fn write_cancel_request(buf: &mut Vec<u8>, pid: u32, secret_key: &[u8]) -> Result<()> {
     let mut msg = MessageBuilder::new_startup(buf);
     msg.write_i32(CANCEL_REQUEST_CODE);
     msg.write_i32(pid as i32);
     msg.write_bytes(secret_key);
-    msg.finish();
+    msg.finish()
 }
 
 /// Write a Terminate message.
 ///
 /// Sent to cleanly close the connection.
 pub fn write_terminate(buf: &mut Vec<u8>) {
-    let msg = MessageBuilder::new(buf, super::msg_type::TERMINATE);
-    msg.finish();
+    buf.push(super::msg_type::TERMINATE);
+    buf.extend_from_slice(&4_i32.to_be_bytes());
 }
 
 #[cfg(test)]
@@ -140,6 +138,21 @@ mod tests {
             "{err}"
         );
         assert_eq!(buf, b"prefix");
+    }
+
+    #[test]
+    fn startup_rejects_packet_over_server_limit() {
+        let mut accepted = b"prefix".to_vec();
+        write_startup(&mut accepted, [("user", "u".repeat(9989).as_str())]).unwrap();
+        assert_eq!(&accepted[6..10], &10_004_i32.to_be_bytes());
+
+        let mut rejected = b"prefix".to_vec();
+        let err = write_startup(&mut rejected, [("user", "u".repeat(9990).as_str())]).unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidUsage(message) if message == "message length 10005 exceeds the server limit 10004"),
+            "{err}"
+        );
+        assert_eq!(rejected, b"prefix");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use crate::buffer_pool::PooledBufferSet;
-use crate::consts::MAX_STARTUP_MESSAGE_LENGTH;
+use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
 use crate::handler::{
@@ -96,7 +96,10 @@ impl Conn {
                     state_machine.set_ssl_response(byte);
                 }
                 Action::ReadMessage => {
-                    stream.read_message(&mut buffer_set, Some(MAX_STARTUP_MESSAGE_LENGTH))?;
+                    stream.read_message(
+                        &mut buffer_set,
+                        Some(SERVER_CONNECTION_PHASE_MESSAGE_LENGTH),
+                    )?;
                 }
                 Action::Write => {
                     stream.write_all(&buffer_set.write_buffer)?;
@@ -105,7 +108,10 @@ impl Conn {
                 Action::WriteAndReadMessage => {
                     stream.write_all(&buffer_set.write_buffer)?;
                     stream.flush()?;
-                    stream.read_message(&mut buffer_set, Some(MAX_STARTUP_MESSAGE_LENGTH))?;
+                    stream.read_message(
+                        &mut buffer_set,
+                        Some(SERVER_CONNECTION_PHASE_MESSAGE_LENGTH),
+                    )?;
                 }
                 Action::TlsHandshake => {
                     #[cfg(feature = "sync-tls")]
@@ -134,7 +140,10 @@ impl Conn {
                 }
                 Action::HandleAsyncMessageAndReadMessage(_) => {
                     // Ignore async messages during startup, read next message
-                    stream.read_message(&mut buffer_set, Some(MAX_STARTUP_MESSAGE_LENGTH))?;
+                    stream.read_message(
+                        &mut buffer_set,
+                        Some(SERVER_CONNECTION_PHASE_MESSAGE_LENGTH),
+                    )?;
                 }
                 Action::NonFatalError(_) => {
                     return Err(Error::ProtocolBug(

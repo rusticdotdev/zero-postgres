@@ -4,25 +4,24 @@ use crate::error::Result;
 use crate::protocol::codec::MessageBuilder;
 
 /// Write a CopyData message.
-pub fn write_copy_data(buf: &mut Vec<u8>, data: &[u8]) {
-    let mut msg = MessageBuilder::new(buf, super::msg_type::COPY_DATA);
+pub fn write_copy_data(buf: &mut Vec<u8>, data: &[u8]) -> Result<()> {
+    let mut msg = MessageBuilder::new(buf, super::msg_type::COPY_DATA)?;
     msg.write_bytes(data);
-    msg.finish();
+    msg.finish()
 }
 
 /// Write a CopyDone message.
 pub fn write_copy_done(buf: &mut Vec<u8>) {
-    let msg = MessageBuilder::new(buf, super::msg_type::COPY_DONE);
-    msg.finish();
+    buf.push(super::msg_type::COPY_DONE);
+    buf.extend_from_slice(&4_i32.to_be_bytes());
 }
 
 /// Write a CopyFail message.
 pub fn write_copy_fail(buf: &mut Vec<u8>, error_message: &str) -> Result<()> {
     super::reject_nul_byte(error_message, "CopyFail message")?;
-    let mut msg = MessageBuilder::new(buf, super::msg_type::COPY_FAIL);
+    let mut msg = MessageBuilder::new(buf, super::msg_type::COPY_FAIL)?;
     msg.write_cstr(error_message);
-    msg.finish();
-    Ok(())
+    msg.finish()
 }
 
 #[cfg(test)]
@@ -33,7 +32,7 @@ mod tests {
     #[test]
     fn copy_data() {
         let mut buf = Vec::new();
-        write_copy_data(&mut buf, b"hello\tworld\n");
+        write_copy_data(&mut buf, b"hello\tworld\n").unwrap();
 
         assert_eq!(buf[0], b'd');
         let len = i32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]);

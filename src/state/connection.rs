@@ -24,7 +24,7 @@ use crate::reported_parameters::ReportedParameters;
 use super::action::{Action, AsyncMessage};
 use crate::buffer_set::BufferSet;
 
-pub use crate::consts::MAX_STARTUP_MESSAGE_LENGTH;
+pub use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
 
 /// Connection state during startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,17 +212,17 @@ impl<'a> ConnectionStateMachine<'a> {
         mechanism: &str,
         scram: ScramClient,
         buffer_set: &mut BufferSet,
-    ) -> Action {
+    ) -> Result<Action> {
         buffer_set.write_buffer.clear();
         write_sasl_initial_response(
             &mut buffer_set.write_buffer,
             mechanism,
             scram.client_first_message().as_bytes(),
-        );
+        )?;
 
         self.scram_client = Some(scram);
         self.state = State::SaslInProgress;
-        Action::WriteAndReadMessage
+        Ok(Action::WriteAndReadMessage)
     }
 
     fn handle_auth_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
@@ -297,7 +297,7 @@ impl<'a> ConnectionStateMachine<'a> {
                     self.options.user.as_bytes(),
                     &password,
                     &salt,
-                );
+                )?;
                 self.state = State::WaitingAuthResult;
                 Ok(Action::WriteAndReadMessage)
             }
@@ -308,7 +308,7 @@ impl<'a> ConnectionStateMachine<'a> {
                     let password = self.required_password()?;
                     let scram =
                         ScramClient::new_with_channel_binding(&password, channel_binding_data);
-                    return Ok(self.start_scram("SCRAM-SHA-256-PLUS", scram, buffer_set));
+                    return self.start_scram("SCRAM-SHA-256-PLUS", scram, buffer_set);
                 }
 
                 if self.options.tls_mode.requires_channel_binding() {
@@ -331,7 +331,7 @@ impl<'a> ConnectionStateMachine<'a> {
                     } else {
                         ScramClient::new(&password)
                     };
-                    return Ok(self.start_scram("SCRAM-SHA-256", scram, buffer_set));
+                    return self.start_scram("SCRAM-SHA-256", scram, buffer_set);
                 }
 
                 if mechanisms.contains(&"OAUTHBEARER") {
@@ -364,7 +364,7 @@ impl<'a> ConnectionStateMachine<'a> {
                         &mut buffer_set.write_buffer,
                         "OAUTHBEARER",
                         initial_response.as_bytes(),
-                    );
+                    )?;
                     self.state = State::OauthInProgress;
                     return Ok(Action::WriteAndReadMessage);
                 }
@@ -438,7 +438,7 @@ impl<'a> ConnectionStateMachine<'a> {
         match response {
             Some(token) => {
                 buffer_set.write_buffer.clear();
-                write_gss_response(&mut buffer_set.write_buffer, &token);
+                write_gss_response(&mut buffer_set.write_buffer, &token)?;
                 self.state = State::GssInProgress;
                 Ok(Action::WriteAndReadMessage)
             }
@@ -515,7 +515,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 }
 
                 buffer_set.write_buffer.clear();
-                write_sasl_response(&mut buffer_set.write_buffer, b"\x01");
+                write_sasl_response(&mut buffer_set.write_buffer, b"\x01")?;
                 self.state = State::OauthFailed;
                 Ok(Action::WriteAndReadMessage)
             }
@@ -552,7 +552,7 @@ impl<'a> ConnectionStateMachine<'a> {
         self.scram_client = Some(client);
 
         buffer_set.write_buffer.clear();
-        write_sasl_response(&mut buffer_set.write_buffer, client_final.as_bytes());
+        write_sasl_response(&mut buffer_set.write_buffer, client_final.as_bytes())?;
         self.state = State::SaslInProgress;
         Ok(Action::WriteAndReadMessage)
     }

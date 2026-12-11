@@ -6,7 +6,9 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use zero_postgres::consts::MAX_STARTUP_MESSAGE_LENGTH;
+use zero_postgres::consts::{
+    SERVER_CONNECTION_PHASE_AUTHENTICATION_LENGTH, SERVER_CONNECTION_PHASE_MESSAGE_LENGTH,
+};
 use zero_postgres::{Error, Opts};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -22,14 +24,14 @@ struct FakeServer {
 }
 
 impl FakeServer {
-    fn header_only(length: u32) -> std::io::Result<Self> {
+    fn header_only(type_byte: u8, length: u32) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept()?;
             read_startup(&mut stream)?;
             let [first, second, third, fourth] = length.to_be_bytes();
-            stream.write_all(&[b'R', first, second, third, fourth])?;
+            stream.write_all(&[type_byte, first, second, third, fourth])?;
             stream.shutdown(Shutdown::Write)?;
             stream.set_read_timeout(Some(UPPER_BOUND))?;
             std::io::copy(&mut stream, &mut std::io::sink())?;
@@ -90,11 +92,12 @@ enum Expected {
     NotMessageLength,
 }
 
-fn length_cases() -> Result<[(u32, Expected); 6], Box<dyn std::error::Error>> {
-    let limit = MAX_STARTUP_MESSAGE_LENGTH;
-    let exceeds = |length: u32| {
+fn length_cases() -> Result<[(u8, u32, Expected); 12], Box<dyn std::error::Error>> {
+    let authentication = SERVER_CONNECTION_PHASE_AUTHENTICATION_LENGTH;
+    let connection_phase = SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
+    let exceeds = |length: u32, limit: u32| {
         Expected::ProtocolBug(format!(
-            "message length {length} exceeds the limit of {MAX_STARTUP_MESSAGE_LENGTH}"
+            "message length {length} exceeds the limit of {limit}"
         ))
     };
     let shorter = |length: u32| {
@@ -103,12 +106,26 @@ fn length_cases() -> Result<[(u32, Expected); 6], Box<dyn std::error::Error>> {
         ))
     };
     Ok([
-        (limit + 1, exceeds(limit + 1)),
-        (u32::MAX, exceeds(u32::MAX)),
-        (limit, Expected::UnexpectedEof),
-        (0, shorter(0)),
-        (3, shorter(3)),
-        (4, Expected::NotMessageLength),
+        (
+            b'R',
+            authentication + 1,
+            exceeds(authentication + 1, authentication),
+        ),
+        (b'R', u32::MAX, exceeds(u32::MAX, authentication)),
+        (b'R', authentication, Expected::UnexpectedEof),
+        (b'R', 0, shorter(0)),
+        (b'R', 3, shorter(3)),
+        (b'R', 4, Expected::NotMessageLength),
+        (b'K', 265, exceeds(265, 264)),
+        (b'K', 264, Expected::UnexpectedEof),
+        (b'v', 10_013, exceeds(10_013, 10_012)),
+        (b'v', 10_012, Expected::UnexpectedEof),
+        (
+            b'S',
+            connection_phase + 1,
+            exceeds(connection_phase + 1, connection_phase),
+        ),
+        (b'S', connection_phase, Expected::UnexpectedEof),
     ])
 }
 
@@ -147,8 +164,8 @@ fn assert_error<T>(result: Result<T, Error>, elapsed: Duration, length: u32, exp
 
 #[test]
 fn sync_startup_message_length() -> TestResult {
-    for (length, expected) in length_cases()? {
-        let server = FakeServer::header_only(length)?;
+    for (type_byte, length, expected) in length_cases()? {
+        let server = FakeServer::header_only(type_byte, length)?;
         let started = Instant::now();
         let result = zero_postgres::sync::Conn::new(server.opts());
         assert_error(result, started.elapsed(), length, expected);
@@ -159,8 +176,8 @@ fn sync_startup_message_length() -> TestResult {
 
 #[tokio::test]
 async fn tokio_startup_message_length() -> TestResult {
-    for (length, expected) in length_cases()? {
-        let server = FakeServer::header_only(length)?;
+    for (type_byte, length, expected) in length_cases()? {
+        let server = FakeServer::header_only(type_byte, length)?;
         let mut opts = server.opts();
         opts.client_timeout.connect = Some(UPPER_BOUND);
         let started = Instant::now();
@@ -173,8 +190,8 @@ async fn tokio_startup_message_length() -> TestResult {
 
 #[compio::test]
 async fn compio_startup_message_length() -> TestResult {
-    for (length, expected) in length_cases()? {
-        let server = FakeServer::header_only(length)?;
+    for (type_byte, length, expected) in length_cases()? {
+        let server = FakeServer::header_only(type_byte, length)?;
         let mut opts = server.opts();
         opts.client_timeout.connect = Some(UPPER_BOUND);
         let started = Instant::now();
