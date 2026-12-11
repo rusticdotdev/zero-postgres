@@ -1,7 +1,7 @@
 //! Extended query protocol messages.
 
 use crate::conversion::{ToParams, TypeRegistry};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::protocol::codec::MessageBuilder;
 use crate::protocol::types::{FormatCode, Oid};
 
@@ -34,7 +34,7 @@ pub fn write_parse(buf: &mut Vec<u8>, name: &str, query: &str, param_oids: &[Oid
 /// Uses per-parameter format codes based on `TypeRegistry::preferred_format()`:
 /// - NUMERIC uses text format (0)
 /// - All other types use binary format (1)
-pub fn write_bind<P: ToParams>(
+pub fn write_bind<P: ToParams + ?Sized>(
     buf: &mut Vec<u8>,
     portal: &str,
     statement_name: &str,
@@ -44,6 +44,13 @@ pub fn write_bind<P: ToParams>(
 ) -> Result<()> {
     super::reject_nul_byte(portal, "portal name")?;
     super::reject_nul_byte(statement_name, "statement name")?;
+    if params.param_count() != target_oids.len() {
+        return Err(Error::InvalidUsage(format!(
+            "{} parameter values for a statement with {} parameters",
+            params.param_count(),
+            target_oids.len()
+        )));
+    }
     log::debug!(
         "BIND {} {}",
         if statement_name.is_empty() {
@@ -190,7 +197,6 @@ pub fn write_flush(buf: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
 
     #[test]
     fn parse() {
@@ -213,6 +219,73 @@ mod tests {
             "{err}"
         );
         assert_eq!(buf, [1, 2, 3]);
+    }
+
+    #[test]
+    fn bind_rejects_parameter_count_mismatch() {
+        let cases: [(&str, fn(&mut Vec<u8>) -> Result<()>); 4] = [
+            (
+                "3 parameter values for a statement with 2 parameters",
+                |buf| {
+                    write_bind(
+                        buf,
+                        "",
+                        "stmt1",
+                        &(1i32, 2i32, 3i32),
+                        &[23, 23],
+                        &TypeRegistry::default(),
+                    )
+                },
+            ),
+            (
+                "2 parameter values for a statement with 3 parameters",
+                |buf| {
+                    write_bind(
+                        buf,
+                        "",
+                        "stmt1",
+                        &(1i32, 2i32),
+                        &[23, 23, 23],
+                        &TypeRegistry::default(),
+                    )
+                },
+            ),
+            (
+                "3 parameter values for a statement with 2 parameters",
+                |buf| {
+                    write_bind(
+                        buf,
+                        "",
+                        "stmt1",
+                        &[1i32, 2, 3][..],
+                        &[23, 23],
+                        &TypeRegistry::default(),
+                    )
+                },
+            ),
+            (
+                "2 parameter values for a statement with 3 parameters",
+                |buf| {
+                    write_bind(
+                        buf,
+                        "",
+                        "stmt1",
+                        &[1i32, 2][..],
+                        &[23, 23, 23],
+                        &TypeRegistry::default(),
+                    )
+                },
+            ),
+        ];
+        for (expected, write) in cases {
+            let mut buf = vec![1, 2, 3];
+            let err = write(&mut buf).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidUsage(message) if message == expected),
+                "{err}"
+            );
+            assert_eq!(buf, [1, 2, 3]);
+        }
     }
 
     #[test]
