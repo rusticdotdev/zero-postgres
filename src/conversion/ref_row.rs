@@ -77,7 +77,7 @@ impl FixedWireSize for zerocopy::big_endian::U64 {
 /// [length: i32 BE][value: T]
 /// ```
 ///
-/// Total size: 4 + size_of::<T>() bytes
+/// Total size: 4 + `size_of::<T>()` bytes
 ///
 /// # Example
 ///
@@ -92,7 +92,7 @@ impl FixedWireSize for zerocopy::big_endian::U64 {
 #[derive(Debug, Clone, Copy, FromBytes, KnownLayout, Immutable)]
 #[repr(C, packed)]
 pub struct LengthPrefixed<T> {
-    /// Length prefix (big-endian i32). Should equal size_of::<T>() for valid data.
+    /// Length prefix (big-endian i32). Should equal `size_of::<T>()` for valid data.
     len: zerocopy::big_endian::I32,
     /// The actual value.
     value: T,

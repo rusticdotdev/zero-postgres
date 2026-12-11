@@ -12,7 +12,7 @@ use super::Conn;
 
 /// Handle to a named portal for iterative row fetching.
 ///
-/// Created by [`Transaction::exec_portal_named()`]. Use [`exec()`](Self::exec) to retrieve rows
+/// Created by [`Transaction::exec_portal_named()`](super::Transaction::exec_portal_named). Use [`exec()`](Self::exec) to retrieve rows
 /// in batches. The lifetime parameter ties the portal to the transaction that created it,
 /// preventing the transaction from being committed/rolled back while the portal is alive.
 ///

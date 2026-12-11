@@ -11,7 +11,7 @@ use super::conn::timeout;
 
 /// Handle to an unnamed portal for async iterative row fetching.
 ///
-/// Created by [`Conn::exec_iter()`]. Use [`exec()`](Self::exec) to retrieve rows in batches.
+/// Created by [`Conn::exec_portal()`]. Use [`exec()`](Self::exec) to retrieve rows in batches.
 pub struct UnnamedPortal<'a> {
     pub(crate) conn: &'a mut Conn,
 }

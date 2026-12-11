@@ -94,6 +94,14 @@ postgres = "0.19"
 name = "bench_zero_compio"
 required-features = ["compio"]
 
+[[example]]
+name = "sync_tls"
+required-features = ["sync-tls"]
+
+[[example]]
+name = "async_tls"
+required-features = ["tokio-tls"]
+
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 alloc_instead_of_core = "warn"
