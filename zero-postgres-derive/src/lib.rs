@@ -68,7 +68,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         .map(|f| f.ident.as_ref().expect("named fields always have idents"))
         .collect();
     let field_types: Vec<_> = fields.iter().map(|f| &f.ty).collect();
-    let field_name_strs: Vec<_> = field_names.iter().map(|n| n.to_string()).collect();
+    let field_name_strs: Vec<_> = field_names.iter().map(|n| n.unraw().to_string()).collect();
 
     // Generate MaybeUninit declarations
     let uninit_decls = field_names
@@ -81,9 +81,8 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         });
 
     // Generate set flags
-    let set_flag_names: Vec<_> = field_names
-        .iter()
-        .map(|n| syn::Ident::new(&format!("{}_set", n), n.span()))
+    let set_flag_names: Vec<_> = (0..field_names.len())
+        .map(|index| syn::Ident::new(&format!("__set_{index}"), proc_macro2::Span::mixed_site()))
         .collect();
 
     let set_flag_decls = set_flag_names.iter().map(|flag| {

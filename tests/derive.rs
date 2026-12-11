@@ -55,6 +55,17 @@ struct FloatTypes {
 }
 
 #[derive(Debug, PartialEq, FromRow)]
+struct RawIdentifier {
+    r#type: String,
+}
+
+#[derive(Debug, PartialEq, FromRow)]
+struct SetSuffixedField {
+    a: i32,
+    a_set: i32,
+}
+
+#[derive(Debug, PartialEq, FromRow)]
 struct PartialUser {
     name: String,
 }
@@ -384,5 +395,33 @@ fn float_types() -> Result<(), Error> {
     assert!((rows[0].double_val - 4.56).abs() < 0.00001);
 
     conn.query_drop("DROP TABLE test_derive_floats")?;
+    Ok(())
+}
+
+#[test]
+fn raw_identifier_field() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    let expected = RawIdentifier {
+        r#type: "admin".to_string(),
+    };
+
+    let text: Option<RawIdentifier> = conn.query_first("SELECT 'admin' AS type")?;
+    assert_eq!(text.as_ref(), Some(&expected));
+
+    let binary: Option<RawIdentifier> = conn.exec_first("SELECT 'admin'::text AS type", ())?;
+    assert_eq!(binary, Some(expected));
+    Ok(())
+}
+
+#[test]
+fn field_named_like_another_field_with_set_suffix() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    let expected = SetSuffixedField { a: 1, a_set: 2 };
+
+    let text: Option<SetSuffixedField> = conn.query_first("SELECT 1 AS a, 2 AS a_set")?;
+    assert_eq!(text.as_ref(), Some(&expected));
+
+    let binary: Option<SetSuffixedField> = conn.exec_first("SELECT 1 AS a, 2 AS a_set", ())?;
+    assert_eq!(binary, Some(expected));
     Ok(())
 }
