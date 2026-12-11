@@ -1,7 +1,5 @@
 //! Query-related backend messages.
 
-use std::mem::size_of;
-
 use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
@@ -77,22 +75,21 @@ pub struct RowDescription<'a> {
 impl<'a> RowDescription<'a> {
     /// Parse a RowDescription message from payload bytes.
     pub fn parse(payload: &'a [u8]) -> Result<Self> {
-        let num_fields = U16BE::ref_from_bytes(&payload[..2])
-            .map_err(|e| Error::ProtocolBug(format!("RowDescription header: {e:?}")))?
-            .get() as usize;
-        let mut fields = Vec::with_capacity(num_fields);
-        let mut data = &payload[2..];
+        let (num_fields, mut data) = U16BE::ref_from_prefix(payload).map_err(|_unhelpful_err| {
+            Error::ProtocolBug("RowDescription: missing field count".into())
+        })?;
+        let mut fields = Vec::with_capacity(usize::from(num_fields.get()));
 
-        const TAIL_SIZE: usize = size_of::<FieldDescriptionTail>();
-
-        for _ in 0..num_fields {
+        for _ in 0..num_fields.get() {
             let (name, rest) = read_cstr(data)?;
-            let tail = FieldDescriptionTail::ref_from_bytes(&rest[..TAIL_SIZE])
-                .map_err(|e| Error::ProtocolBug(format!("FieldDescription tail: {e:?}")))?;
+            let (tail, rest) =
+                FieldDescriptionTail::ref_from_prefix(rest).map_err(|_unhelpful_err| {
+                    Error::ProtocolBug("RowDescription: truncated field description".into())
+                })?;
 
             fields.push(FieldDescription { name, tail });
 
-            data = &rest[TAIL_SIZE..];
+            data = rest;
         }
 
         Ok(Self { fields })
@@ -139,12 +136,12 @@ pub struct DataRow<'a> {
 impl<'a> DataRow<'a> {
     /// Parse a DataRow message from payload bytes.
     pub fn parse(payload: &'a [u8]) -> Result<Self> {
-        let head = DataRowHead::ref_from_bytes(&payload[..2])
-            .map_err(|e| Error::ProtocolBug(format!("DataRow header: {e:?}")))?;
+        let (head, columns_data) = DataRowHead::ref_from_prefix(payload)
+            .map_err(|_unhelpful_err| Error::ProtocolBug("DataRow: missing column count".into()))?;
 
         Ok(Self {
             num_columns: head.num_columns.get(),
-            columns_data: &payload[2..],
+            columns_data,
         })
     }
 
@@ -302,5 +299,82 @@ mod tests {
         assert_eq!(rows_affected("SELECT 18446744073709551616"), None);
         assert_eq!(rows_affected("INSERT 1"), None);
         assert_eq!(rows_affected(""), None);
+    }
+
+    fn assert_protocol_bug<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
+        assert!(
+            matches!(&result, Err(Error::ProtocolBug(message)) if message == expected),
+            "expected ProtocolBug({expected:?}), got {result:?}"
+        );
+    }
+
+    fn field_description(name: &str, type_oid: u32) -> Vec<u8> {
+        let mut bytes = name.as_bytes().to_vec();
+        bytes.push(0);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&0i16.to_be_bytes());
+        bytes.extend_from_slice(&type_oid.to_be_bytes());
+        bytes.extend_from_slice(&4i16.to_be_bytes());
+        bytes.extend_from_slice(&(-1i32).to_be_bytes());
+        bytes.extend_from_slice(&1u16.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn row_description_parses_fields() {
+        let mut payload = 2u16.to_be_bytes().to_vec();
+        payload.extend(field_description("id", 23));
+        payload.extend(field_description("name", 25));
+
+        let description = RowDescription::parse(&payload).unwrap();
+        let fields = description.fields();
+        assert_eq!(fields.len(), 2);
+        assert_eq!((fields[0].name, fields[0].type_oid()), ("id", 23));
+        assert_eq!((fields[1].name, fields[1].type_oid()), ("name", 25));
+    }
+
+    #[test]
+    fn row_description_rejects_missing_field_count() {
+        for payload in [&[][..], &[0]] {
+            assert_protocol_bug(
+                RowDescription::parse(payload),
+                "RowDescription: missing field count",
+            );
+        }
+    }
+
+    #[test]
+    fn row_description_rejects_truncated_field_description() {
+        let mut payload = 1u16.to_be_bytes().to_vec();
+        payload.extend(field_description("id", 23));
+        payload.pop();
+        assert_protocol_bug(
+            RowDescription::parse(&payload),
+            "RowDescription: truncated field description",
+        );
+    }
+
+    #[test]
+    fn row_description_rejects_more_fields_than_present() {
+        let mut payload = 2u16.to_be_bytes().to_vec();
+        payload.extend(field_description("id", 23));
+        assert!(matches!(
+            RowDescription::parse(&payload),
+            Err(Error::ProtocolBug(_))
+        ));
+    }
+
+    #[test]
+    fn data_row_rejects_missing_column_count() {
+        for payload in [&[][..], &[0]] {
+            assert_protocol_bug(DataRow::parse(payload), "DataRow: missing column count");
+        }
+    }
+
+    #[test]
+    fn data_row_keeps_columns_after_count() {
+        let row = DataRow::parse(&[0, 1, 255, 255, 255, 255]).unwrap();
+        assert_eq!(row.len(), 1);
+        assert_eq!(row.raw_data(), [255, 255, 255, 255]);
     }
 }

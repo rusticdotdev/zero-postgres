@@ -3,9 +3,8 @@
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
 use crate::error::{Error, Result};
-use crate::protocol::codec::read_u32;
 use crate::protocol::types::Oid;
-use zerocopy::byteorder::big_endian::U16 as U16BE;
+use zerocopy::byteorder::big_endian::{U16 as U16BE, U32 as U32BE};
 
 /// ParseComplete message - statement parsing completed.
 #[derive(Debug, Clone, Copy)]
@@ -80,20 +79,19 @@ pub struct ParameterDescription {
 impl ParameterDescription {
     /// Parse a ParameterDescription message from payload bytes.
     pub fn parse(payload: &[u8]) -> Result<Self> {
-        let head = ParameterDescriptionHead::ref_from_bytes(&payload[..2])
-            .map_err(|e| Error::ProtocolBug(format!("ParameterDescription header: {e:?}")))?;
+        let (head, rest) =
+            ParameterDescriptionHead::ref_from_prefix(payload).map_err(|_unhelpful_err| {
+                Error::ProtocolBug("ParameterDescription: missing parameter count".into())
+            })?;
+        let (oids, _) =
+            <[U32BE]>::ref_from_prefix_with_elems(rest, usize::from(head.num_params.get()))
+                .map_err(|_unhelpful_err| {
+                    Error::ProtocolBug("ParameterDescription: truncated parameter OIDs".into())
+                })?;
 
-        let num_params = head.num_params.get() as usize;
-        let mut param_oids = Vec::with_capacity(num_params);
-        let mut data = &payload[2..];
-
-        for _ in 0..num_params {
-            let (oid, rest) = read_u32(data)?;
-            param_oids.push(oid);
-            data = rest;
-        }
-
-        Ok(Self { param_oids })
+        Ok(Self {
+            param_oids: oids.iter().map(|oid| oid.get()).collect(),
+        })
     }
 
     /// Get the number of parameters.
@@ -114,5 +112,43 @@ impl ParameterDescription {
     /// Iterate over parameter type OIDs.
     pub fn iter(&self) -> impl Iterator<Item = &Oid> {
         self.param_oids.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_protocol_bug<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
+        assert!(
+            matches!(&result, Err(Error::ProtocolBug(message)) if message == expected),
+            "expected ProtocolBug({expected:?}), got {result:?}"
+        );
+    }
+
+    #[test]
+    fn parameter_description_parses_oids() {
+        let payload = [0, 2, 0, 0, 0, 23, 0, 0, 0, 25];
+        let description = ParameterDescription::parse(&payload).unwrap();
+        assert_eq!(description.oids(), [23, 25]);
+    }
+
+    #[test]
+    fn parameter_description_rejects_missing_parameter_count() {
+        for payload in [&[][..], &[0]] {
+            assert_protocol_bug(
+                ParameterDescription::parse(payload),
+                "ParameterDescription: missing parameter count",
+            );
+        }
+    }
+
+    #[test]
+    fn parameter_description_rejects_truncated_oids() {
+        let payload = [0, 2, 0, 0, 0, 23, 0, 0, 0];
+        assert_protocol_bug(
+            ParameterDescription::parse(&payload),
+            "ParameterDescription: truncated parameter OIDs",
+        );
     }
 }
