@@ -6,7 +6,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use zero_postgres::consts::{LARGE_MESSAGE_LIMIT_FROM_SERVER, SHORT_MESSAGE_LIMIT_FROM_SERVER};
+use zero_postgres::consts::{LARGE_MESSAGE_LIMIT_FROM_SERVER, SMALL_MESSAGE_LIMIT_FROM_SERVER};
 use zero_postgres::{Error, Opts};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -109,7 +109,7 @@ enum Expected {
     WithinLimit,
 }
 
-fn header_cases() -> [(u8, u32, Expected); 12] {
+fn header_cases() -> [(u8, u32, Expected); 24] {
     let exceeds = |length: u32, limit: u32| {
         Expected::ProtocolBug(format!(
             "message length {length} exceeds the limit of {limit}"
@@ -120,18 +120,35 @@ fn header_cases() -> [(u8, u32, Expected); 12] {
             "message length {length} is shorter than its own 4-byte length field"
         ))
     };
-    let short = SHORT_MESSAGE_LIMIT_FROM_SERVER;
+    let small = SMALL_MESSAGE_LIMIT_FROM_SERVER;
     let large = LARGE_MESSAGE_LIMIT_FROM_SERVER;
+    let parameter_description = 4 + 2 + 4 * u32::from(u16::MAX);
     [
-        (b'C', short + 1, exceeds(short + 1, short)),
-        (b'C', u32::MAX, exceeds(u32::MAX, short)),
-        (b'C', short, Expected::WithinLimit),
+        (b'S', small + 1, exceeds(small + 1, small)),
+        (b'S', u32::MAX, exceeds(u32::MAX, small)),
+        (b'S', small, Expected::WithinLimit),
+        (b'K', 265, exceeds(265, 264)),
+        (b'K', 264, Expected::WithinLimit),
+        (b'C', 69, exceeds(69, 68)),
+        (b'C', 68, Expected::WithinLimit),
+        (b'c', 5, exceeds(5, 4)),
+        (b'v', 10_013, exceeds(10_013, 10_012)),
+        (b'v', 10_012, Expected::WithinLimit),
+        (
+            b't',
+            parameter_description + 1,
+            exceeds(parameter_description + 1, parameter_description),
+        ),
+        (b't', parameter_description, Expected::WithinLimit),
+        (b'G', 3_336, exceeds(3_336, 3_335)),
+        (b'H', 3_336, exceeds(3_336, 3_335)),
+        (b'W', 3_336, exceeds(3_336, 3_335)),
         (b'Z', 6, exceeds(6, 5)),
-        (b'Z', short, exceeds(short, 5)),
+        (b'Z', small, exceeds(small, 5)),
         (b'Z', 5, Expected::WithinLimit),
         (b'1', 5, exceeds(5, 4)),
         (b'I', u32::MAX, exceeds(u32::MAX, 4)),
-        (b'D', short + 1, Expected::WithinLimit),
+        (b'D', small + 1, Expected::WithinLimit),
         (b'D', large + 1, exceeds(large + 1, large)),
         (b'E', u32::MAX, exceeds(u32::MAX, large)),
         (b'Z', 3, shorter(3)),

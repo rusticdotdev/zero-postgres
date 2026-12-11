@@ -1,24 +1,33 @@
+/// Constants.
+///
+/// They are collected from the official documentation and server code.
+///
+/// When talking about message size limits, a message length includes the size of the message length itself (4 bytes).
+///
 use crate::protocol::backend::{ReadyForQuery, msg_type};
 
 const SIZEOF_MESSAGE_LENGTH: u32 = size_of::<u32>() as u32;
 const SIZEOF_NUL: u32 = 1;
+const MAX_CANCEL_KEY_LENGTH: u32 = 256;
+const SERVER_COMPLETION_TAG_BUFSIZE: u32 = 64;
+const SERVER_MAX_STARTUP_PACKET_LENGTH: u32 = 10_000;
+const SERVER_MAX_TUPLE_ATTRIBUTE_NUMBER: u32 = 1664;
+const COPY_RESPONSE_LIMIT: u32 =
+    SIZEOF_MESSAGE_LENGTH + 1 + 2 + 2 * SERVER_MAX_TUPLE_ATTRIBUTE_NUMBER;
 
 /// Largest buffer the server allocates, which caps a field and a message payload.
 pub const SERVER_MAX_ALLOC_SIZE: u32 = 0x3fff_ffff;
 
-/// Includes the 4-byte length, excludes the 1-byte type.
 pub const LARGE_MESSAGE_LIMIT_FROM_CLIENT: u32 = SERVER_MAX_ALLOC_SIZE - SIZEOF_NUL;
 
-/// Includes the 4-byte length, excludes the 1-byte type.
 pub const LARGE_MESSAGE_LIMIT_FROM_SERVER: u32 =
     SERVER_MAX_ALLOC_SIZE - SIZEOF_NUL + SIZEOF_MESSAGE_LENGTH;
 
-/// Includes the 4-byte length, excludes the 1-byte type.
 pub const SMALL_MESSAGE_LIMIT_FROM_CLIENT: u32 = 10_000;
 
 pub const MAX_STARTUP_MESSAGE_LENGTH: u32 = 30_000;
 
-pub const SHORT_MESSAGE_LIMIT_FROM_SERVER: u32 = 30_000;
+pub const SMALL_MESSAGE_LIMIT_FROM_SERVER: u32 = 30_000;
 
 pub const fn message_limit_from_server(message_type: u8) -> u32 {
     match message_type {
@@ -29,7 +38,16 @@ pub const fn message_limit_from_server(message_type: u8) -> u32 {
         msg_type::NOTICE_RESPONSE => LARGE_MESSAGE_LIMIT_FROM_SERVER,
         msg_type::NOTIFICATION_RESPONSE => LARGE_MESSAGE_LIMIT_FROM_SERVER,
         msg_type::ROW_DESCRIPTION => LARGE_MESSAGE_LIMIT_FROM_SERVER,
-        msg_type::PARAMETER_DESCRIPTION => LARGE_MESSAGE_LIMIT_FROM_SERVER,
+        msg_type::PARAMETER_DESCRIPTION => SIZEOF_MESSAGE_LENGTH + 2 + 4 * u16::MAX as u32,
+        msg_type::NEGOTIATE_PROTOCOL_VERSION => {
+            SIZEOF_MESSAGE_LENGTH + 4 + 4 + SERVER_MAX_STARTUP_PACKET_LENGTH
+        }
+        msg_type::BACKEND_KEY_DATA => SIZEOF_MESSAGE_LENGTH + 4 + MAX_CANCEL_KEY_LENGTH,
+        msg_type::COMMAND_COMPLETE => SIZEOF_MESSAGE_LENGTH + SERVER_COMPLETION_TAG_BUFSIZE,
+        msg_type::COPY_IN_RESPONSE => COPY_RESPONSE_LIMIT,
+        msg_type::COPY_OUT_RESPONSE => COPY_RESPONSE_LIMIT,
+        msg_type::COPY_BOTH_RESPONSE => COPY_RESPONSE_LIMIT,
+        msg_type::COPY_DONE => SIZEOF_MESSAGE_LENGTH,
         msg_type::PARSE_COMPLETE => SIZEOF_MESSAGE_LENGTH,
         msg_type::BIND_COMPLETE => SIZEOF_MESSAGE_LENGTH,
         msg_type::CLOSE_COMPLETE => SIZEOF_MESSAGE_LENGTH,
@@ -37,6 +55,6 @@ pub const fn message_limit_from_server(message_type: u8) -> u32 {
         msg_type::PORTAL_SUSPENDED => SIZEOF_MESSAGE_LENGTH,
         msg_type::EMPTY_QUERY_RESPONSE => SIZEOF_MESSAGE_LENGTH,
         msg_type::READY_FOR_QUERY => SIZEOF_MESSAGE_LENGTH + size_of::<ReadyForQuery>() as u32,
-        _ => SHORT_MESSAGE_LIMIT_FROM_SERVER,
+        _ => SMALL_MESSAGE_LIMIT_FROM_SERVER,
     }
 }
