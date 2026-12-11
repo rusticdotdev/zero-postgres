@@ -92,6 +92,7 @@ impl<'a> RowDescription<'a> {
             data = rest;
         }
 
+        // TODO(strict): make sure there is no remaining bytes
         Ok(Self { fields })
     }
 
