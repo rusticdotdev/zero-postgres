@@ -27,7 +27,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/install-deps
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   test-db-backends:
     name: Test / ${{ matrix.db-image }}
@@ -57,7 +57,7 @@ jobs:
       - uses: ./.github/actions/install-deps
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
-        run: cargo test --all-features
+        run: cargo test --workspace --all-features
         env:
           DATABASE_URL: postgres://test:1234@localhost/test
 
