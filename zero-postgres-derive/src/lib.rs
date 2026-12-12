@@ -93,6 +93,9 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
     let match_arms_text = field_names.iter().zip(field_types.iter()).zip(set_flag_names.iter()).zip(field_name_strs.iter()).map(|(((name, ty), flag), name_str)| {
         quote! {
             #name_str => {
+                if #flag {
+                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("duplicate column: {}", #name_str)));
+                }
                 let __val: #ty = match __value {
                     None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
                     Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types),
@@ -108,6 +111,9 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
     let match_arms_binary = field_names.iter().zip(field_types.iter()).zip(set_flag_names.iter()).zip(field_name_strs.iter()).map(|(((name, ty), flag), name_str)| {
         quote! {
             #name_str => {
+                if #flag {
+                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("duplicate column: {}", #name_str)));
+                }
                 let __val: #ty = match __value {
                     None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
                     Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types),

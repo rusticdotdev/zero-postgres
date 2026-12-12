@@ -303,6 +303,225 @@ fn missing_column() -> Result<(), Error> {
     Ok(())
 }
 
+fn assert_duplicate_column<T: std::fmt::Debug>(result: Result<T, Error>) {
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, Error::Decode(RowDecodeError::Shape { reason, .. }) if reason.contains("duplicate column")),
+        "{err}"
+    );
+}
+
+#[test]
+fn duplicate_column_exec() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let sql = "SELECT 1::int8 AS id, 'a'::text AS name, 'b'::text AS name, 3::int4 AS age";
+    let stmt = conn.prepare(sql)?;
+    assert_duplicate_column(conn.exec_collect::<User, _, _>(&stmt, ()));
+    assert_duplicate_column(conn.exec_first::<User, _, _>(&stmt, ()));
+    assert_duplicate_column(conn.exec_collect::<User, _, _>(sql, ()));
+
+    let mut seen = 0;
+    let result = conn.exec_foreach(&stmt, (), |_: User| {
+        seen += 1;
+        Ok::<_, Error>(())
+    });
+    assert_duplicate_column(result);
+    assert_eq!(seen, 0);
+
+    let stmt = conn.prepare("SELECT 1::int8 AS id, 2::int8 AS id, 'a'::text AS name")?;
+    assert_duplicate_column(conn.exec_collect::<StrictUser, _, _>(&stmt, ()));
+
+    let stmt = conn.prepare(
+        "SELECT g::int8 AS id, 'a'::text AS name, g::int4 AS age, g::int4 AS age FROM generate_series(1, 3) g",
+    )?;
+    assert_duplicate_column(conn.exec_collect::<User, _, _>(&stmt, ()));
+
+    let stmt = conn.prepare("SELECT 1::int8 AS id, 'Alice'::text AS name, 25::int4 AS age")?;
+    let users: Vec<User> = conn.exec_collect(&stmt, ())?;
+    assert_eq!(
+        users,
+        vec![User {
+            id: 1,
+            name: "Alice".to_string(),
+            age: 25
+        }]
+    );
+    let strict: Option<StrictUser> =
+        conn.exec_first("SELECT 2::int8 AS id, 'Bob'::text AS name", ())?;
+    assert_eq!(
+        strict,
+        Some(StrictUser {
+            id: 2,
+            name: "Bob".to_string()
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn duplicate_column_query() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let sql = "SELECT 1::int8 AS id, 'a'::text AS name, 'b'::text AS name, 3::int4 AS age";
+    assert_duplicate_column(conn.query_collect::<User>(sql));
+    assert_duplicate_column(conn.query_first::<User>(sql));
+
+    let mut seen = 0;
+    let result = conn.query_foreach(sql, |_: User| {
+        seen += 1;
+        Ok::<_, Error>(())
+    });
+    assert_duplicate_column(result);
+    assert_eq!(seen, 0);
+
+    assert_duplicate_column(
+        conn.query_collect::<StrictUser>("SELECT 1::int8 AS id, 2::int8 AS id, 'a'::text AS name"),
+    );
+    assert_duplicate_column(conn.query_collect::<User>(
+        "SELECT g::int8 AS id, 'a'::text AS name, g::int4 AS age, g::int4 AS age FROM generate_series(1, 3) g",
+    ));
+
+    let users: Vec<User> =
+        conn.query_collect("SELECT 1::int8 AS id, 'Alice'::text AS name, 25::int4 AS age")?;
+    assert_eq!(
+        users,
+        vec![User {
+            id: 1,
+            name: "Alice".to_string(),
+            age: 25
+        }]
+    );
+    let strict: Option<StrictUser> =
+        conn.query_first("SELECT 2::int8 AS id, 'Bob'::text AS name")?;
+    assert_eq!(
+        strict,
+        Some(StrictUser {
+            id: 2,
+            name: "Bob".to_string()
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn duplicate_column_with_null() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let null_first =
+        "SELECT 1::int8 AS id, 'a'::text AS name, NULL::text AS email, 'x'::text AS email";
+    let null_second =
+        "SELECT 1::int8 AS id, 'a'::text AS name, 'x'::text AS email, NULL::text AS email";
+    let both_null =
+        "SELECT 1::int8 AS id, 'a'::text AS name, NULL::text AS email, NULL::text AS email";
+    for sql in [null_first, null_second, both_null] {
+        assert_duplicate_column(conn.query_collect::<UserWithOptional>(sql));
+        let stmt = conn.prepare(sql)?;
+        assert_duplicate_column(conn.exec_collect::<UserWithOptional, _, _>(&stmt, ()));
+    }
+
+    let rows: Vec<UserWithOptional> = conn.exec_collect(
+        "SELECT 1::int8 AS id, 'a'::text AS name, NULL::text AS email",
+        (),
+    )?;
+    assert_eq!(
+        rows,
+        vec![UserWithOptional {
+            id: 1,
+            name: "a".to_string(),
+            email: None
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn duplicate_unknown_column_skipped() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let sql = "SELECT 1 AS extra, 'Alice'::text AS name, 2 AS extra, NULL::text AS extra";
+    let users: Vec<PartialUser> = conn.query_collect(sql)?;
+    assert_eq!(
+        users,
+        vec![PartialUser {
+            name: "Alice".to_string()
+        }]
+    );
+    let stmt = conn.prepare(sql)?;
+    let users: Vec<PartialUser> = conn.exec_collect(&stmt, ())?;
+    assert_eq!(
+        users,
+        vec![PartialUser {
+            name: "Alice".to_string()
+        }]
+    );
+
+    let result = conn.exec_collect::<StrictUser, _, _>(
+        "SELECT 1::int8 AS id, 'a'::text AS name, 1 AS extra, 2 AS extra",
+        (),
+    );
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, Error::Decode(RowDecodeError::Shape { reason, .. }) if reason.contains("unknown column")),
+        "{err}"
+    );
+
+    let users: Vec<PartialUser> = conn.exec_collect(&stmt, ())?;
+    assert_eq!(users.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn duplicate_column_async() -> Result<(), Error> {
+    let db_url =
+        env::var("DATABASE_URL").unwrap_or_else(|_| "postgres://localhost/postgres".to_string());
+    let mut conn = zero_postgres::tokio::Conn::new(db_url.as_str()).await?;
+
+    let sql = "SELECT 1::int8 AS id, 'a'::text AS name, 'b'::text AS name, 3::int4 AS age";
+    assert_duplicate_column(conn.query_collect::<User>(sql).await);
+    assert_duplicate_column(conn.query_first::<User>(sql).await);
+    let stmt = conn.prepare(sql).await?;
+    assert_duplicate_column(conn.exec_collect::<User, _, _>(&stmt, ()).await);
+    assert_duplicate_column(conn.exec_first::<User, _, _>(&stmt, ()).await);
+
+    let null_first =
+        "SELECT 1::int8 AS id, 'a'::text AS name, NULL::text AS email, 'x'::text AS email";
+    assert_duplicate_column(conn.query_collect::<UserWithOptional>(null_first).await);
+    assert_duplicate_column(
+        conn.exec_collect::<UserWithOptional, _, _>(null_first, ())
+            .await,
+    );
+    assert_duplicate_column(
+        conn.exec_collect::<StrictUser, _, _>(
+            "SELECT 1::int8 AS id, 2::int8 AS id, 'a'::text AS name",
+            (),
+        )
+        .await,
+    );
+
+    let unknown = "SELECT 1 AS extra, 'Alice'::text AS name, 2 AS extra";
+    let users: Vec<PartialUser> = conn.query_collect(unknown).await?;
+    assert_eq!(users.len(), 1);
+    let users: Vec<PartialUser> = conn.exec_collect(unknown, ()).await?;
+    assert_eq!(users.len(), 1);
+
+    let user: Option<User> = conn
+        .exec_first(
+            "SELECT 1::int8 AS id, 'Alice'::text AS name, 25::int4 AS age",
+            (),
+        )
+        .await?;
+    assert_eq!(
+        user,
+        Some(User {
+            id: 1,
+            name: "Alice".to_string(),
+            age: 25
+        })
+    );
+    Ok(())
+}
+
 #[test]
 fn column_order_independence() -> Result<(), Error> {
     let mut conn = get_conn()?;
