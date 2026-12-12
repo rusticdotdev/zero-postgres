@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.5.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.4.0...derive-v0.5.0) - 2026-12-12
+
+### <!-- 1 -->Bug fixes
+- MaybeUninit memory leak in #[derive(FromRow)]
+- [**breaking**] reject duplicate columns in #[derive(FromRow)]
+- accept raw identifier and _set-suffixed field names in #[derive(FromRow)]
+
+### <!-- 9 -->Other
+- [**breaking**] refactor!: classify Error by the nature of the failure
+
 ## [v0.4.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.3.0...derive-v0.4.0) - 2026-12-02
 
 ### <!-- 0 -->New features
