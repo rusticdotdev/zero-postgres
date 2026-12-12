@@ -23,6 +23,17 @@ const NBASE: i128 = 10000;
 const DEC_DIGITS: i32 = 4;
 const MAX_MANTISSA: i128 = Decimal::MAX.mantissa();
 
+fn decode_digit(oid: Oid, bytes: [u8; 2]) -> Result<i128, ValueDecodeError> {
+    let digit = i128::from(u16::from_be_bytes(bytes));
+    if digit >= NBASE {
+        return Err(ValueDecodeError::malformed::<Decimal>(
+            oid,
+            "invalid NUMERIC digit",
+        ));
+    }
+    Ok(digit)
+}
+
 impl FromWireValue<'_> for Decimal {
     fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
@@ -102,9 +113,10 @@ impl FromWireValue<'_> for Decimal {
 
         let mut value: i128 = 0;
         for digit in leading_digits {
+            let digit = decode_digit(oid, *digit)?;
             value = value
                 .checked_mul(NBASE)
-                .and_then(|value| value.checked_add(i128::from(u16::from_be_bytes(*digit))))
+                .and_then(|value| value.checked_add(digit))
                 .ok_or_else(|| {
                     ValueDecodeError::precision_loss::<Self>(
                         oid,
@@ -115,7 +127,7 @@ impl FromWireValue<'_> for Decimal {
 
         let exponent = (i32::from(weight) - (ndigits as i32 - 1)) * DEC_DIGITS;
         let mut scale = exponent.min(0).unsigned_abs();
-        let mut last_digit = i128::from(u16::from_be_bytes(*last_digit));
+        let mut last_digit = decode_digit(oid, *last_digit)?;
         let mut last_digit_base = NBASE;
 
         let trailing_zeros = match scale.saturating_sub(u32::from(dscale)) {
@@ -396,6 +408,32 @@ mod tests {
         ] {
             Decimal::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err();
         }
+    }
+
+    #[test]
+    fn decimal_binary_decode_rejects_out_of_range_digit_anywhere() {
+        for digits in [[10000, 1], [1, 10000], [u16::MAX, 0], [0, 12345]] {
+            let error = Decimal::from_binary(
+                oid::NUMERIC,
+                &numeric(1, NUMERIC_POS, 0, &digits),
+                &TypeRegistry::default(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    &error.reason,
+                    ConversionReason::Malformed("invalid NUMERIC digit")
+                ),
+                "digits {:?}",
+                digits
+            );
+        }
+        Decimal::from_binary(
+            oid::NUMERIC,
+            &numeric(0, NUMERIC_POS, 0, &[10000]),
+            &TypeRegistry::default(),
+        )
+        .unwrap_err();
     }
 
     #[test]
