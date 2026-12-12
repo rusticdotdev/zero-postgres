@@ -70,60 +70,57 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
     let field_types: Vec<_> = fields.iter().map(|f| &f.ty).collect();
     let field_name_strs: Vec<_> = field_names.iter().map(|n| n.unraw().to_string()).collect();
 
-    // Generate MaybeUninit declarations
-    let uninit_decls = field_names
+    let option_decls: Vec<_> = field_names
         .iter()
         .zip(field_types.iter())
         .map(|(name, ty)| {
             quote! {
-                let mut #name: ::core::mem::MaybeUninit<#ty> = ::core::mem::MaybeUninit::uninit();
+                let mut #name: ::core::option::Option<#ty> = ::core::option::Option::None;
+            }
+        })
+        .collect();
+
+    // Generate match arms for text decoding
+    let match_arms_text = field_names
+        .iter()
+        .zip(field_types.iter())
+        .zip(field_name_strs.iter())
+        .map(|((name, ty), name_str)| {
+            quote! {
+                #name_str => {
+                    if #name.is_some() {
+                        return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("duplicate column: {}", #name_str)));
+                    }
+                    let __val: #ty = match __value {
+                        None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
+                        Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types),
+                    }
+                    .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
+                    #name = ::core::option::Option::Some(__val);
+                }
             }
         });
 
-    // Generate set flags
-    let set_flag_names: Vec<_> = (0..field_names.len())
-        .map(|index| syn::Ident::new(&format!("__set_{index}"), proc_macro2::Span::mixed_site()))
-        .collect();
-
-    let set_flag_decls = set_flag_names.iter().map(|flag| {
-        quote! { let mut #flag = false; }
-    });
-
-    // Generate match arms for text decoding
-    let match_arms_text = field_names.iter().zip(field_types.iter()).zip(set_flag_names.iter()).zip(field_name_strs.iter()).map(|(((name, ty), flag), name_str)| {
-        quote! {
-            #name_str => {
-                if #flag {
-                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("duplicate column: {}", #name_str)));
-                }
-                let __val: #ty = match __value {
-                    None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
-                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types),
-                }
-                .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
-                #name.write(__val);
-                #flag = true;
-            }
-        }
-    });
-
     // Generate match arms for binary decoding
-    let match_arms_binary = field_names.iter().zip(field_types.iter()).zip(set_flag_names.iter()).zip(field_name_strs.iter()).map(|(((name, ty), flag), name_str)| {
-        quote! {
-            #name_str => {
-                if #flag {
-                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("duplicate column: {}", #name_str)));
+    let match_arms_binary = field_names
+        .iter()
+        .zip(field_types.iter())
+        .zip(field_name_strs.iter())
+        .map(|((name, ty), name_str)| {
+            quote! {
+                #name_str => {
+                    if #name.is_some() {
+                        return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("duplicate column: {}", #name_str)));
+                    }
+                    let __val: #ty = match __value {
+                        None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
+                        Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types),
+                    }
+                    .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
+                    #name = ::core::option::Option::Some(__val);
                 }
-                let __val: #ty = match __value {
-                    None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
-                    Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types),
-                }
-                .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
-                #name.write(__val);
-                #flag = true;
             }
-        }
-    });
+        });
 
     // Generate fallback arm based on strict mode
     let fallback_arm = if strict {
@@ -140,63 +137,16 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
         }
     };
 
-    // Generate initialization checks
-    let init_checks = field_names
-        .iter()
-        .zip(set_flag_names.iter())
-        .zip(field_name_strs.iter())
-        .map(|((_name, flag), name_str)| {
-            quote! {
-                if !#flag {
-                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("missing column: {}", #name_str)));
-                }
-            }
-        });
-
     // Generate struct construction
-    let field_inits = field_names.iter().map(|name| {
-        quote! {
-            #name: unsafe { #name.assume_init() }
-        }
-    });
-
-    // Clone iterators for text implementation
-    let uninit_decls_text = uninit_decls.clone();
-    let set_flag_decls_text = set_flag_decls.clone();
-    let init_checks_text = init_checks.clone();
-    let field_inits_text = field_inits.clone();
-
-    // Clone for binary implementation
-    let uninit_decls_binary = field_names
+    let field_inits: Vec<_> = field_names
         .iter()
-        .zip(field_types.iter())
-        .map(|(name, ty)| {
-            quote! {
-                let mut #name: ::core::mem::MaybeUninit<#ty> = ::core::mem::MaybeUninit::uninit();
-            }
-        });
-
-    let set_flag_decls_binary = set_flag_names.iter().map(|flag| {
-        quote! { let mut #flag = false; }
-    });
-
-    let init_checks_binary = field_names
-        .iter()
-        .zip(set_flag_names.iter())
         .zip(field_name_strs.iter())
-        .map(|((_name, flag), name_str)| {
+        .map(|(name, name_str)| {
             quote! {
-                if !#flag {
-                    return Err(::zero_postgres::RowDecodeError::shape::<Self>(format!("missing column: {}", #name_str)));
-                }
+                #name: #name.ok_or_else(|| ::zero_postgres::RowDecodeError::shape::<Self>(format!("missing column: {}", #name_str)))?
             }
-        });
-
-    let field_inits_binary = field_names.iter().map(|name| {
-        quote! {
-            #name: unsafe { #name.assume_init() }
-        }
-    });
+        })
+        .collect();
 
     let expanded = quote! {
         impl #impl_generics ::zero_postgres::conversion::FromRow<'_> for #name #ty_generics #where_clause {
@@ -205,8 +155,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
                 __types: &::zero_postgres::conversion::TypeRegistry,
             ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
-                #(#uninit_decls_text)*
-                #(#set_flag_decls_text)*
+                #(#option_decls)*
 
                 let mut __values = __row.iter();
 
@@ -219,10 +168,8 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                     }
                 }
 
-                #(#init_checks_text)*
-
                 Ok(Self {
-                    #(#field_inits_text),*
+                    #(#field_inits),*
                 })
             }
 
@@ -231,8 +178,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
                 __types: &::zero_postgres::conversion::TypeRegistry,
             ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
-                #(#uninit_decls_binary)*
-                #(#set_flag_decls_binary)*
+                #(#option_decls)*
 
                 let mut __values = __row.iter();
 
@@ -245,10 +191,8 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                     }
                 }
 
-                #(#init_checks_binary)*
-
                 Ok(Self {
-                    #(#field_inits_binary),*
+                    #(#field_inits),*
                 })
             }
         }
