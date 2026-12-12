@@ -417,3 +417,221 @@ fn timestamptz_text_matches_binary() {
         );
     }
 }
+
+#[test]
+fn time_text_valid() {
+    let registry = TypeRegistry::default();
+    for (text, expected) in [
+        ("00:00:00", time::Time::MIDNIGHT),
+        (
+            "23:59:59.999999",
+            time::Time::from_hms_micro(23, 59, 59, 999_999).unwrap(),
+        ),
+        ("12:34:56", time::Time::from_hms(12, 34, 56).unwrap()),
+        (
+            "12:34:56.5",
+            time::Time::from_hms_micro(12, 34, 56, 500_000).unwrap(),
+        ),
+        (
+            "12:34:56.05",
+            time::Time::from_hms_micro(12, 34, 56, 50_000).unwrap(),
+        ),
+        (
+            "12:34:56.000001",
+            time::Time::from_hms_micro(12, 34, 56, 1).unwrap(),
+        ),
+        (
+            "12:34:56.123456",
+            time::Time::from_hms_micro(12, 34, 56, 123_456).unwrap(),
+        ),
+        (
+            "12:34:56.999999",
+            time::Time::from_hms_micro(12, 34, 56, 999_999).unwrap(),
+        ),
+        ("12:34:56.0", time::Time::from_hms(12, 34, 56).unwrap()),
+        ("00:59:59", time::Time::from_hms(0, 59, 59).unwrap()),
+    ] {
+        assert_eq!(
+            time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap(),
+            expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn time_text_24_00_00() {
+    let registry = TypeRegistry::default();
+    for text in ["24:00:00", "24:00:00.0", "24:00:00.000000"] {
+        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::OutOfRange("24:00:00 cannot be represented as time::Time")
+            ),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn time_text_past_24_00_00() {
+    let registry = TypeRegistry::default();
+    for text in [
+        "24:00:01",
+        "24:01:00",
+        "24:00:00.000001",
+        "25:00:00",
+        "99:59:59",
+        "99:59:59.999999",
+    ] {
+        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::OutOfRange("time is past 24:00:00")
+            ),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn time_text_malformed() {
+    let registry = TypeRegistry::default();
+    for bytes in [
+        &b""[..],
+        b"1:02:03",
+        b"12:34",
+        b"12:34:5",
+        b"12:60:00",
+        b"12:00:60",
+        b"12:34:56.",
+        b"23:59:59.9999999",
+        b"12:34:56+00",
+        b"12:34:56 ",
+        b" 12:34:56",
+        b"-1:00:00",
+        b"ab:cd:ef",
+        b"12-34-56",
+        b"12:34:56,5",
+        b"12:34:56.5x",
+        b"12:34:56\0",
+        b"12:3\x004:56",
+        b"\xef\xbc\x91\xef\xbc\x92:34:56",
+        b"12:34:56\xff",
+        b"\xff\xfe:34:56",
+        b"24:00:00 ",
+        b"24:60:00",
+    ] {
+        let error = time::Time::from_text(oid::TIME, bytes, &registry).unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::Malformed("time text is not in the HH:MM:SS[.ffffff] format")
+            ),
+            "{}: {error}",
+            bytes.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn time_text_wrong_oid() {
+    let registry = TypeRegistry::default();
+    for oid in [oid::TIMETZ, oid::TEXT, oid::TIMESTAMP, oid::INTERVAL] {
+        let error = time::Time::from_text(oid, b"12:34:56", &registry).unwrap_err();
+        assert!(
+            matches!(error.reason, ConversionReason::TypeMismatch(_)),
+            "{oid}: {error}"
+        );
+    }
+}
+
+#[test]
+fn time_binary_valid() {
+    let registry = TypeRegistry::default();
+    for (usecs, expected) in [
+        (0_i64, time::Time::MIDNIGHT),
+        (1, time::Time::from_hms_micro(0, 0, 0, 1).unwrap()),
+        (
+            86_399_999_999,
+            time::Time::from_hms_micro(23, 59, 59, 999_999).unwrap(),
+        ),
+        (
+            45_296_123_456,
+            time::Time::from_hms_micro(12, 34, 56, 123_456).unwrap(),
+        ),
+    ] {
+        assert_eq!(
+            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &registry).unwrap(),
+            expected,
+            "{usecs}"
+        );
+    }
+}
+
+#[test]
+fn time_binary_out_of_range() {
+    let registry = TypeRegistry::default();
+    for (usecs, message) in [
+        (
+            86_400_000_000_i64,
+            "24:00:00 cannot be represented as time::Time",
+        ),
+        (-1, "time is negative"),
+        (i64::MIN, "time is negative"),
+        (-256 * 3_600_000_000, "time is negative"),
+        (86_400_000_001, "time is past 24:00:00"),
+        (256 * 3_600_000_000, "time is past 24:00:00"),
+        (i64::MAX, "time is past 24:00:00"),
+    ] {
+        let error =
+            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &registry).unwrap_err();
+        assert!(
+            matches!(error.reason, ConversionReason::OutOfRange(reason) if reason == message),
+            "{usecs}: {error}"
+        );
+    }
+}
+
+#[test]
+fn time_binary_wrong_length() {
+    let registry = TypeRegistry::default();
+    for bytes in [&[][..], &[0; 4], &[0; 7], &[0; 9], &[0; 12]] {
+        let error = time::Time::from_binary(oid::TIME, bytes, &registry).unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::Malformed("invalid Time length")
+            ),
+            "{}: {error}",
+            bytes.len()
+        );
+    }
+}
+
+#[test]
+fn time_text_matches_binary() {
+    let registry = TypeRegistry::default();
+    for text in [
+        "00:00:00",
+        "00:00:00.000001",
+        "01:02:03.04",
+        "12:34:56.5",
+        "12:34:56.123456",
+        "23:59:59",
+        "23:59:59.999999",
+    ] {
+        let from_text = time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap();
+        let usecs = i64::from(from_text.hour()) * 3_600_000_000
+            + i64::from(from_text.minute()) * 60_000_000
+            + i64::from(from_text.second()) * 1_000_000
+            + i64::from(from_text.microsecond());
+        assert_eq!(
+            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &registry).unwrap(),
+            from_text,
+            "{text}"
+        );
+    }
+}

@@ -8,6 +8,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
+use super::time_of_day_util::{TimeOfDay, parse_time_of_day};
 use super::timestamptz_text::parse_timestamptz_usecs;
 use super::{FromWireValue, PG_EPOCH_JULIAN_DAY, ToWireValue, TypeRegistry};
 
@@ -66,19 +67,38 @@ impl ToWireValue for time::Date {
     }
 }
 
+const USECS_PER_DAY: i64 = 86_400_000_000;
+
+const TIME_TEXT_FORMAT: &str = "time text is not in the HH:MM:SS[.ffffff] format";
+
+const TIME_IS_24: &str = "24:00:00 cannot be represented as time::Time";
+
+const TIME_PAST_24: &str = "time is past 24:00:00";
+
 impl FromWireValue<'_> for time::Time {
     fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIME {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        let format_with_micro =
-            time::macros::format_description!("[hour]:[minute]:[second].[subsecond]");
-        let format_without_micro = time::macros::format_description!("[hour]:[minute]:[second]");
-        time::Time::parse(s, &format_with_micro)
-            .or_else(|_| time::Time::parse(s, &format_without_micro))
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid time"))
+        match parse_time_of_day(bytes) {
+            Some((
+                TimeOfDay {
+                    hour: 24,
+                    minute: 0,
+                    second: 0,
+                    microsecond: 0,
+                },
+                [],
+            )) => Err(ValueDecodeError::out_of_range::<Self>(oid, TIME_IS_24)),
+            Some((time_of_day, [])) => time::Time::from_hms_micro(
+                time_of_day.hour as u8,
+                time_of_day.minute as u8,
+                time_of_day.second as u8,
+                time_of_day.microsecond,
+            )
+            .map_err(|_unhelpful_err| ValueDecodeError::out_of_range::<Self>(oid, TIME_PAST_24)),
+            _ => Err(ValueDecodeError::malformed::<Self>(oid, TIME_TEXT_FORMAT)),
+        }
     }
 
     fn from_binary(
@@ -92,16 +112,26 @@ impl FromWireValue<'_> for time::Time {
         let arr: [u8; 8] = bytes.try_into().map_err(|_unhelpful_err| {
             ValueDecodeError::malformed::<Self>(oid, "invalid Time length")
         })?;
-        let usecs = i64::from_be_bytes(arr);
-        // Convert microseconds to hours, minutes, seconds, microseconds
-        let hours = (usecs / 3_600_000_000) as u8;
-        let remaining = usecs % 3_600_000_000;
-        let minutes = (remaining / 60_000_000) as u8;
-        let remaining = remaining % 60_000_000;
-        let seconds = (remaining / 1_000_000) as u8;
-        let micros = (remaining % 1_000_000) as u32;
-        time::Time::from_hms_micro(hours, minutes, seconds, micros)
-            .map_err(|_unhelpful_err| ValueDecodeError::out_of_range::<Self>(oid, "invalid time"))
+        match i64::from_be_bytes(arr) {
+            usecs @ 0..USECS_PER_DAY => {
+                // Convert microseconds to hours, minutes, seconds, microseconds
+                let hours = (usecs / 3_600_000_000) as u8;
+                let remaining = usecs % 3_600_000_000;
+                let minutes = (remaining / 60_000_000) as u8;
+                let remaining = remaining % 60_000_000;
+                let seconds = (remaining / 1_000_000) as u8;
+                let micros = (remaining % 1_000_000) as u32;
+                time::Time::from_hms_micro(hours, minutes, seconds, micros).map_err(
+                    |_unhelpful_err| ValueDecodeError::out_of_range::<Self>(oid, TIME_PAST_24),
+                )
+            }
+            USECS_PER_DAY => Err(ValueDecodeError::out_of_range::<Self>(oid, TIME_IS_24)),
+            ..0 => Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "time is negative",
+            )),
+            _ => Err(ValueDecodeError::out_of_range::<Self>(oid, TIME_PAST_24)),
+        }
     }
 }
 

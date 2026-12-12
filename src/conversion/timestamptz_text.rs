@@ -4,6 +4,8 @@ pub(super) mod tests;
 
 use crate::error::ConversionReason;
 
+use super::time_of_day_util::{decimal, digit_count, number2, parse_time_of_day, sexagesimal};
+
 const USECS_PER_SEC: i64 = 1_000_000;
 
 const SECS_PER_DAY: i64 = 86_400;
@@ -26,29 +28,6 @@ pub(super) fn parse_timestamptz_usecs(bytes: &[u8]) -> Result<i64, ConversionRea
     }
 }
 
-fn number2(tens: u8, ones: u8) -> Option<u32> {
-    (tens.is_ascii_digit() && ones.is_ascii_digit())
-        .then(|| u32::from(tens - b'0') * 10 + u32::from(ones - b'0'))
-}
-
-fn sexagesimal(tens: u8, ones: u8) -> Option<u32> {
-    number2(tens, ones).filter(|&value| value < 60)
-}
-
-fn digit_count(bytes: &[u8], max: usize) -> usize {
-    bytes
-        .iter()
-        .take(max + 1)
-        .position(|byte| !byte.is_ascii_digit())
-        .unwrap_or(bytes.len().min(max + 1))
-}
-
-fn decimal(digits: &[u8]) -> u32 {
-    digits
-        .iter()
-        .fold(0, |value, digit| value * 10 + u32::from(digit - b'0'))
-}
-
 fn parse_finite(bytes: &[u8]) -> Option<(i64, u32)> {
     let year_len = digit_count(bytes, 6);
     if !(4..=6).contains(&year_len) {
@@ -63,33 +42,12 @@ fn parse_finite(bytes: &[u8]) -> Option<(i64, u32)> {
         day_tens,
         day_ones,
         b' ',
-        hour_tens,
-        hour_ones,
-        b':',
-        minute_tens,
-        minute_ones,
-        b':',
-        second_tens,
-        second_ones,
         rest @ ..,
     ] = rest
     else {
         return None;
     };
-    let (microsecond, rest) = match rest {
-        [b'.', rest @ ..] => {
-            let fraction_len = digit_count(rest, 6);
-            if !(1..=6).contains(&fraction_len) {
-                return None;
-            }
-            let (fraction, rest) = rest.split_at(fraction_len);
-            (
-                decimal(fraction) * 10_u32.pow(6 - fraction_len as u32),
-                rest,
-            )
-        }
-        _ => (0, rest),
-    };
+    let (time_of_day, rest) = parse_time_of_day(rest)?;
     let [
         sign @ (b'+' | b'-'),
         offset_hour_tens,
@@ -135,17 +93,15 @@ fn parse_finite(bytes: &[u8]) -> Option<(i64, u32)> {
     let month = number2(*month_tens, *month_ones).filter(|month| (1..=12).contains(month))?;
     let day = number2(*day_tens, *day_ones)
         .filter(|&day| (1..=days_in_month(year, month)).contains(&day))?;
-    let hour = number2(*hour_tens, *hour_ones).filter(|&hour| hour < 24)?;
-    let minute = sexagesimal(*minute_tens, *minute_ones)?;
-    let second = sexagesimal(*second_tens, *second_ones)?;
+    let hour = Some(time_of_day.hour).filter(|&hour| hour < 24)?;
 
     let offset = i64::from(offset_hours * 3600 + offset_minutes * 60 + offset_seconds);
     let offset = if *sign == b'-' { -offset } else { offset };
-    let seconds_of_day = i64::from(hour * 3600 + minute * 60 + second);
+    let seconds_of_day = i64::from(hour * 3600 + time_of_day.minute * 60 + time_of_day.second);
     let pg_days = unix_days(year, month, day) - PG_EPOCH_UNIX_DAYS;
     Some((
         pg_days * SECS_PER_DAY + seconds_of_day - offset,
-        microsecond,
+        time_of_day.microsecond,
     ))
 }
 

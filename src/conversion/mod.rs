@@ -15,6 +15,7 @@ pub mod ref_row;
 mod row;
 mod std_time;
 mod string;
+mod time_of_day_util;
 mod timestamptz_text;
 mod unit;
 
