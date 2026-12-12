@@ -64,15 +64,15 @@ pub struct ConnectionStateMachine<'a> {
     /// SSL response byte, set by driver after ReadByte
     ssl_response: u8,
     /// Whether the driver can perform a TLS handshake
-    tls_supported: bool,
+    is_tls_compiled: bool,
     tls_server_end_point: Option<Vec<u8>>,
 }
 
 impl<'a> ConnectionStateMachine<'a> {
     /// Create a new connection state machine.
     ///
-    /// `tls_supported` tells whether the driver can handle [`Action::TlsHandshake`].
-    pub fn new(options: &'a Opts, tls_supported: bool) -> Self {
+    /// `is_tls_compiled` tells whether the driver can handle [`Action::TlsHandshake`].
+    pub fn new(options: &'a Opts, is_tls_compiled: bool) -> Self {
         Self {
             state: State::Initial,
             options,
@@ -85,7 +85,7 @@ impl<'a> ConnectionStateMachine<'a> {
             #[cfg(feature = "auth-gss")]
             gss_step: None,
             ssl_response: 0,
-            tls_supported,
+            is_tls_compiled,
             tls_server_end_point: None,
         }
     }
@@ -112,21 +112,21 @@ impl<'a> ConnectionStateMachine<'a> {
     fn handle_initial(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         buffer_set.write_buffer.clear();
 
-        if self.options.tls_mode.requires_tls() && !self.tls_supported {
-            return Err(Error::InvalidOpts(
-                "TLS requested but TLS feature not enabled".into(),
-            ));
-        }
-        let send_ssl_request = self.tls_supported;
-
-        if send_ssl_request {
-            write_ssl_request(&mut buffer_set.write_buffer);
-            self.state = State::WaitingSslResponse;
-            Ok(Action::WriteAndReadByte)
-        } else {
-            self.write_startup_message(&mut buffer_set.write_buffer)?;
-            self.state = State::WaitingAuth;
-            Ok(Action::WriteAndReadMessage)
+        let is_tls_supported = self.is_tls_compiled && self.options.socket.is_none();
+        match (is_tls_supported, self.options.tls_mode.requires_tls()) {
+            (true, _) => {
+                write_ssl_request(&mut buffer_set.write_buffer);
+                self.state = State::WaitingSslResponse;
+                Ok(Action::WriteAndReadByte)
+            }
+            (false, true) => Err(Error::InvalidOpts(
+                "TLS requested but the TLS feature is not enabled or Opts::socket is set".into(),
+            )),
+            (false, false) => {
+                self.write_startup_message(&mut buffer_set.write_buffer)?;
+                self.state = State::WaitingAuth;
+                Ok(Action::WriteAndReadMessage)
+            }
         }
     }
 
@@ -887,7 +887,7 @@ mod tests {
     const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x2F];
 
     #[test]
-    fn initial_step_sends_ssl_request_when_tls_supported() {
+    fn initial_step_sends_ssl_request_when_tls_compiled() {
         for tls_mode in TlsMode::ALL {
             let options = Opts {
                 tls_mode,
@@ -907,14 +907,29 @@ mod tests {
     }
 
     #[test]
-    fn initial_step_without_tls_support_allows_only_insecure() {
+    fn initial_step_without_tls_compiled_allows_only_insecure() {
+        assert_initial_step_allows_only_insecure(false, None);
+    }
+
+    #[test]
+    fn initial_step_with_unix_socket_allows_only_insecure() {
+        for is_tls_compiled in [false, true] {
+            assert_initial_step_allows_only_insecure(
+                is_tls_compiled,
+                Some("/tmp/.s.PGSQL.5432".into()),
+            );
+        }
+    }
+
+    fn assert_initial_step_allows_only_insecure(is_tls_compiled: bool, socket: Option<String>) {
         for tls_mode in TlsMode::ALL {
             let options = Opts {
                 user: "alice".into(),
+                socket: socket.clone(),
                 tls_mode,
                 ..Opts::default()
             };
-            let mut machine = ConnectionStateMachine::new(&options, false);
+            let mut machine = ConnectionStateMachine::new(&options, is_tls_compiled);
             let mut buffer_set = BufferSet::new();
             let result = machine.step(&mut buffer_set);
             if tls_mode == TlsMode::Insecure {
