@@ -36,10 +36,6 @@ pub fn write_parse(buf: &mut Vec<u8>, name: &str, query: &str, param_oids: &[Oid
 /// - `statement_name`: Prepared statement name
 /// - `params`: Parameter values (tuple of ToValue types)
 /// - `target_oids`: Target OIDs for encoding parameters
-///
-/// Uses per-parameter format codes based on `TypeRegistry::preferred_format()`:
-/// - NUMERIC uses text format (0)
-/// - All other types use binary format (1)
 pub fn write_bind<P: ToParams + ?Sized>(
     buf: &mut Vec<u8>,
     portal: &str,
@@ -83,11 +79,9 @@ pub fn write_bind<P: ToParams + ?Sized>(
     msg.write_cstr(portal);
     msg.write_cstr(statement_name);
 
-    // Parameter format codes: one per parameter
-    msg.write_u16(param_count);
-    for &oid in target_oids {
-        msg.write_i16(types.preferred_format(oid) as i16);
-    }
+    // Parameter format codes
+    msg.write_i16(1);
+    msg.write_i16(FormatCode::Binary as i16);
 
     // Parameter values (count + length-prefixed data)
     msg.write_u16(param_count);

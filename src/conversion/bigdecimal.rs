@@ -8,6 +8,7 @@ use bigdecimal::num_bigint::{BigInt, Sign};
 use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::numeric_util::encode_numeric_decimal_digits;
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NUMERIC_POS: u16 = 0x0000;
@@ -156,15 +157,16 @@ impl ToWireValue for BigDecimal {
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::NUMERIC => {
-                let scale = self.fractional_digit_count();
-                let text = if self.sign() == Sign::NoSign && scale > 0 {
-                    format!("0e-{}", scale)
-                } else {
-                    self.to_string()
-                };
-                buf.extend_from_slice(&(text.len() as i32).to_be_bytes());
-                buf.extend_from_slice(text.as_bytes());
-                Ok(())
+                let (unscaled, scale) = self.as_bigint_and_scale();
+                let decimal_digits = unscaled.magnitude().to_radix_le(10);
+                encode_numeric_decimal_digits(
+                    unscaled.sign() == Sign::Minus,
+                    decimal_digits.iter().rev().copied(),
+                    (decimal_digits.len() as i64 - 1).saturating_sub(scale),
+                    scale.max(0),
+                    buf,
+                )
+                .map_err(|reason| ValueEncodeError::new::<Self>(target_oid, reason))
             }
             _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }

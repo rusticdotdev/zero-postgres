@@ -1,5 +1,9 @@
 use super::*;
+use crate::conversion::numeric_util::{encode_numeric_text, numeric_to_string};
 use crate::error::ConversionReason;
+
+const INTEGER_DIGITS_MAX: i64 = (i16::MAX as i64 + 1) * DEC_DIGITS;
+const DSCALE_MAX: i64 = 0x3FFF;
 
 fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -27,13 +31,22 @@ fn unscaled_and_scale(decimal: &BigDecimal) -> (String, i64) {
     (unscaled.to_string(), scale)
 }
 
-fn encoded_text(decimal: &BigDecimal) -> String {
+fn encoded(decimal: &BigDecimal) -> Vec<u8> {
     let mut buf = Vec::new();
     decimal
         .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
         .unwrap();
     assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
-    String::from_utf8(buf[4..].to_vec()).unwrap()
+    buf.split_off(4)
+}
+
+fn encoded_numeric_string(decimal: &BigDecimal) -> String {
+    let mut buf = Vec::new();
+    decimal
+        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .unwrap();
+    assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
+    numeric_to_string(&buf[4..]).unwrap()
 }
 
 #[test]
@@ -169,33 +182,50 @@ fn binary_decode_invalid_input() {
 
 #[test]
 fn encode() {
-    assert_eq!(encoded_text(&"12345.6789".parse().unwrap()), "12345.6789");
-    assert_eq!(encoded_text(&"-0.50".parse().unwrap()), "-0.50");
-    assert_eq!(encoded_text(&BigDecimal::from(0)), "0");
+    assert_eq!(
+        encoded_numeric_string(&"12345.6789".parse().unwrap()),
+        "12345.6789"
+    );
+    assert_eq!(encoded_numeric_string(&"-0.50".parse().unwrap()), "-0.50");
+    assert_eq!(encoded_numeric_string(&BigDecimal::from(0)), "0");
 }
 
 #[test]
 fn encode_zero_keeps_scale() {
     let cases = [
         (0, "0"),
-        (1, "0e-1"),
-        (2, "0e-2"),
-        (30, "0e-30"),
-        (i64::MAX, "0e-9223372036854775807"),
+        (1, "0.0"),
+        (2, "0.00"),
+        (30, "0.000000000000000000000000000000"),
         (-3, "0"),
+        (i64::MIN, "0"),
     ];
     for (scale, expected) in cases {
         let zero = BigDecimal::new(BigInt::from(0), scale);
-        let text = encoded_text(&zero);
-        assert_eq!(text, expected);
+        assert_eq!(encoded_numeric_string(&zero), expected);
     }
 
-    for scale in [1, 2, 30] {
+    for scale in [0, 1, 2, 30, 16383] {
         let zero = BigDecimal::new(BigInt::from(0), scale);
-        let text = encoded_text(&zero);
+        let mut buf = Vec::new();
+        zero.encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        assert_eq!(buf[4..], numeric(0, NUMERIC_POS, scale as u16, &[]));
         let decoded =
-            BigDecimal::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap();
+            BigDecimal::from_binary(oid::NUMERIC, &buf[4..], &TypeRegistry::default()).unwrap();
         assert_eq!(unscaled_and_scale(&decoded), ("0".to_string(), scale));
+    }
+
+    for scale in [DSCALE_MAX + 1, i64::from(u16::MAX) + 1, i64::MAX] {
+        let mut buf = vec![0xAA];
+        let error = BigDecimal::new(BigInt::from(0), scale)
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap_err();
+        assert!(matches!(
+            error.reason,
+            ConversionReason::OutOfRange("value overflows numeric format")
+        ));
+        assert_eq!(buf, [0xAA]);
     }
 }
 
@@ -329,7 +359,7 @@ fn binary_decode_truncated_input() {
 }
 
 #[test]
-fn encode_round_trip_through_text_decode() {
+fn encode_round_trip_through_binary_decode() {
     for decimal in [
         BigDecimal::new(BigInt::from(1), -3),
         BigDecimal::new(BigInt::from(1), 10),
@@ -338,9 +368,10 @@ fn encode_round_trip_through_text_decode() {
         BigDecimal::new(BigInt::from(-1), 30),
         BigDecimal::new(BigInt::from(1), -30),
     ] {
-        let text = encoded_text(&decimal);
+        let text = encoded_numeric_string(&decimal);
         let decoded =
-            BigDecimal::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap();
+            BigDecimal::from_binary(oid::NUMERIC, &encoded(&decimal), &TypeRegistry::default())
+                .unwrap();
         assert_eq!(decoded, decimal, "{}", text);
         if decimal.as_bigint_and_exponent().1 >= 0 {
             assert_eq!(
@@ -365,7 +396,7 @@ fn encode_appends_and_wrong_oid_leaves_buffer_untouched() {
     BigDecimal::from(7)
         .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
         .unwrap();
-    assert_eq!(buf, [0xAA, 0, 0, 0, 1, b'7']);
+    assert_eq!(buf, [0xAA, 0, 0, 0, 10, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7]);
 }
 
 #[test]
@@ -398,5 +429,148 @@ fn binary_decode_32768_digit_groups() {
     assert_eq!(
         unscaled_and_scale(&decoded(i16::MAX, NUMERIC_NEG, 0, &[9999; 0x8000])),
         (format!("-{nines}"), 0)
+    );
+}
+
+fn assert_encodes_like_text(decimal: &BigDecimal) {
+    let value = encoded(decimal);
+    let text = decimal.to_plain_string();
+    let mut from_text = Vec::new();
+    encode_numeric_text(text.as_bytes(), &mut from_text).unwrap();
+    assert_eq!(value, from_text[4..], "{text}");
+    let decoded = BigDecimal::from_binary(oid::NUMERIC, &value, &TypeRegistry::default()).unwrap();
+    assert_eq!(&decoded, decimal, "{text}");
+    let scale = decimal.as_bigint_and_exponent().1;
+    if scale >= 0 {
+        assert_eq!(decoded.as_bigint_and_exponent().1, scale, "{text}");
+    }
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % bound
+    }
+}
+
+#[test]
+fn encode_exact_bytes() {
+    let cases: [(i64, i64, i16, u16, u16, &[u16]); 10] = [
+        (123, -5, 1, NUMERIC_POS, 0, &[1230]),
+        (-1, -4, 1, NUMERIC_NEG, 0, &[1]),
+        (1, -3, 0, NUMERIC_POS, 0, &[1000]),
+        (15, 1, 0, NUMERIC_POS, 1, &[1, 5000]),
+        (-5, 1, -1, NUMERIC_NEG, 1, &[5000]),
+        (1, 4, -1, NUMERIC_POS, 4, &[1]),
+        (1, 5, -2, NUMERIC_POS, 5, &[1000]),
+        (100, 2, 0, NUMERIC_POS, 2, &[1]),
+        (123_456_789, 0, 2, NUMERIC_POS, 0, &[1, 2345, 6789]),
+        (100_000_001, 0, 2, NUMERIC_POS, 0, &[1, 0, 1]),
+    ];
+    for (unscaled, scale, weight, sign, dscale, digits) in cases {
+        assert_eq!(
+            encoded(&BigDecimal::new(BigInt::from(unscaled), scale)),
+            numeric(weight, sign, dscale, digits),
+            "{unscaled} {scale}"
+        );
+    }
+}
+
+#[test]
+fn encode_negative_scale() {
+    for unscaled in [1, -1, 7, 12345, -99_999_999, 10_000] {
+        for scale in -12..=0 {
+            assert_encodes_like_text(&BigDecimal::new(BigInt::from(unscaled), scale));
+        }
+    }
+    assert_eq!(
+        encoded(&BigDecimal::new(BigInt::from(1), 1 - INTEGER_DIGITS_MAX)),
+        numeric(i16::MAX, NUMERIC_POS, 0, &[1000])
+    );
+    assert_eq!(
+        encoded(&BigDecimal::new(
+            BigInt::from(-9999),
+            4 - INTEGER_DIGITS_MAX
+        )),
+        numeric(i16::MAX, NUMERIC_NEG, 0, &[9999])
+    );
+}
+
+#[test]
+fn encode_long_values() {
+    let mut random = Lcg(0xb16);
+    for length in [19, 20, 21, 100, 999, 1000, 1001, 1003, 2500] {
+        for _ in 0..3 {
+            let mut digits: String =
+                core::iter::repeat_with(|| char::from(b'0' + random.below(10) as u8))
+                    .take(length)
+                    .collect();
+            digits.replace_range(..1, "7");
+            let unscaled: BigInt = digits.parse().unwrap();
+            for scale in [
+                -50,
+                -1,
+                0,
+                1,
+                3,
+                4,
+                5,
+                length as i64 - 1,
+                length as i64,
+                length as i64 + 7,
+            ] {
+                assert_encodes_like_text(&BigDecimal::new(unscaled.clone(), scale));
+                assert_encodes_like_text(&BigDecimal::new(-unscaled.clone(), scale));
+            }
+        }
+    }
+    let with_trailing_zeros: BigInt = format!("1{}", "0".repeat(1200)).parse().unwrap();
+    assert_eq!(
+        encoded(&BigDecimal::new(with_trailing_zeros.clone(), 0)),
+        numeric(300, NUMERIC_POS, 0, &[1])
+    );
+    assert_eq!(
+        encoded(&BigDecimal::new(with_trailing_zeros, 1200)),
+        numeric(0, NUMERIC_POS, 1200, &[1])
+    );
+}
+
+#[test]
+fn encode_overflow_leaves_buffer_untouched() {
+    for (unscaled, scale) in [
+        (1, -INTEGER_DIGITS_MAX),
+        (-1, -INTEGER_DIGITS_MAX),
+        (10, 1 - INTEGER_DIGITS_MAX),
+        (1, i64::MIN),
+        (1, i64::MIN + 1),
+        (1, DSCALE_MAX + 1),
+        (-1, DSCALE_MAX + 1),
+        (1, i64::MAX),
+    ] {
+        let mut buf = vec![0xAA];
+        let error = BigDecimal::new(BigInt::from(unscaled), scale)
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::OutOfRange("value overflows numeric format")
+            ),
+            "{unscaled} {scale}"
+        );
+        assert_eq!(buf, [0xAA]);
+    }
+    assert_eq!(
+        encoded(&BigDecimal::new(BigInt::from(1), 16_383)),
+        numeric(-4096, NUMERIC_POS, 16_383, &[10])
+    );
+    assert_eq!(
+        encoded(&BigDecimal::new(BigInt::from(0), -INTEGER_DIGITS_MAX)),
+        numeric(0, NUMERIC_POS, 0, &[])
     );
 }

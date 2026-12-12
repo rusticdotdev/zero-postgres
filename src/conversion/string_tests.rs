@@ -1,4 +1,5 @@
 use super::*;
+use crate::conversion::numeric_util::numeric_to_string;
 use crate::error::ConversionReason;
 use crate::type_registry::PgTypeKind;
 
@@ -164,17 +165,17 @@ fn numeric_encode() {
     "-12.50"
         .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
         .unwrap();
-    assert_eq!(buf, [0, 0, 0, 6, b'-', b'1', b'2', b'.', b'5', b'0']);
+    assert_eq!(
+        buf,
+        [0, 0, 0, 12, 0, 2, 0, 0, 0x40, 0, 0, 2, 0, 12, 0x13, 0x88]
+    );
 
     let mut owned = Vec::new();
     String::from("-12.50")
         .encode(oid::NUMERIC, &mut owned, &TypeRegistry::default())
         .unwrap();
     assert_eq!(owned, buf);
-    assert_eq!(
-        <&str>::from_text(oid::NUMERIC, &buf[4..], &TypeRegistry::default()).unwrap(),
-        "-12.50"
-    );
+    assert_eq!(numeric_to_string(&buf[4..]).unwrap(), "-12.50");
 }
 
 #[test]
@@ -220,15 +221,6 @@ fn xml_encode() {
         .encode(oid::XML, &mut owned, &TypeRegistry::default())
         .unwrap();
     assert_eq!(owned, buf);
-}
-
-#[test]
-fn xml_parameter_uses_text_format() {
-    use crate::protocol::types::FormatCode;
-    assert!(matches!(
-        TypeRegistry::default().preferred_format(oid::XML),
-        FormatCode::Text
-    ));
 }
 
 const MOOD: Oid = 20084;
@@ -404,7 +396,6 @@ fn encode_to_each_builtin_text_type() {
         oid::BPCHAR,
         oid::NAME,
         oid::JSON,
-        oid::NUMERIC,
         oid::XML,
     ] {
         let mut buf = b"xy".to_vec();
@@ -426,6 +417,16 @@ fn encode_to_each_builtin_text_type() {
             .unwrap();
         assert_eq!(empty, [0, 0, 0, 0]);
     }
+
+    let mut buf = b"xy".to_vec();
+    text.encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    String::from(text)
+        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    "".encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .unwrap_err();
+    assert_eq!(buf, b"xy");
 }
 
 #[test]

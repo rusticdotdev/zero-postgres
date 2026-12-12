@@ -5,7 +5,10 @@ mod tests;
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::numeric_util::{numeric_to_f32, numeric_to_f64};
+use super::numeric_util::{
+    NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, encode_numeric_finite_float, encode_numeric_special,
+    numeric_to_f32, numeric_to_f64,
+};
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 // === Integer types ===
@@ -470,13 +473,12 @@ impl ToWireValue for f32 {
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&(*self as f64).to_bits().to_be_bytes());
             }
-            oid::NUMERIC => {
-                // NUMERIC uses text format
-                let s = self.to_string();
-                let bytes = s.as_bytes();
-                buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
-                buf.extend_from_slice(bytes);
-            }
+            oid::NUMERIC => match (self.is_nan(), self.is_infinite(), self.is_sign_negative()) {
+                (true, _, _) => encode_numeric_special(NUMERIC_NAN, buf),
+                (false, true, false) => encode_numeric_special(NUMERIC_PINF, buf),
+                (false, true, true) => encode_numeric_special(NUMERIC_NINF, buf),
+                (false, false, _) => encode_numeric_finite_float(*self, buf),
+            },
             _ => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
         Ok(())
@@ -566,13 +568,12 @@ impl ToWireValue for f64 {
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&self.to_bits().to_be_bytes());
             }
-            oid::NUMERIC => {
-                // NUMERIC uses text format
-                let s = self.to_string();
-                let bytes = s.as_bytes();
-                buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
-                buf.extend_from_slice(bytes);
-            }
+            oid::NUMERIC => match (self.is_nan(), self.is_infinite(), self.is_sign_negative()) {
+                (true, _, _) => encode_numeric_special(NUMERIC_NAN, buf),
+                (false, true, false) => encode_numeric_special(NUMERIC_PINF, buf),
+                (false, true, true) => encode_numeric_special(NUMERIC_NINF, buf),
+                (false, false, _) => encode_numeric_finite_float(*self, buf),
+            },
             _ => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
         Ok(())

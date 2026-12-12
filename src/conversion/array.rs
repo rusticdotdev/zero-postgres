@@ -191,14 +191,6 @@ impl<T: ToWireValue> ToWireValue for PgArray<T> {
         let element_oid = match element_oid_of_array(target_oid)
             .or_else(|| element_oid_of_registered_array(target_oid, types))
         {
-            Some(oid::NUMERIC) => {
-                return Err(ValueEncodeError::new::<Self>(
-                    target_oid,
-                    ConversionReason::TypeMismatch(
-                        "numeric array is not supported, because numeric elements are encoded as text",
-                    ),
-                ));
-            }
             None => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
             Some(element_oid) => element_oid,
         };

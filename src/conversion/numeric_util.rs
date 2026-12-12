@@ -1,5 +1,3 @@
-//! Utility functions for decoding PostgreSQL NUMERIC binary format.
-
 use core::fmt::Write;
 
 use arrayvec::ArrayString;
@@ -7,10 +5,16 @@ use arrayvec::ArrayString;
 use crate::error::ConversionReason;
 
 // NUMERIC sign constants
-const NUMERIC_NEG: u16 = 0x4000;
-const NUMERIC_NAN: u16 = 0xC000;
-const NUMERIC_PINF: u16 = 0xD000;
-const NUMERIC_NINF: u16 = 0xF000;
+pub(super) const NUMERIC_POS: u16 = 0x0000;
+pub(super) const NUMERIC_NEG: u16 = 0x4000;
+pub(super) const NUMERIC_NAN: u16 = 0xC000;
+pub(super) const NUMERIC_PINF: u16 = 0xD000;
+pub(super) const NUMERIC_NINF: u16 = 0xF000;
+
+const NUMERIC_DSCALE_MAX: u16 = 0x3FFF;
+const NUMERIC_HEADER_SIZE: usize = 12;
+const NUMERIC_INVALID_SYNTAX: &str = "invalid input syntax for type numeric";
+const NUMERIC_VALUE_OVERFLOW: &str = "value overflows numeric format";
 
 const F64_MIDPOINT_MAX_SIGNIFICANT_DIGITS: usize = 768;
 const NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS: usize = 4;
@@ -294,6 +298,614 @@ pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32, ConversionReason> {
     }
 
     Ok(value)
+}
+
+fn numeric_header(
+    ndigits: usize,
+    weight: i16,
+    sign: u16,
+    dscale: u16,
+) -> [u8; NUMERIC_HEADER_SIZE] {
+    let length = ((NUMERIC_HEADER_SIZE - 4 + 2 * ndigits) as i32).to_be_bytes();
+    let ndigits = (ndigits as u16).to_be_bytes();
+    let weight = weight.to_be_bytes();
+    let sign = sign.to_be_bytes();
+    let dscale = dscale.to_be_bytes();
+    [
+        length[0], length[1], length[2], length[3], ndigits[0], ndigits[1], weight[0], weight[1],
+        sign[0], sign[1], dscale[0], dscale[1],
+    ]
+}
+
+fn numeric_dscale(dscale: i64) -> Result<u16, ConversionReason> {
+    u16::try_from(dscale)
+        .ok()
+        .filter(|&dscale| dscale <= NUMERIC_DSCALE_MAX)
+        .ok_or(ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW))
+}
+
+fn numeric_weight(weight: i64) -> Result<i16, ConversionReason> {
+    i16::try_from(weight).map_err(|_error| ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW))
+}
+
+pub(super) fn encode_numeric_special(sign: u16, buf: &mut Vec<u8>) {
+    buf.extend_from_slice(&numeric_header(0, 0, sign, 0));
+}
+
+pub(super) fn encode_numeric_decimal_digits(
+    negative: bool,
+    decimal_digits: impl Iterator<Item = u8>,
+    dweight: i64,
+    dscale: i64,
+    buf: &mut Vec<u8>,
+) -> Result<(), ConversionReason> {
+    const DEC_DIGITS: i64 = NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS as i64;
+
+    let dscale = numeric_dscale(dscale)?;
+    let mut weight = dweight.div_euclid(DEC_DIGITS);
+    let offset = (DEC_DIGITS - 1 - dweight.rem_euclid(DEC_DIGITS)) as u32;
+
+    let start = buf.len();
+    let (lower, upper) = decimal_digits.size_hint();
+    buf.reserve(
+        NUMERIC_HEADER_SIZE
+            + 2 * (upper.unwrap_or(lower) + offset as usize)
+                .div_ceil(NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS),
+    );
+    buf.extend_from_slice(&[0; NUMERIC_HEADER_SIZE]);
+    let digits_start = buf.len();
+
+    let mut group = 0_u32;
+    let mut group_decimal_digits = offset;
+    decimal_digits.for_each(|decimal_digit| {
+        group = group * 10 + u32::from(decimal_digit);
+        group_decimal_digits += 1;
+        if group_decimal_digits == NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS as u32 {
+            match (group, buf.len() == digits_start) {
+                (0, true) => weight -= 1,
+                _ => buf.extend_from_slice(&(group as u16).to_be_bytes()),
+            }
+            group = 0;
+            group_decimal_digits = 0;
+        }
+    });
+    if group != 0 {
+        group *= 10_u32.pow(NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS as u32 - group_decimal_digits);
+        buf.extend_from_slice(&(group as u16).to_be_bytes());
+    }
+    while buf.len() > digits_start && buf.ends_with(&[0, 0]) {
+        buf.truncate(buf.len() - 2);
+    }
+
+    let ndigits = (buf.len() - digits_start) / 2;
+    let header = match ndigits {
+        0 => numeric_header(0, 0, NUMERIC_POS, dscale),
+        _ => match (numeric_weight(weight), negative) {
+            (Ok(weight), false) => numeric_header(ndigits, weight, NUMERIC_POS, dscale),
+            (Ok(weight), true) => numeric_header(ndigits, weight, NUMERIC_NEG, dscale),
+            (Err(reason), _) => {
+                buf.truncate(start);
+                return Err(reason);
+            }
+        },
+    };
+    buf[start..digits_start].copy_from_slice(&header);
+    Ok(())
+}
+
+fn ascii_digit_group(decimal_digits: &[u8; NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS]) -> u16 {
+    const ASCII_ZERO_GROUP: u16 = b'0' as u16 * 1111;
+    u16::from(decimal_digits[0]) * 1000
+        + u16::from(decimal_digits[1]) * 100
+        + u16::from(decimal_digits[2]) * 10
+        + u16::from(decimal_digits[3])
+        - ASCII_ZERO_GROUP
+}
+
+fn ascii_digits_value(decimal_digits: &[u8]) -> u16 {
+    decimal_digits.iter().fold(0, |value, &decimal_digit| {
+        value * 10 + u16::from(decimal_digit - b'0')
+    })
+}
+
+fn encode_numeric_ascii_digits(
+    negative: bool,
+    integer: &[u8],
+    fraction: &[u8],
+    buf: &mut Vec<u8>,
+) -> Result<(), ConversionReason> {
+    const DEC_DIGITS: usize = NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS;
+    const ZERO_GROUP: &[u8; DEC_DIGITS] = b"0000";
+
+    let dscale = numeric_dscale(fraction.len() as i64)?;
+    let integer = &integer[integer
+        .iter()
+        .position(|&decimal_digit| decimal_digit != b'0')
+        .unwrap_or(integer.len())..];
+    let fraction = &fraction[..fraction
+        .iter()
+        .rposition(|&decimal_digit| decimal_digit != b'0')
+        .map_or(0, |last| last + 1)];
+
+    let (weight, integer, fraction) = match (integer.is_empty(), fraction.is_empty()) {
+        (true, true) => {
+            buf.extend_from_slice(&numeric_header(0, 0, NUMERIC_POS, dscale));
+            return Ok(());
+        }
+        (true, false) => {
+            let zero_groups = fraction
+                .as_chunks::<DEC_DIGITS>()
+                .0
+                .iter()
+                .take_while(|group| *group == ZERO_GROUP)
+                .count();
+            (
+                -(zero_groups as i64) - 1,
+                integer,
+                &fraction[zero_groups * DEC_DIGITS..],
+            )
+        }
+        (false, true) => {
+            let zero_groups = integer
+                .as_rchunks::<DEC_DIGITS>()
+                .1
+                .iter()
+                .rev()
+                .take_while(|group| *group == ZERO_GROUP)
+                .count();
+            (
+                integer.len().div_ceil(DEC_DIGITS) as i64 - 1,
+                &integer[..integer.len() - zero_groups * DEC_DIGITS],
+                fraction,
+            )
+        }
+        (false, false) => (
+            integer.len().div_ceil(DEC_DIGITS) as i64 - 1,
+            integer,
+            fraction,
+        ),
+    };
+    let weight = numeric_weight(weight)?;
+    let sign = match negative {
+        true => NUMERIC_NEG,
+        false => NUMERIC_POS,
+    };
+
+    let (integer_head, integer_groups) = integer.as_rchunks::<DEC_DIGITS>();
+    let (fraction_groups, fraction_tail) = fraction.as_chunks::<DEC_DIGITS>();
+    let head_groups = usize::from(!integer_head.is_empty());
+    let tail_groups = usize::from(!fraction_tail.is_empty());
+    let ndigits = head_groups + integer_groups.len() + fraction_groups.len() + tail_groups;
+
+    buf.extend_from_slice(&numeric_header(ndigits, weight, sign, dscale));
+    let digits_start = buf.len();
+    buf.resize(digits_start + 2 * ndigits, 0);
+    let (digits, _) = buf[digits_start..].as_chunks_mut::<2>();
+    let (head_digits, after_head) = digits.split_at_mut(head_groups);
+    let (integer_digits, after_integer) = after_head.split_at_mut(integer_groups.len());
+    let (fraction_digits, tail_digits) = after_integer.split_at_mut(fraction_groups.len());
+
+    for digit in head_digits {
+        *digit = ascii_digits_value(integer_head).to_be_bytes();
+    }
+    for (digit, group) in integer_digits.iter_mut().zip(integer_groups) {
+        *digit = ascii_digit_group(group).to_be_bytes();
+    }
+    for (digit, group) in fraction_digits.iter_mut().zip(fraction_groups) {
+        *digit = ascii_digit_group(group).to_be_bytes();
+    }
+    for digit in tail_digits {
+        let scale = 10_u16.pow((DEC_DIGITS - fraction_tail.len()) as u32);
+        *digit = (ascii_digits_value(fraction_tail) * scale).to_be_bytes();
+    }
+    Ok(())
+}
+
+pub(super) fn encode_numeric_unscaled(
+    negative: bool,
+    unscaled: u128,
+    decimal_exponent: i32,
+    dscale: u16,
+    buf: &mut Vec<u8>,
+) {
+    const DEC_DIGITS: i32 = NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS as i32;
+    const ALIGNMENT: [u128; NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS] = [1, 10, 100, 1000];
+    const HALF: u64 = 10_u64.pow(16);
+    const HALF_GROUPS: usize = 4;
+    const GROUPS: usize = 2 * HALF_GROUPS;
+
+    fn half_groups(half: u64) -> [u16; HALF_GROUPS] {
+        [
+            (half / 10_u64.pow(12)) as u16,
+            (half / 10_u64.pow(8) % 10000) as u16,
+            (half / 10_u64.pow(4) % 10000) as u16,
+            (half % 10000) as u16,
+        ]
+    }
+
+    let aligned = unscaled * ALIGNMENT[decimal_exponent.rem_euclid(DEC_DIGITS) as usize];
+    let (high, low) = match u64::try_from(aligned) {
+        Ok(aligned) => (aligned / HALF, aligned % HALF),
+        Err(_) => (
+            (aligned / u128::from(HALF)) as u64,
+            (aligned % u128::from(HALF)) as u64,
+        ),
+    };
+    let mut groups = [0_u16; GROUPS];
+    match high {
+        0 => {}
+        _ => groups[..HALF_GROUPS].copy_from_slice(&half_groups(high)),
+    }
+    groups[HALF_GROUPS..].copy_from_slice(&half_groups(low));
+
+    let first = groups.iter().position(|&group| group != 0);
+    let last = groups.iter().rposition(|&group| group != 0);
+    let lowest_weight = decimal_exponent.div_euclid(DEC_DIGITS);
+    let (groups, weight, sign) = match (first, last, negative) {
+        (Some(first), Some(last), false) => (
+            &groups[first..=last],
+            (GROUPS - 1 - first) as i32 + lowest_weight,
+            NUMERIC_POS,
+        ),
+        (Some(first), Some(last), true) => (
+            &groups[first..=last],
+            (GROUPS - 1 - first) as i32 + lowest_weight,
+            NUMERIC_NEG,
+        ),
+        _ => (&groups[..0], 0, NUMERIC_POS),
+    };
+
+    let mut bytes = [0_u8; NUMERIC_HEADER_SIZE + 2 * GROUPS];
+    let length = NUMERIC_HEADER_SIZE + 2 * groups.len();
+    bytes[..NUMERIC_HEADER_SIZE].copy_from_slice(&numeric_header(
+        groups.len(),
+        weight as i16,
+        sign,
+        dscale,
+    ));
+    for (out, group) in bytes[NUMERIC_HEADER_SIZE..]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(groups)
+    {
+        *out = group.to_be_bytes();
+    }
+    buf.extend_from_slice(&bytes[..length]);
+}
+
+fn ascii_digits_u64(value: u64, decimal_digits: &[u8]) -> u64 {
+    decimal_digits.iter().fold(value, |value, &decimal_digit| {
+        value * 10 + u64::from(decimal_digit - b'0')
+    })
+}
+
+pub(super) fn encode_numeric_finite_float(value: impl zmij::Float, buf: &mut Vec<u8>) {
+    let mut buffer = zmij::Buffer::new();
+    let (negative, unsigned) = match buffer.format_finite(value).as_bytes() {
+        [b'-', unsigned @ ..] => (true, unsigned),
+        unsigned => (false, unsigned),
+    };
+    let (significand, exponent) = match unsigned.iter().rposition(|&byte| byte == b'e') {
+        Some(mark) => match &unsigned[mark + 1..] {
+            [b'-', exponent @ ..] => (&unsigned[..mark], -(ascii_digits_u64(0, exponent) as i32)),
+            [b'+', exponent @ ..] | exponent => {
+                (&unsigned[..mark], ascii_digits_u64(0, exponent) as i32)
+            }
+        },
+        None => (unsigned, 0),
+    };
+    let (integer, fraction) = match significand.iter().position(|&byte| byte == b'.') {
+        Some(point) => match &significand[point + 1..] {
+            b"0" => (&significand[..point], &[][..]),
+            fraction => (&significand[..point], fraction),
+        },
+        None => (significand, &[][..]),
+    };
+    let (integer, integer_zeros) = match fraction {
+        [] => {
+            let significant = integer
+                .iter()
+                .rposition(|&decimal_digit| decimal_digit != b'0')
+                .map_or(0, |last| last + 1);
+            (&integer[..significant], integer.len() - significant)
+        }
+        _ => (integer, 0),
+    };
+    let decimal_exponent = exponent + integer_zeros as i32 - fraction.len() as i32;
+    encode_numeric_unscaled(
+        negative,
+        u128::from(ascii_digits_u64(ascii_digits_u64(0, integer), fraction)),
+        decimal_exponent,
+        (-decimal_exponent).max(0) as u16,
+        buf,
+    );
+}
+
+fn is_c_space(byte: &u8) -> bool {
+    matches!(byte, b' ' | b'\t'..=b'\r')
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+struct DecimalDigits {
+    end: usize,
+    count: usize,
+    value: u64,
+    underscores: bool,
+}
+
+fn decimal_digits_with_underscores(
+    text: &[u8],
+    mut value: u64,
+) -> Result<DecimalDigits, ConversionReason> {
+    let mut end = 0;
+    let mut underscores = 0;
+    loop {
+        match text.get(end) {
+            Some(digit @ b'0'..=b'9') => {
+                value = value.wrapping_mul(10).wrapping_add(u64::from(digit - b'0'));
+                end += 1;
+            }
+            Some(b'_') => match text.get(end + 1) {
+                Some(b'0'..=b'9') => {
+                    underscores += 1;
+                    end += 1;
+                }
+                _ => return Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX)),
+            },
+            _ => {
+                return Ok(DecimalDigits {
+                    end,
+                    count: end - underscores,
+                    value,
+                    underscores: underscores != 0,
+                });
+            }
+        }
+    }
+}
+
+fn numeric_exponent(text: &[u8]) -> Result<(i64, &[u8]), ConversionReason> {
+    const EXPONENT_MAX: i64 = (i32::MAX / 2) as i64;
+
+    let (negative, unsigned) = match text {
+        [b'+', unsigned @ ..] => (false, unsigned),
+        [b'-', unsigned @ ..] => (true, unsigned),
+        unsigned => (false, unsigned),
+    };
+    let mut exponent = 0_i64;
+    let mut end = 0;
+    loop {
+        match (unsigned.get(end), unsigned.get(end + 1), end) {
+            (Some(digit @ b'0'..=b'9'), _, _) => {
+                exponent = exponent * 10 + i64::from(digit - b'0');
+                if exponent > EXPONENT_MAX {
+                    return Err(ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW));
+                }
+                end += 1;
+            }
+            (_, _, 0) | (Some(b'_'), None | Some(b'\0'..=b'/' | b':'..), _) => {
+                return Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX));
+            }
+            (Some(b'_'), Some(_), _) => end += 1,
+            _ => break,
+        }
+    }
+    match negative {
+        true => Ok((-exponent, &unsigned[end..])),
+        false => Ok((exponent, &unsigned[end..])),
+    }
+}
+
+fn encode_numeric_decimal_text<'a>(
+    negative: bool,
+    text: &'a [u8],
+    buf: &mut Vec<u8>,
+) -> Result<(&'a [u8], Result<(), ConversionReason>), ConversionReason> {
+    const ALIGNED_DECIMAL_DIGITS_MAX: usize = 19;
+    const ALIGNED_EXPONENT_MAX: u64 = 100_000;
+
+    let integer_digits = decimal_digits_with_underscores(text, 0)?;
+    let (integer, after_integer) = text.split_at(integer_digits.end);
+    let (fraction, fraction_digits, after_fraction) = match after_integer {
+        [b'.', b'_', ..] => return Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX)),
+        [b'.', after_point @ ..] => {
+            let digits = decimal_digits_with_underscores(after_point, integer_digits.value)?;
+            let (fraction, after_fraction) = after_point.split_at(digits.end);
+            (fraction, digits, after_fraction)
+        }
+        _ => (
+            &[][..],
+            DecimalDigits {
+                end: 0,
+                count: 0,
+                value: integer_digits.value,
+                underscores: false,
+            },
+            after_integer,
+        ),
+    };
+    if integer_digits.count + fraction_digits.count == 0 {
+        return Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX));
+    }
+    let (exponent, rest) = match after_fraction {
+        [b'e' | b'E', after_exponent_mark @ ..] => numeric_exponent(after_exponent_mark)?,
+        _ => (0, after_fraction),
+    };
+    let dweight = integer_digits.count as i64 - 1 + exponent;
+    let dscale = (fraction_digits.count as i64 - exponent).max(0);
+
+    let encoded = match (
+        integer_digits.count + fraction_digits.count <= ALIGNED_DECIMAL_DIGITS_MAX
+            && exponent.unsigned_abs() <= ALIGNED_EXPONENT_MAX,
+        integer_digits.underscores || fraction_digits.underscores,
+        exponent,
+    ) {
+        (true, _, _) => numeric_dscale(dscale).map(|dscale| {
+            encode_numeric_unscaled(
+                negative,
+                u128::from(fraction_digits.value),
+                (exponent - fraction_digits.count as i64) as i32,
+                dscale,
+                buf,
+            )
+        }),
+        (false, false, 0) => encode_numeric_ascii_digits(negative, integer, fraction, buf),
+        (false, _, _) => {
+            let is_digit = |byte: &&u8| byte.is_ascii_digit();
+            encode_numeric_decimal_digits(
+                negative,
+                integer
+                    .iter()
+                    .chain(fraction)
+                    .filter(is_digit)
+                    .map(|byte| byte - b'0'),
+                dweight,
+                dscale,
+                buf,
+            )
+        }
+    };
+    Ok((rest, encoded))
+}
+
+fn encode_numeric_non_decimal_integer_text<'a>(
+    negative: bool,
+    text: &'a [u8],
+    radix: u32,
+    buf: &mut Vec<u8>,
+) -> Result<&'a [u8], ConversionReason> {
+    const NBASE: u64 = 10000;
+    const GROUP_MULTIPLIER_MAX: u64 = 1 << 32;
+
+    let start = buf.len();
+    buf.extend_from_slice(&[0; NUMERIC_HEADER_SIZE]);
+    let digits_start = buf.len();
+
+    let multiply_add = |numeric: &mut Vec<u8>, multiplier: u64, addend: u64| {
+        let mut carry = addend;
+        for digit in numeric[digits_start..].as_chunks_mut::<2>().0 {
+            let value = u64::from(u16::from_le_bytes(*digit)) * multiplier + carry;
+            *digit = ((value % NBASE) as u16).to_le_bytes();
+            carry = value / NBASE;
+        }
+        while carry != 0 {
+            numeric.extend_from_slice(&((carry % NBASE) as u16).to_le_bytes());
+            carry /= NBASE;
+        }
+        numeric_weight(((numeric.len() - digits_start) / 2) as i64 - 1)
+    };
+    let digit_value = |byte: &u8| char::from(*byte).to_digit(radix);
+
+    let mut end = 0;
+    let mut group = 0_u64;
+    let mut group_multiplier = 1_u64;
+    let parsed = loop {
+        let value = match (text.get(end), text.get(end + 1).and_then(digit_value)) {
+            (Some(b'_'), Some(value)) => {
+                end += 2;
+                value
+            }
+            (Some(b'_'), None) => break Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX)),
+            (Some(byte), _) => match digit_value(byte) {
+                Some(value) => {
+                    end += 1;
+                    value
+                }
+                None => break Ok(()),
+            },
+            (None, _) => break Ok(()),
+        };
+        if group_multiplier > GROUP_MULTIPLIER_MAX / u64::from(radix) {
+            if let Err(reason) = multiply_add(buf, group_multiplier, group) {
+                break Err(reason);
+            }
+            group = 0;
+            group_multiplier = 1;
+        }
+        group = group * u64::from(radix) + u64::from(value);
+        group_multiplier *= u64::from(radix);
+    };
+    let weight = match (parsed, end) {
+        (Ok(()), 0) => Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX)),
+        (Ok(()), _) => multiply_add(buf, group_multiplier, group),
+        (Err(reason), _) => Err(reason),
+    };
+    let weight = match weight {
+        Ok(weight) => weight,
+        Err(reason) => {
+            buf.truncate(start);
+            return Err(reason);
+        }
+    };
+
+    buf[digits_start..].reverse();
+    while buf.len() > digits_start && buf.ends_with(&[0, 0]) {
+        buf.truncate(buf.len() - 2);
+    }
+    let header = match ((buf.len() - digits_start) / 2, negative) {
+        (0, _) => numeric_header(0, 0, NUMERIC_POS, 0),
+        (ndigits, false) => numeric_header(ndigits, weight, NUMERIC_POS, 0),
+        (ndigits, true) => numeric_header(ndigits, weight, NUMERIC_NEG, 0),
+    };
+    buf[start..digits_start].copy_from_slice(&header);
+    Ok(&text[end..])
+}
+
+pub(super) fn encode_numeric_text(text: &[u8], buf: &mut Vec<u8>) -> Result<(), ConversionReason> {
+    let start = buf.len();
+    let numstart = &text[text
+        .iter()
+        .position(|byte| !is_c_space(byte))
+        .unwrap_or(text.len())..];
+    let (negative, unsigned) = match numstart {
+        [b'+', unsigned @ ..] => (false, unsigned),
+        [b'-', unsigned @ ..] => (true, unsigned),
+        unsigned => (false, unsigned),
+    };
+    let (rest, encoded) = match unsigned {
+        [b'0', b'x' | b'X', digits @ ..] => (
+            encode_numeric_non_decimal_integer_text(negative, digits, 16, buf)?,
+            Ok(()),
+        ),
+        [b'0', b'o' | b'O', digits @ ..] => (
+            encode_numeric_non_decimal_integer_text(negative, digits, 8, buf)?,
+            Ok(()),
+        ),
+        [b'0', b'b' | b'B', digits @ ..] => (
+            encode_numeric_non_decimal_integer_text(negative, digits, 2, buf)?,
+            Ok(()),
+        ),
+        [b'0'..=b'9' | b'.', ..] => encode_numeric_decimal_text(negative, unsigned, buf)?,
+        _ => {
+            let infinity = match negative {
+                true => NUMERIC_NINF,
+                false => NUMERIC_PINF,
+            };
+            let (sign, rest) = strip_prefix_ignore_ascii_case(numstart, b"NaN")
+                .map(|rest| (NUMERIC_NAN, rest))
+                .or_else(|| {
+                    strip_prefix_ignore_ascii_case(unsigned, b"Infinity")
+                        .or_else(|| strip_prefix_ignore_ascii_case(unsigned, b"inf"))
+                        .map(|rest| (infinity, rest))
+                })
+                .ok_or(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX))?;
+            encode_numeric_special(sign, buf);
+            (rest, Ok(()))
+        }
+    };
+    match (rest.iter().all(is_c_space), encoded) {
+        (true, Ok(())) => Ok(()),
+        (true, Err(reason)) => Err(reason),
+        (false, _) => {
+            buf.truncate(start);
+            Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1050,5 +1662,1104 @@ mod tests {
         let digits = &F32_MIDPOINT_BELOW_TWICE_MIN_POSITIVE_DIGITS
             [..F32_MIDPOINT_BELOW_TWICE_MIN_POSITIVE_DIGITS.len() - 1];
         assert_f32_bits_from_integer_text_with_decimal_exponent(digits, -149, 0x00ff_ffff);
+    }
+
+    const PREFIX: [u8; 3] = [0xAA, 0xBB, 0xCC];
+    const INTEGER_DIGITS_MAX: usize = (i16::MAX as usize + 1) * NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS;
+    const DSCALE_MAX: usize = NUMERIC_DSCALE_MAX as usize;
+
+    fn assert_normalized(value: &[u8]) {
+        let (header, digit_bytes) = value.split_first_chunk::<8>().unwrap();
+        let ndigits = usize::from(u16::from_be_bytes([header[0], header[1]]));
+        let weight = i16::from_be_bytes([header[2], header[3]]);
+        let sign = u16::from_be_bytes([header[4], header[5]]);
+        let dscale = u16::from_be_bytes([header[6], header[7]]);
+        assert_eq!(digit_bytes.len(), 2 * ndigits);
+        assert!(dscale <= NUMERIC_DSCALE_MAX);
+        let digits: Vec<u16> = digit_bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_be_bytes(*pair))
+            .collect();
+        assert!(digits.iter().all(|&digit| digit < 10000), "{digits:?}");
+        assert!(
+            [
+                NUMERIC_POS,
+                NUMERIC_NEG,
+                NUMERIC_NAN,
+                NUMERIC_PINF,
+                NUMERIC_NINF
+            ]
+            .contains(&sign),
+            "{sign:#06x}"
+        );
+        match (sign, digits.as_slice()) {
+            (NUMERIC_NAN | NUMERIC_PINF | NUMERIC_NINF, _) => {
+                assert_eq!((ndigits, weight, dscale), (0, 0, 0));
+            }
+            (_, []) => assert_eq!((weight, sign), (0, NUMERIC_POS)),
+            (_, [first, .., last] | [first @ last]) => {
+                assert_ne!(*first, 0);
+                assert_ne!(*last, 0);
+            }
+        }
+    }
+
+    fn checked_payload(mut buf: Vec<u8>) -> Vec<u8> {
+        assert_eq!(buf[..PREFIX.len()], PREFIX);
+        let payload = buf.split_off(PREFIX.len());
+        let (length, value) = payload.split_first_chunk::<4>().unwrap();
+        assert_eq!(
+            usize::try_from(i32::from_be_bytes(*length)).unwrap(),
+            value.len()
+        );
+        assert_normalized(value);
+        value.to_vec()
+    }
+
+    fn encoded_text_with_prefix(text: &[u8]) -> (Vec<u8>, Result<(), ConversionReason>) {
+        let mut buf = PREFIX.to_vec();
+        let result = encode_numeric_text(text, &mut buf);
+        if result.is_err() {
+            assert_eq!(buf, PREFIX, "{:?}", String::from_utf8_lossy(text));
+        }
+        (buf, result)
+    }
+
+    fn encoded_text(text: &[u8]) -> Result<Vec<u8>, ConversionReason> {
+        let (buf, result) = encoded_text_with_prefix(text);
+        result.map(|()| checked_payload(buf))
+    }
+
+    fn encoded_text_ok(text: &str) -> Vec<u8> {
+        encoded_text(text.as_bytes())
+            .map_err(|reason| format!("{text:?}: {reason}"))
+            .unwrap()
+    }
+
+    fn text_numeric_string(text: &str) -> String {
+        numeric_to_string(&encoded_text_ok(text)).unwrap()
+    }
+
+    fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[i16]) -> Vec<u8> {
+        make_numeric(digits.len() as i16, weight, sign, dscale, digits)
+    }
+
+    fn assert_malformed(text: &[u8]) {
+        assert!(
+            matches!(
+                encoded_text(text),
+                Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX))
+            ),
+            "{:?}",
+            String::from_utf8_lossy(text)
+        );
+    }
+
+    fn assert_overflow(text: &[u8]) {
+        assert!(
+            matches!(
+                encoded_text(text),
+                Err(ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW))
+            ),
+            "{:?}",
+            String::from_utf8_lossy(&text[..text.len().min(64)])
+        );
+    }
+
+    fn canonical_decimal(negative: bool, integer: &str, fraction: &str, exponent: i64) -> String {
+        let all = format!("{integer}{fraction}");
+        let point = integer.len() as i64 + exponent;
+        let (shifted_integer, shifted_fraction) = match point {
+            ..=0 => (
+                String::new(),
+                format!("{}{all}", "0".repeat(point.unsigned_abs() as usize)),
+            ),
+            _ if point as usize >= all.len() => (
+                format!("{all}{}", "0".repeat(point as usize - all.len())),
+                String::new(),
+            ),
+            _ => (
+                all[..point as usize].to_string(),
+                all[point as usize..].to_string(),
+            ),
+        };
+        let trimmed_integer = match shifted_integer.trim_start_matches('0') {
+            "" => "0",
+            trimmed => trimmed,
+        };
+        let is_zero = trimmed_integer == "0" && shifted_fraction.bytes().all(|byte| byte == b'0');
+        let sign = match negative && !is_zero {
+            true => "-",
+            false => "",
+        };
+        match shifted_fraction.is_empty() {
+            true => format!("{sign}{trimmed_integer}"),
+            false => format!("{sign}{trimmed_integer}.{shifted_fraction}"),
+        }
+    }
+
+    fn radix_to_decimal(digits: &str, radix: u32) -> String {
+        let mut decimal_le = vec![0_u32];
+        for digit in digits.chars().filter_map(|c| c.to_digit(radix)) {
+            let mut carry = digit;
+            for decimal_digit in decimal_le.iter_mut() {
+                let value = *decimal_digit * radix + carry;
+                *decimal_digit = value % 10;
+                carry = value / 10;
+            }
+            while carry != 0 {
+                decimal_le.push(carry % 10);
+                carry /= 10;
+            }
+        }
+        while decimal_le.len() > 1 && decimal_le.last() == Some(&0) {
+            decimal_le.pop();
+        }
+        decimal_le
+            .iter()
+            .rev()
+            .map(|&digit| char::from(b'0' + digit as u8))
+            .collect()
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % bound
+        }
+
+        fn digits(&mut self, length: u64) -> String {
+            core::iter::repeat_with(|| match self.below(3) {
+                0 => '0',
+                _ => char::from(b'0' + self.below(10) as u8),
+            })
+            .take(length as usize)
+            .collect()
+        }
+    }
+
+    fn with_underscores(digits: &str) -> String {
+        let mut text = String::new();
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 {
+                text.push('_');
+            }
+            text.push(digit);
+        }
+        text
+    }
+
+    #[test]
+    fn encode_numeric_text_exact_bytes() {
+        let cases: [(&str, Vec<u8>); 16] = [
+            ("0", numeric(0, NUMERIC_POS, 0, &[])),
+            ("1", numeric(0, NUMERIC_POS, 0, &[1])),
+            ("-1", numeric(0, NUMERIC_NEG, 0, &[1])),
+            ("12345", numeric(1, NUMERIC_POS, 0, &[1, 2345])),
+            ("-12345.6789", numeric(1, NUMERIC_NEG, 4, &[1, 2345, 6789])),
+            ("1.50", numeric(0, NUMERIC_POS, 2, &[1, 5000])),
+            ("0.0001", numeric(-1, NUMERIC_POS, 4, &[1])),
+            ("0.00000001", numeric(-2, NUMERIC_POS, 8, &[1])),
+            ("10000", numeric(1, NUMERIC_POS, 0, &[1])),
+            ("100000000", numeric(2, NUMERIC_POS, 0, &[1])),
+            ("100000001", numeric(2, NUMERIC_POS, 0, &[1, 0, 1])),
+            ("1.2300", numeric(0, NUMERIC_POS, 4, &[1, 2300])),
+            ("1.00000000", numeric(0, NUMERIC_POS, 8, &[1])),
+            ("9999.9999", numeric(0, NUMERIC_POS, 4, &[9999, 9999])),
+            ("1e131071", numeric(i16::MAX, NUMERIC_POS, 0, &[1000])),
+            ("0x2710", numeric(1, NUMERIC_POS, 0, &[1])),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(encoded_text_ok(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_special_values() {
+        let cases = [
+            ("NaN", NUMERIC_NAN),
+            ("nan", NUMERIC_NAN),
+            ("NAN", NUMERIC_NAN),
+            ("nAn", NUMERIC_NAN),
+            (" \t NaN \n", NUMERIC_NAN),
+            ("Infinity", NUMERIC_PINF),
+            ("infinity", NUMERIC_PINF),
+            ("INFINITY", NUMERIC_PINF),
+            ("+Infinity", NUMERIC_PINF),
+            ("-Infinity", NUMERIC_NINF),
+            ("inf", NUMERIC_PINF),
+            ("INF", NUMERIC_PINF),
+            ("+inf", NUMERIC_PINF),
+            ("-inf", NUMERIC_NINF),
+            ("-iNf", NUMERIC_NINF),
+            ("\r\x0b\x0c-Infinity\t", NUMERIC_NINF),
+        ];
+        for (text, sign) in cases {
+            assert_eq!(encoded_text_ok(text), numeric(0, sign, 0, &[]), "{text}");
+        }
+        for text in [
+            "+NaN",
+            "-NaN",
+            "NaN1",
+            "NaNx",
+            "Na",
+            "N",
+            "nann",
+            "- inf",
+            "-+inf",
+            "infin",
+            "infinit",
+            "Infinityy",
+            "Infinity1",
+            "inf1",
+            "in",
+            "i",
+            "+",
+            "-",
+            "NaN NaN",
+            "In finity",
+        ] {
+            assert_malformed(text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_canonical_inputs_round_trip() {
+        let digits = "123456789";
+        for integer_length in 1..=9 {
+            for fraction_length in 0..=9 {
+                let integer = &digits[..integer_length];
+                let fraction = &digits[9 - fraction_length..];
+                for sign in ["", "-"] {
+                    let text = match fraction_length {
+                        0 => format!("{sign}{integer}"),
+                        _ => format!("{sign}{integer}.{fraction}"),
+                    };
+                    assert_eq!(text_numeric_string(&text), text);
+                    let zero_integer = match fraction_length {
+                        0 => continue,
+                        _ => format!("{sign}0.{fraction}"),
+                    };
+                    assert_eq!(text_numeric_string(&zero_integer), zero_integer);
+                    let shifted = format!("{sign}0.{}{fraction}", "0".repeat(integer_length));
+                    assert_eq!(text_numeric_string(&shifted), shifted);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_group_alignment_bytes() {
+        let integer_cases: [(&str, i16, &[i16]); 9] = [
+            ("1", 0, &[1]),
+            ("12", 0, &[12]),
+            ("123", 0, &[123]),
+            ("1234", 0, &[1234]),
+            ("12345", 1, &[1, 2345]),
+            ("123456", 1, &[12, 3456]),
+            ("1234567", 1, &[123, 4567]),
+            ("12345678", 1, &[1234, 5678]),
+            ("123456789", 2, &[1, 2345, 6789]),
+        ];
+        for (text, weight, digits) in integer_cases {
+            assert_eq!(
+                encoded_text_ok(text),
+                numeric(weight, NUMERIC_POS, 0, digits)
+            );
+        }
+        let fraction_cases: [(&str, &[i16]); 9] = [
+            ("0.1", &[1000]),
+            ("0.12", &[1200]),
+            ("0.123", &[1230]),
+            ("0.1234", &[1234]),
+            ("0.12345", &[1234, 5000]),
+            ("0.123456", &[1234, 5600]),
+            ("0.1234567", &[1234, 5670]),
+            ("0.12345678", &[1234, 5678]),
+            ("0.123456789", &[1234, 5678, 9000]),
+        ];
+        for (text, digits) in fraction_cases {
+            let dscale = (text.len() - 2) as u16;
+            assert_eq!(
+                encoded_text_ok(text),
+                numeric(-1, NUMERIC_POS, dscale, digits)
+            );
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_leading_and_trailing_zeros() {
+        let cases = [
+            ("000123", "123"),
+            ("-000123", "-123"),
+            ("0000", "0"),
+            ("00000.5", "0.5"),
+            ("0.000001", "0.000001"),
+            ("0.00000001", "0.00000001"),
+            ("000.000100", "0.000100"),
+            ("10000", "10000"),
+            ("100000000", "100000000"),
+            ("1.2300", "1.2300"),
+            ("1.00000000", "1.00000000"),
+            ("1000.0001", "1000.0001"),
+            ("10000.00010000", "10000.00010000"),
+            ("0010000.0", "10000.0"),
+            ("1.", "1"),
+            ("-1.", "-1"),
+            (".5", "0.5"),
+            ("-.5", "-0.5"),
+            ("+.5", "0.5"),
+            ("+1", "1"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_numeric_string(text), expected, "{text}");
+        }
+        assert_eq!(encoded_text_ok("1.2300"), encoded_text_ok("1_2_300e-4"));
+        assert_eq!(
+            encoded_text_ok("1.00000000"),
+            numeric(0, NUMERIC_POS, 8, &[1])
+        );
+        assert_eq!(
+            encoded_text_ok("0.000001"),
+            numeric(-2, NUMERIC_POS, 6, &[100])
+        );
+    }
+
+    #[test]
+    fn encode_numeric_text_zero_forms() {
+        let cases: [(&str, u16); 16] = [
+            ("0", 0),
+            ("-0", 0),
+            ("+0", 0),
+            ("000", 0),
+            ("0.000", 3),
+            ("-0.000", 3),
+            (".0", 1),
+            ("-.0", 1),
+            ("0.", 0),
+            ("0e5", 0),
+            ("0e-5", 5),
+            ("-0e-5", 5),
+            ("0.00e1", 1),
+            ("0.00e-1", 3),
+            ("0e1000000000", 0),
+            ("0_0.0_0", 2),
+        ];
+        for (text, dscale) in cases {
+            assert_eq!(
+                encoded_text_ok(text),
+                numeric(0, NUMERIC_POS, dscale, &[]),
+                "{text}"
+            );
+        }
+        for text in ["0x0", "-0x0", "0o0", "0b0", "0x0000", "-0b_0_0"] {
+            assert_eq!(
+                encoded_text_ok(text),
+                numeric(0, NUMERIC_POS, 0, &[]),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_exponent_shifts() {
+        for exponent in 1..=9 {
+            assert_eq!(
+                text_numeric_string(&format!("1e{exponent}")),
+                format!("1{}", "0".repeat(exponent))
+            );
+            assert_eq!(
+                text_numeric_string(&format!("1e-{exponent}")),
+                format!("0.{}1", "0".repeat(exponent - 1))
+            );
+            assert_eq!(
+                text_numeric_string(&format!("-1E+{exponent}")),
+                format!("-1{}", "0".repeat(exponent))
+            );
+        }
+        let cases = [
+            ("123.456e2", "12345.6"),
+            ("123.456e-2", "1.23456"),
+            ("123.456e3", "123456"),
+            ("123.456e4", "1234560"),
+            ("123.456e-3", "0.123456"),
+            ("123.456e-4", "0.0123456"),
+            ("1.5e-1", "0.15"),
+            ("1.5e1", "15"),
+            ("1.500e1", "15.00"),
+            ("15e-1", "1.5"),
+            ("1234e-4", "0.1234"),
+            ("12340000e-4", "1234.0000"),
+            ("-2.5e-3", "-0.0025"),
+            ("1e0", "1"),
+            ("1e-0", "1"),
+            ("1e+0", "1"),
+            ("1e0005", "100000"),
+            ("1e00000000000000000000001", "10"),
+            ("1e-00000000000000000000001", "0.1"),
+            ("1e0_000_000_000_000_000_000_001", "10"),
+            ("1e1_0", "10000000000"),
+            ("1e-0_1", "0.1"),
+            ("1_0e1", "100"),
+            (".5e1", "5"),
+            (".5e-1", "0.05"),
+            ("5.e-1", "0.5"),
+            ("0.0001e4", "1"),
+            ("0.00010e4", "1.0"),
+            ("  1.5e2  ", "150"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_numeric_string(text), expected, "{text}");
+        }
+        assert_eq!(encoded_text_ok("1e4"), numeric(1, NUMERIC_POS, 0, &[1]));
+        assert_eq!(encoded_text_ok("1e-4"), numeric(-1, NUMERIC_POS, 4, &[1]));
+        assert_eq!(
+            encoded_text_ok("1e-5"),
+            numeric(-2, NUMERIC_POS, 5, &[1000])
+        );
+        assert_eq!(encoded_text_ok("1e3"), numeric(0, NUMERIC_POS, 0, &[1000]));
+    }
+
+    #[test]
+    fn encode_numeric_text_underscores() {
+        let cases = [
+            ("1_000", "1000"),
+            ("1_000.000_1", "1000.0001"),
+            ("-1_2_3_4_5.6_7", "-12345.67"),
+            (".5_5", "0.55"),
+            ("0_0_1", "1"),
+            ("1_0000_0000", "100000000"),
+            (
+                "1e5_0",
+                "100000000000000000000000000000000000000000000000000",
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_numeric_string(text), expected, "{text}");
+        }
+        for text in [
+            "_1", "1_", "1__0", "1._5", "1_.5", "._5", "1_e5", "1e_5", "1e5_", "1e5__0", "1e-_5",
+            "_", "-_1", "1_ ", "1.5_", "1.5__5", "1_000_", "1e+_1",
+        ] {
+            assert_malformed(text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_paths_agree() {
+        let digits = "123456789";
+        for integer_length in 0..=9 {
+            for fraction_length in 0..=9 {
+                if integer_length + fraction_length == 0 {
+                    continue;
+                }
+                let integer = &digits[..integer_length];
+                let fraction = &digits[9 - fraction_length..];
+                let plain = format!("{integer}.{fraction}");
+                let expected = encoded_text_ok(&plain);
+                let underscored = format!(
+                    "{}.{}",
+                    with_underscores(integer),
+                    with_underscores(fraction)
+                );
+                assert_eq!(encoded_text_ok(&underscored), expected, "{underscored}");
+                for shift in 0..=6_usize {
+                    let shifted = format!("{integer}{fraction}e-{}", fraction_length);
+                    assert_eq!(encoded_text_ok(&shifted), expected, "{shifted}");
+                    let zeros = "0".repeat(shift);
+                    let padded = format!("{zeros}{integer}.{fraction}{zeros}e0");
+                    let mut expected_padded = expected.clone();
+                    let dscale = (fraction_length + shift) as u16;
+                    expected_padded[6..8].copy_from_slice(&dscale.to_be_bytes());
+                    assert_eq!(encoded_text_ok(&padded), expected_padded, "{padded}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_matches_reference() {
+        let mut random = Lcg(0x5eed);
+        for _ in 0..4000 {
+            let integer_length = random.below(14);
+            let integer = random.digits(integer_length);
+            let fraction_length = random.below(14);
+            let fraction = random.digits(fraction_length);
+            let has_point = !fraction.is_empty() || random.below(4) == 0;
+            if integer.is_empty() && fraction.is_empty() {
+                continue;
+            }
+            let exponent = match random.below(3) {
+                0 => 0,
+                _ => random.below(41) as i64 - 20,
+            };
+            let negative = random.below(2) == 0;
+            let underscores = random.below(4) == 0;
+            let render = |digits: &str| match underscores {
+                true => with_underscores(digits),
+                false => digits.to_string(),
+            };
+            let mut text = String::new();
+            text.push_str(["", " ", "\t\n"][random.below(3) as usize]);
+            text.push_str(match (negative, random.below(2)) {
+                (true, _) => "-",
+                (false, 0) => "+",
+                (false, _) => "",
+            });
+            text.push_str(&render(&integer));
+            if has_point {
+                text.push('.');
+                text.push_str(&render(&fraction));
+            }
+            if exponent != 0 || random.below(8) == 0 {
+                text.push_str(["e", "E"][random.below(2) as usize]);
+                text.push_str(&exponent.to_string());
+            }
+            text.push_str(["", " ", "\r\x0b\x0c"][random.below(3) as usize]);
+            assert_eq!(
+                text_numeric_string(&text),
+                canonical_decimal(negative, &integer, &fraction, exponent),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_whitespace() {
+        for text in [
+            " 1.5",
+            "1.5 ",
+            "\t1.5\t",
+            "\n1.5\n",
+            "\x0b1.5\x0b",
+            "\x0c1.5\x0c",
+            "\r1.5\r",
+            " \t\n\x0b\x0c\r1.5 \t\n\x0b\x0c\r",
+        ] {
+            assert_eq!(text_numeric_string(text), "1.5", "{text:?}");
+        }
+        for text in [
+            "",
+            " ",
+            " \t\n\x0b\x0c\r",
+            "1 2",
+            "1.5 x",
+            "- 1",
+            "+ 1",
+            "1. 5",
+            "1 .5",
+            "1e 5",
+            "1 e5",
+            "0x 1",
+            "0 x1",
+            "1\u{a0}",
+            "\u{a0}1",
+            "\u{85}1",
+            "\x001",
+            "1\x00",
+            "1\x002",
+            "1\x00 ",
+            "\x1c1",
+        ] {
+            assert_malformed(text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_malformed() {
+        for text in [
+            "+",
+            "-",
+            ".",
+            "+.",
+            "-.",
+            "..",
+            "1..5",
+            "1.5.5",
+            "--1",
+            "+-1",
+            "-+1",
+            "++1",
+            "e5",
+            ".e5",
+            "e",
+            "1e",
+            "1e+",
+            "1e-",
+            "1E",
+            "1e1.5",
+            "1e1e1",
+            "1ee1",
+            "abc",
+            "1a",
+            "1.5a",
+            "0x1.5",
+            "0x1p1",
+            "0b12",
+            "0b2",
+            "0o8",
+            "0o18",
+            "0xg",
+            "0x",
+            "0X",
+            "0o",
+            "0b",
+            "0x_",
+            "0x__1",
+            "0x1_",
+            "0x1__F",
+            "0x-1",
+            "0x+1",
+            "-0x",
+            "00x1",
+            "0x1 1",
+            "1x1",
+            "1,5",
+            "1'000",
+            "\u{ff11}",
+            "1\u{e9}",
+            "\u{e9}",
+            "\u{663}",
+            "0xF\u{ff}",
+            "\u{1}",
+            "Inf.",
+            "1.5\x7f",
+        ] {
+            assert_malformed(text.as_bytes());
+        }
+        for bytes in [&b"\xff"[..], b"1\xff", b"\xc3\xa91", b"1.\x80", b"0x\xff"] {
+            assert_malformed(bytes);
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_integer_weight_boundary() {
+        let largest = "9".repeat(INTEGER_DIGITS_MAX);
+        let value = encoded_text_ok(&largest);
+        assert_eq!(value[..8], [0x80, 0x00, 0x7F, 0xFF, 0, 0, 0, 0]);
+        assert_eq!(numeric_to_string(&value).unwrap(), largest);
+        assert_eq!(
+            text_numeric_string(&format!("-{largest}")),
+            format!("-{largest}")
+        );
+
+        let power = format!("1{}", "0".repeat(INTEGER_DIGITS_MAX - 1));
+        assert_eq!(
+            encoded_text_ok(&power),
+            numeric(i16::MAX, NUMERIC_POS, 0, &[1000])
+        );
+        assert_eq!(
+            encoded_text_ok(&format!("{power}.5")),
+            numeric(i16::MAX, NUMERIC_POS, 1, &{
+                let mut digits = vec![0_i16; INTEGER_DIGITS_MAX / 4 + 1];
+                digits[0] = 1000;
+                digits[INTEGER_DIGITS_MAX / 4] = 5000;
+                digits
+            })
+        );
+        assert_eq!(
+            encoded_text_ok(&format!("{}{power}", "0".repeat(1000))),
+            encoded_text_ok(&power)
+        );
+
+        for text in [
+            "9".repeat(INTEGER_DIGITS_MAX + 1),
+            format!("1{}", "0".repeat(INTEGER_DIGITS_MAX)),
+            format!("-1{}", "0".repeat(INTEGER_DIGITS_MAX)),
+            format!("1{}.5", "0".repeat(INTEGER_DIGITS_MAX)),
+            format!("1{}", "_0".repeat(INTEGER_DIGITS_MAX)),
+            "1e131072".to_string(),
+            "-1e131072".to_string(),
+            "0.0001e131076".to_string(),
+            "10e131071".to_string(),
+            "1e1073741823".to_string(),
+            "1e1073741824".to_string(),
+            "1e-1073741824".to_string(),
+            "1e2147483648".to_string(),
+            "1e99999999999999999999999999".to_string(),
+            "0e1073741824".to_string(),
+            "0e-1073741824".to_string(),
+        ] {
+            assert_overflow(text.as_bytes());
+        }
+        assert_eq!(text_numeric_string("0.0001e131075"), power);
+        assert_eq!(encoded_text_ok("1e131071"), encoded_text_ok("10e131070"));
+    }
+
+    #[test]
+    fn encode_numeric_text_dscale_boundary() {
+        let smallest = format!("0.{}1", "0".repeat(16_382));
+        let value = encoded_text_ok(&smallest);
+        assert_eq!(value, numeric(-4096, NUMERIC_POS, 16_383, &[10]));
+        assert_eq!(numeric_to_string(&value).unwrap(), smallest);
+        assert_eq!(encoded_text_ok("1e-16383"), value);
+        assert_eq!(encoded_text_ok("0.1e-16382"), value);
+        assert_eq!(
+            encoded_text_ok(&format!("0.{}", "0".repeat(16_383))),
+            numeric(0, NUMERIC_POS, 16_383, &[])
+        );
+        assert_eq!(
+            encoded_text_ok("0e-16383"),
+            numeric(0, NUMERIC_POS, 16_383, &[])
+        );
+        assert_eq!(
+            text_numeric_string(&format!("1.{}", "9".repeat(16_383))),
+            format!("1.{}", "9".repeat(16_383))
+        );
+
+        for text in [
+            format!("0.{}1", "0".repeat(16_383)),
+            format!("0.{}", "0".repeat(DSCALE_MAX + 1)),
+            format!("1.{}", "0".repeat(DSCALE_MAX + 1)),
+            format!("0.{}1", "1_".repeat(DSCALE_MAX)),
+            "1e-16384".to_string(),
+            "0e-16384".to_string(),
+            "1.5e-16383".to_string(),
+            "0e-1073741823".to_string(),
+            "1e-1073741823".to_string(),
+        ] {
+            assert_overflow(text.as_bytes());
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_non_decimal_integers() {
+        let cases: [(&str, &str); 26] = [
+            ("0x1F", "31"),
+            ("0X1f", "31"),
+            ("0x_1F", "31"),
+            ("0x1_F", "31"),
+            ("0xff", "255"),
+            ("0x1e5", "485"),
+            ("0x2710", "10000"),
+            ("0x10", "16"),
+            ("-0x10", "-16"),
+            ("+0x10", "16"),
+            ("0x0001", "1"),
+            ("  0x10  ", "16"),
+            ("0o17", "15"),
+            ("0O17", "15"),
+            ("0o_7_7", "63"),
+            ("-0o777", "-511"),
+            ("0b101", "5"),
+            ("0B101", "5"),
+            ("0b_1_0", "2"),
+            ("-0b1", "-1"),
+            ("0xFFFFFFFF", "4294967295"),
+            ("0x100000000", "4294967296"),
+            ("0xFFFFFFFFFFFFFFFF", "18446744073709551615"),
+            ("0x10000000000000000", "18446744073709551616"),
+            ("0o1777777777777777777777", "18446744073709551615"),
+            ("0o2000000000000000000000", "18446744073709551616"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(text_numeric_string(text), expected, "{text}");
+        }
+        assert_eq!(encoded_text_ok("-0x10"), numeric(0, NUMERIC_NEG, 0, &[16]));
+        assert_eq!(
+            encoded_text_ok("0x5F5E100"),
+            numeric(2, NUMERIC_POS, 0, &[1])
+        );
+        assert_eq!(
+            encoded_text_ok(&format!("0b{}", "1".repeat(64))),
+            encoded_text_ok("18446744073709551615")
+        );
+        assert_eq!(
+            encoded_text_ok(&format!("0b1{}", "0".repeat(64))),
+            encoded_text_ok("18446744073709551616")
+        );
+        assert_eq!(
+            encoded_text_ok(&format!("0x{}", "f".repeat(32))),
+            encoded_text_ok(&u128::MAX.to_string())
+        );
+        assert_eq!(
+            encoded_text_ok(&format!("-0o{:o}", u128::MAX)),
+            encoded_text_ok(&format!("-{}", u128::MAX))
+        );
+    }
+
+    #[test]
+    fn encode_numeric_text_long_non_decimal_integers() {
+        let mut random = Lcg(0xbeef);
+        for (prefix, radix, alphabet) in [
+            ("0x", 16, &b"0123456789abcdefABCDEF"[..]),
+            ("0o", 8, b"01234567"),
+            ("0b", 2, b"01"),
+        ] {
+            for length in [1, 7, 8, 9, 31, 32, 33, 40, 64, 100, 257, 1000] {
+                for _ in 0..4 {
+                    let digits: String = core::iter::repeat_with(|| {
+                        char::from(alphabet[random.below(alphabet.len() as u64) as usize])
+                    })
+                    .take(length)
+                    .collect();
+                    let expected = radix_to_decimal(&digits, radix);
+                    assert_eq!(
+                        text_numeric_string(&format!("{prefix}{digits}")),
+                        expected,
+                        "{prefix}{digits}"
+                    );
+                    let negative = match expected.as_str() {
+                        "0" => expected.clone(),
+                        _ => format!("-{expected}"),
+                    };
+                    assert_eq!(
+                        text_numeric_string(&format!("-{prefix}{}", with_underscores(&digits))),
+                        negative
+                    );
+                }
+            }
+        }
+        let forty = "fedcba9876543210FEDCBA9876543210fedcba98";
+        assert_eq!(
+            text_numeric_string(&format!("0x{forty}")),
+            radix_to_decimal(forty, 16)
+        );
+        assert_eq!(
+            radix_to_decimal(&format!("{:x}", u128::MAX), 16),
+            u128::MAX.to_string()
+        );
+    }
+
+    #[test]
+    fn encode_numeric_text_appends() {
+        let mut buf = PREFIX.to_vec();
+        encode_numeric_text(b"1.5", &mut buf).unwrap();
+        encode_numeric_text(b"-0x10", &mut buf).unwrap();
+        encode_numeric_text(b"NaN", &mut buf).unwrap();
+        encode_numeric_text(b"1e4", &mut buf).unwrap();
+        encode_numeric_text(b"1_0", &mut buf).unwrap();
+        encode_numeric_text(b"1.5x", &mut buf).unwrap_err();
+        encode_numeric_text(b"0x1g", &mut buf).unwrap_err();
+        encode_numeric_text(b"0x1_", &mut buf).unwrap_err();
+        encode_numeric_text(b"1e131072", &mut buf).unwrap_err();
+        encode_numeric_text(b"1_0x", &mut buf).unwrap_err();
+        encode_numeric_text(b"infx", &mut buf).unwrap_err();
+        let mut expected = PREFIX.to_vec();
+        for value in [
+            numeric(0, NUMERIC_POS, 1, &[1, 5000]),
+            numeric(0, NUMERIC_NEG, 0, &[16]),
+            numeric(0, NUMERIC_NAN, 0, &[]),
+            numeric(1, NUMERIC_POS, 0, &[1]),
+            numeric(0, NUMERIC_POS, 0, &[10]),
+        ] {
+            expected.extend_from_slice(&(value.len() as i32).to_be_bytes());
+            expected.extend_from_slice(&value);
+        }
+        assert_eq!(buf, expected);
+    }
+
+    #[test]
+    fn encode_numeric_special_bytes() {
+        let mut buf = PREFIX.to_vec();
+        for sign in [NUMERIC_NAN, NUMERIC_PINF, NUMERIC_NINF] {
+            encode_numeric_special(sign, &mut buf);
+        }
+        let mut expected = PREFIX.to_vec();
+        for sign in [NUMERIC_NAN, NUMERIC_PINF, NUMERIC_NINF] {
+            expected.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0]);
+            expected.extend_from_slice(&sign.to_be_bytes());
+            expected.extend_from_slice(&[0, 0]);
+        }
+        assert_eq!(buf, expected);
+    }
+
+    fn encoded_decimal_digits_with_prefix(
+        negative: bool,
+        digits: &str,
+        dweight: i64,
+        dscale: i64,
+    ) -> (Vec<u8>, Result<(), ConversionReason>) {
+        let mut buf = PREFIX.to_vec();
+        let decimal_digits = digits.bytes().map(|byte| byte - b'0');
+        let result =
+            encode_numeric_decimal_digits(negative, decimal_digits, dweight, dscale, &mut buf);
+        if result.is_err() {
+            assert_eq!(buf, PREFIX);
+        }
+        (buf, result)
+    }
+
+    fn encoded_decimal_digits(
+        negative: bool,
+        digits: &str,
+        dweight: i64,
+        dscale: i64,
+    ) -> Result<Vec<u8>, ConversionReason> {
+        let (buf, result) = encoded_decimal_digits_with_prefix(negative, digits, dweight, dscale);
+        result.map(|()| checked_payload(buf))
+    }
+
+    #[test]
+    fn encode_numeric_decimal_digits_matches_text() {
+        let mut random = Lcg(0xd16);
+        for _ in 0..3000 {
+            let length = random.below(30);
+            let digits = random.digits(length);
+            let dweight = random.below(41) as i64 - 20;
+            let negative = random.below(2) == 0;
+            let fraction_length = (digits.len() as i64 - 1 - dweight).max(0);
+            let dscale = fraction_length + random.below(3) as i64;
+            let value = encoded_decimal_digits(negative, &digits, dweight, dscale).unwrap();
+            let text = match digits.is_empty() {
+                true => format!("0e-{dscale}"),
+                false => format!(
+                    "{}0.{}e{}",
+                    if negative { "-" } else { "" },
+                    digits,
+                    dweight + 1
+                ),
+            };
+            let mut expected = encoded_text_ok(&text);
+            expected[6..8].copy_from_slice(&(dscale as u16).to_be_bytes());
+            assert_eq!(value, expected, "{text} dscale {dscale}");
+        }
+    }
+
+    #[test]
+    fn encode_numeric_decimal_digits_boundaries() {
+        assert_eq!(
+            encoded_decimal_digits(false, "", 0, 0).unwrap(),
+            numeric(0, NUMERIC_POS, 0, &[])
+        );
+        assert_eq!(
+            encoded_decimal_digits(true, "000", 5, 3).unwrap(),
+            numeric(0, NUMERIC_POS, 3, &[])
+        );
+        assert_eq!(
+            encoded_decimal_digits(true, "0", i64::MAX, 7).unwrap(),
+            numeric(0, NUMERIC_POS, 7, &[])
+        );
+        assert_eq!(
+            encoded_decimal_digits(false, "0", i64::MIN, 0).unwrap(),
+            numeric(0, NUMERIC_POS, 0, &[])
+        );
+        assert_eq!(
+            encoded_decimal_digits(false, "0001", 0, 3).unwrap(),
+            numeric(-1, NUMERIC_POS, 3, &[10])
+        );
+        assert_eq!(
+            encoded_decimal_digits(false, "00000001", 3, 4).unwrap(),
+            numeric(-1, NUMERIC_POS, 4, &[1])
+        );
+        assert_eq!(
+            encoded_decimal_digits(true, "10000", 4, 0).unwrap(),
+            numeric(1, NUMERIC_NEG, 0, &[1])
+        );
+        assert_eq!(
+            encoded_decimal_digits(false, "1", INTEGER_DIGITS_MAX as i64 - 1, 0).unwrap(),
+            numeric(i16::MAX, NUMERIC_POS, 0, &[1000])
+        );
+        assert_eq!(
+            encoded_decimal_digits(false, "1", -16_383, 16_383).unwrap(),
+            numeric(-4096, NUMERIC_POS, 16_383, &[10])
+        );
+        for (digits, dweight, dscale) in [
+            ("1", INTEGER_DIGITS_MAX as i64, 0),
+            ("1", i64::MAX, 0),
+            ("1", i64::MIN, 0),
+            ("1", -(INTEGER_DIGITS_MAX as i64) - 1, 0),
+            ("1", 0, DSCALE_MAX as i64 + 1),
+            ("1", 0, -1),
+            ("1", 0, i64::MAX),
+            ("1", 0, i64::MIN),
+            ("", 0, DSCALE_MAX as i64 + 1),
+        ] {
+            assert!(
+                matches!(
+                    encoded_decimal_digits(false, digits, dweight, dscale),
+                    Err(ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW))
+                ),
+                "{digits} {dweight} {dscale}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_numeric_finite_float_matches_text() {
+        for value in [
+            -f64::from_bits(1),
+            f64::from_bits(1),
+            -f64::MIN_POSITIVE,
+            f64::MIN,
+            f64::MAX,
+            -f64::from_bits(0x000F_FFFF_FFFF_FFFF),
+            0.1,
+            1e21,
+            1e22,
+            123.45,
+            1.0,
+            -0.0,
+            0.0,
+            2_f64.powi(53) + 2.0,
+        ] {
+            let text = value.to_string();
+            let mut value_buf = PREFIX.to_vec();
+            encode_numeric_finite_float(value, &mut value_buf);
+            let value_bytes = checked_payload(value_buf);
+            let expected = match value == 0.0 {
+                true => "0",
+                false => text.as_str(),
+            };
+            assert_eq!(numeric_to_string(&value_bytes).unwrap(), expected);
+            assert_eq!(value_bytes, encoded_text_ok(&text), "{text}");
+        }
+        for value in [
+            0.1_f32,
+            f32::MAX,
+            f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            -1.5,
+        ] {
+            let text = value.to_string();
+            let mut value_buf = PREFIX.to_vec();
+            encode_numeric_finite_float(value, &mut value_buf);
+            assert_eq!(checked_payload(value_buf), encoded_text_ok(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn encode_numeric_unscaled_matches_text() {
+        let mut random = Lcg(0xa119);
+        let mut unscaled_values = vec![
+            0_u128,
+            1,
+            9999,
+            10_000,
+            u128::from(u64::MAX) - 1,
+            u128::from(u64::MAX),
+            u128::from(u64::MAX) + 1,
+            10_u128.pow(16) - 1,
+            10_u128.pow(16),
+            10_u128.pow(19),
+            10_u128.pow(28),
+            10_u128.pow(29) - 1,
+        ];
+        for _ in 0..300 {
+            let length = random.below(30);
+            let digits = random.digits(length);
+            unscaled_values.push(digits.parse().unwrap_or(0));
+        }
+        for unscaled in unscaled_values {
+            for decimal_exponent in -30..=12 {
+                for negative in [false, true] {
+                    let dscale = (-decimal_exponent).max(0) as u16;
+                    let mut buf = PREFIX.to_vec();
+                    encode_numeric_unscaled(negative, unscaled, decimal_exponent, dscale, &mut buf);
+                    let text = format!(
+                        "{}{unscaled}e{decimal_exponent}",
+                        if negative { "-" } else { "" }
+                    );
+                    assert_eq!(checked_payload(buf), encoded_text_ok(&text), "{text}");
+                }
+            }
+        }
     }
 }

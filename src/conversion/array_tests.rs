@@ -116,10 +116,6 @@ fn encode_failure_leaves_the_buffer_untouched() {
     array
         .encode(oid::BOOL_ARRAY, &mut buf, &TypeRegistry::default())
         .unwrap_err();
-    let numeric = PgArray::new(&[1], &[1], vec![1.5_f64]).unwrap();
-    numeric
-        .encode(oid::NUMERIC_ARRAY, &mut buf, &TypeRegistry::default())
-        .unwrap_err();
     assert_eq!(buf, vec![9]);
 }
 

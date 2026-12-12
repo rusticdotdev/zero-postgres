@@ -1,17 +1,11 @@
 //! Decimal type implementation (rust_decimal crate).
-//!
-//! PostgreSQL NUMERIC uses text format for encoding parameters because:
-//! 1. Binary format is complex (base-10000 encoding)
-//! 2. Text format is equally efficient (server parses quickly)
-//! 3. Preserves full precision through string representation
-//!
-//! Binary decoding is still supported for receiving results.
 
 use rust_decimal::Decimal;
 
 use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::numeric_util::encode_numeric_unscaled;
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NUMERIC_POS: u16 = 0x0000;
@@ -201,9 +195,14 @@ impl ToWireValue for Decimal {
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::NUMERIC => {
-                let text = self.to_string();
-                buf.extend_from_slice(&(text.len() as i32).to_be_bytes());
-                buf.extend_from_slice(text.as_bytes());
+                let scale = self.scale();
+                encode_numeric_unscaled(
+                    self.is_sign_negative(),
+                    self.mantissa().unsigned_abs(),
+                    -(scale as i32),
+                    scale as u16,
+                    buf,
+                );
                 Ok(())
             }
             _ => Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
@@ -214,6 +213,7 @@ impl ToWireValue for Decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversion::numeric_util::{encode_numeric_text, numeric_to_string};
     use crate::error::ConversionReason;
     use std::str::FromStr;
 
@@ -236,8 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn decimal_encode_text_format() {
-        // encode() now produces text format for NUMERIC
+    fn decimal_encode_binary_format() {
         let original = Decimal::from_str("12345.6789").unwrap();
         let mut buf = Vec::new();
         original
@@ -247,9 +246,8 @@ mod tests {
                 &TypeRegistry::default(),
             )
             .unwrap();
-        // Skip 4-byte length prefix
-        let text = std::str::from_utf8(&buf[4..]).unwrap();
-        assert_eq!(text, "12345.6789");
+        assert_eq!(buf[..4], 14_i32.to_be_bytes());
+        assert_eq!(buf[4..], numeric(1, NUMERIC_POS, 4, &[1, 2345, 6789]));
     }
 
     #[test]
@@ -263,8 +261,7 @@ mod tests {
                 &TypeRegistry::default(),
             )
             .unwrap();
-        let text = std::str::from_utf8(&buf[4..]).unwrap();
-        assert_eq!(text, "0");
+        assert_eq!(buf, [0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -278,8 +275,7 @@ mod tests {
                 &TypeRegistry::default(),
             )
             .unwrap();
-        let text = std::str::from_utf8(&buf[4..]).unwrap();
-        assert_eq!(text, "-123.456");
+        assert_eq!(buf[4..], numeric(0, NUMERIC_NEG, 3, &[123, 4560]));
     }
 
     #[test]
@@ -309,13 +305,17 @@ mod tests {
         .unwrap()
     }
 
-    fn encoded_text(decimal: &Decimal) -> String {
+    fn encoded(decimal: &Decimal) -> Vec<u8> {
         let mut buf = Vec::new();
         decimal
             .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
             .unwrap();
         assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
-        String::from_utf8(buf[4..].to_vec()).unwrap()
+        buf.split_off(4)
+    }
+
+    fn encoded_numeric_string(decimal: &Decimal) -> String {
+        numeric_to_string(&encoded(decimal)).unwrap()
     }
 
     #[test]
@@ -630,17 +630,12 @@ mod tests {
             "7.9228162514264337593543950335",
         ] {
             let decimal = Decimal::from_str(text).unwrap();
-            assert_eq!(encoded_text(&decimal), text);
-            assert_eq!(
-                Decimal::from_text(
-                    oid::NUMERIC,
-                    encoded_text(&decimal).as_bytes(),
-                    &TypeRegistry::default()
-                )
-                .unwrap()
-                .scale(),
-                decimal.scale()
-            );
+            assert_eq!(encoded_numeric_string(&decimal), text);
+            let decoded =
+                Decimal::from_binary(oid::NUMERIC, &encoded(&decimal), &TypeRegistry::default())
+                    .unwrap();
+            assert_eq!(decoded, decimal);
+            assert_eq!(decoded.scale(), decimal.scale());
         }
     }
 
@@ -661,5 +656,181 @@ mod tests {
             Decimal::natural_oid(&TypeRegistry::default()),
             Some(oid::NUMERIC)
         );
+    }
+
+    fn assert_encodes_like_text(decimal: Decimal) {
+        let value = encoded(&decimal);
+        let text = decimal.to_string();
+        let mut from_text = Vec::new();
+        encode_numeric_text(text.as_bytes(), &mut from_text).unwrap();
+        assert_eq!(value, from_text[4..], "{text}");
+        let expected_text = match decimal.is_zero() {
+            true => text.trim_start_matches('-'),
+            false => text.as_str(),
+        };
+        assert_eq!(numeric_to_string(&value).unwrap(), expected_text);
+        let decoded = Decimal::from_binary(oid::NUMERIC, &value, &TypeRegistry::default()).unwrap();
+        assert_eq!(decoded, decimal, "{text}");
+        assert_eq!(decoded.scale(), decimal.scale(), "{text}");
+    }
+
+    #[test]
+    fn decimal_encode_zero_every_scale() {
+        for scale in 0..=28 {
+            for negative in [false, true] {
+                let zero = Decimal::from_i128_with_scale(0, scale);
+                let zero = match negative {
+                    true => -zero,
+                    false => zero,
+                };
+                let value = encoded(&zero);
+                assert_eq!(value, numeric(0, NUMERIC_POS, scale as u16, &[]));
+                let decoded =
+                    Decimal::from_binary(oid::NUMERIC, &value, &TypeRegistry::default()).unwrap();
+                assert!(decoded.is_zero());
+                assert_eq!(decoded.scale(), scale);
+            }
+        }
+        assert_eq!(
+            encoded(&(Decimal::NEGATIVE_ONE * Decimal::ZERO)),
+            numeric(0, NUMERIC_POS, 0, &[])
+        );
+    }
+
+    #[test]
+    fn decimal_encode_extremes_exact_bytes() {
+        let max_digits = [7, 9228, 1625, 1426, 4337, 5935, 4395, 335];
+        assert_eq!(
+            encoded(&Decimal::MAX),
+            numeric(7, NUMERIC_POS, 0, &max_digits)
+        );
+        assert_eq!(
+            encoded(&Decimal::MIN),
+            numeric(7, NUMERIC_NEG, 0, &max_digits)
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(1, 28)),
+            numeric(-7, NUMERIC_POS, 28, &[1])
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(-1, 28)),
+            numeric(-7, NUMERIC_NEG, 28, &[1])
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(MAX_MANTISSA, 28)),
+            numeric(
+                0,
+                NUMERIC_POS,
+                28,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
+            )
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(MAX_MANTISSA, 1)),
+            numeric(
+                6,
+                NUMERIC_POS,
+                1,
+                &[7922, 8162, 5142, 6433, 7593, 5439, 5033, 5000]
+            )
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(10_000, 0)),
+            numeric(1, NUMERIC_POS, 0, &[1])
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(10_000, 4)),
+            numeric(0, NUMERIC_POS, 4, &[1])
+        );
+        assert_eq!(
+            encoded(&Decimal::from_i128_with_scale(1, 5)),
+            numeric(-2, NUMERIC_POS, 5, &[1000])
+        );
+        for decimal in [
+            Decimal::MAX,
+            Decimal::MIN,
+            Decimal::from_i128_with_scale(1, 28),
+            Decimal::from_i128_with_scale(-1, 28),
+            Decimal::from_i128_with_scale(MAX_MANTISSA, 28),
+            Decimal::from_i128_with_scale(-MAX_MANTISSA, 13),
+        ] {
+            assert_encodes_like_text(decimal);
+        }
+    }
+
+    #[test]
+    fn decimal_encode_every_scale_and_length() {
+        let digits = "12345678901234567890123456789";
+        for scale in 0..=28 {
+            for length in 1..=29 {
+                let mantissa: i128 = digits[..length].parse().unwrap();
+                assert_encodes_like_text(Decimal::from_i128_with_scale(mantissa, scale));
+                assert_encodes_like_text(Decimal::from_i128_with_scale(-mantissa, scale));
+                let nines: i128 = "9".repeat(length.min(28)).parse().unwrap();
+                assert_encodes_like_text(Decimal::from_i128_with_scale(nines, scale));
+                let power = 10_i128.pow(length as u32 - 1);
+                assert_encodes_like_text(Decimal::from_i128_with_scale(power, scale));
+                assert_encodes_like_text(Decimal::from_i128_with_scale(-power, scale));
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_encode_around_u64_mantissa() {
+        let u64_max = i128::from(u64::MAX);
+        let mut mantissas = vec![u64_max - 1, u64_max, u64_max + 1, u64_max * 2, MAX_MANTISSA];
+        for power in 15..=28 {
+            let power_of_ten = 10_i128.pow(power);
+            mantissas.extend([power_of_ten - 1, power_of_ten, power_of_ten + 1]);
+        }
+        for divisor in [10, 100, 1000] {
+            mantissas.extend([
+                u64_max / divisor - 1,
+                u64_max / divisor,
+                u64_max / divisor + 1,
+            ]);
+        }
+        for mantissa in mantissas {
+            for scale in 0..=28 {
+                assert_encodes_like_text(Decimal::from_i128_with_scale(mantissa, scale));
+                assert_encodes_like_text(Decimal::from_i128_with_scale(-mantissa, scale));
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_encode_appends() {
+        let mut buf = vec![0xAA];
+        for target_oid in [oid::INT8, oid::FLOAT8, oid::TEXT] {
+            Decimal::MAX
+                .encode(target_oid, &mut buf, &TypeRegistry::default())
+                .unwrap_err();
+        }
+        assert_eq!(buf, [0xAA]);
+        Decimal::from_str("-1.5")
+            .unwrap()
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        Decimal::MAX
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        Decimal::ZERO
+            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .unwrap();
+        let mut expected = vec![0xAA];
+        for value in [
+            numeric(0, NUMERIC_NEG, 1, &[1, 5000]),
+            numeric(
+                7,
+                NUMERIC_POS,
+                0,
+                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335],
+            ),
+            numeric(0, NUMERIC_POS, 0, &[]),
+        ] {
+            expected.extend_from_slice(&(value.len() as i32).to_be_bytes());
+            expected.extend_from_slice(&value);
+        }
+        assert_eq!(buf, expected);
     }
 }

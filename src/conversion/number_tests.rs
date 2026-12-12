@@ -1,4 +1,5 @@
 use super::*;
+use crate::conversion::numeric_util::numeric_to_string;
 
 #[test]
 fn i32_text() {
@@ -2285,6 +2286,28 @@ fn float_encode_float() {
     encoded(f64::MIN, oid::FLOAT4).unwrap_err();
 }
 
+fn numeric_payload(bytes: &[u8]) -> &[u8] {
+    let (length, payload) = bytes.split_first_chunk::<4>().unwrap();
+    assert_eq!(
+        usize::try_from(i32::from_be_bytes(*length)).unwrap(),
+        payload.len()
+    );
+    payload
+}
+
+fn numeric_bytes(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&(8 + 2 * digits.len() as i32).to_be_bytes());
+    bytes.extend_from_slice(&(digits.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(&weight.to_be_bytes());
+    bytes.extend_from_slice(&sign.to_be_bytes());
+    bytes.extend_from_slice(&dscale.to_be_bytes());
+    for digit in digits {
+        bytes.extend_from_slice(&digit.to_be_bytes());
+    }
+    bytes
+}
+
 #[test]
 fn float_numeric_round_trip() {
     let types = TypeRegistry::default();
@@ -2295,40 +2318,187 @@ fn float_numeric_round_trip() {
         f64::MAX,
         f64::MIN,
         f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
         f64::from_bits(1),
-        -0.0,
+        -f64::from_bits(1),
+        f64::EPSILON,
+        1.0,
+        -1.0,
+        0.5,
+        1e-7,
+        123_456_789.125,
+        2_f64.powi(53) + 2.0,
+        0.0,
         f64::INFINITY,
         f64::NEG_INFINITY,
     ] {
         let buf = encoded(value, oid::NUMERIC).unwrap();
-        let len = usize::try_from(i32::from_be_bytes(buf[0..4].try_into().unwrap())).unwrap();
-        assert_eq!(buf.len(), 4 + len);
         assert_eq!(
-            f64::from_text(oid::NUMERIC, &buf[4..], &types)
+            f64::from_binary(oid::NUMERIC, numeric_payload(&buf), &types)
                 .unwrap()
                 .to_bits(),
             value.to_bits(),
-            "{:?}",
-            String::from_utf8_lossy(&buf[4..])
+            "{value:?}"
         );
     }
-    for value in [0.1_f32, -123.45, f32::MIN_POSITIVE, f32::from_bits(1), -0.0] {
+    for value in [
+        0.1_f32,
+        -123.45,
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        f32::from_bits(1),
+        -f32::from_bits(1),
+        f32::EPSILON,
+        2_f32.powi(24) + 2.0,
+        0.0,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
         let buf = encoded(value, oid::NUMERIC).unwrap();
         assert_eq!(
-            f32::from_text(oid::NUMERIC, &buf[4..], &types)
+            f32::from_binary(oid::NUMERIC, numeric_payload(&buf), &types)
                 .unwrap()
                 .to_bits(),
             value.to_bits(),
-            "{:?}",
-            String::from_utf8_lossy(&buf[4..])
+            "{value:?}"
         );
     }
-    assert_eq!(encoded(f64::NAN, oid::NUMERIC).unwrap()[4..], *b"NaN");
-    assert_eq!(encoded(f32::NAN, oid::NUMERIC).unwrap()[4..], *b"NaN");
-    assert_eq!(
-        encoded(1e21_f64, oid::NUMERIC).unwrap()[4..],
-        *b"1000000000000000000000"
+    let nan = encoded(f64::NAN, oid::NUMERIC).unwrap();
+    assert_eq!(nan, numeric_bytes(0, 0xC000, 0, &[]));
+    assert!(
+        f64::from_binary(oid::NUMERIC, numeric_payload(&nan), &types)
+            .unwrap()
+            .is_nan()
     );
+    assert_eq!(
+        encoded(f32::NAN, oid::NUMERIC).unwrap(),
+        numeric_bytes(0, 0xC000, 0, &[])
+    );
+    assert_eq!(
+        encoded(1e21_f64, oid::NUMERIC).unwrap(),
+        numeric_bytes(5, 0, 0, &[10])
+    );
+}
+
+#[test]
+fn float_numeric_negative_zero_encodes_as_zero() {
+    let types = TypeRegistry::default();
+    let f64_zero = encoded(-0.0_f64, oid::NUMERIC).unwrap();
+    assert_eq!(f64_zero, numeric_bytes(0, 0, 0, &[]));
+    assert_eq!(
+        f64::from_binary(oid::NUMERIC, numeric_payload(&f64_zero), &types)
+            .unwrap()
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+    let f32_zero = encoded(-0.0_f32, oid::NUMERIC).unwrap();
+    assert_eq!(f32_zero, numeric_bytes(0, 0, 0, &[]));
+    assert_eq!(
+        f32::from_binary(oid::NUMERIC, numeric_payload(&f32_zero), &types)
+            .unwrap()
+            .to_bits(),
+        0.0_f32.to_bits()
+    );
+}
+
+#[test]
+fn float_numeric_exact_bytes() {
+    let f64_cases: [(f64, i16, u16, u16, &[u16]); 10] = [
+        (0.0, 0, 0x0000, 0, &[]),
+        (1.0, 0, 0x0000, 0, &[1]),
+        (-1.0, 0, 0x4000, 0, &[1]),
+        (0.1, -1, 0x0000, 1, &[1000]),
+        (-0.5, -1, 0x4000, 1, &[5000]),
+        (10000.0, 1, 0x0000, 0, &[1]),
+        (12345.678, 1, 0x0000, 3, &[1, 2345, 6780]),
+        (1e-5, -2, 0x0000, 5, &[1000]),
+        (f64::INFINITY, 0, 0xD000, 0, &[]),
+        (f64::NEG_INFINITY, 0, 0xF000, 0, &[]),
+    ];
+    for (value, weight, sign, dscale, digits) in f64_cases {
+        assert_eq!(
+            encoded(value, oid::NUMERIC).unwrap(),
+            numeric_bytes(weight, sign, dscale, digits),
+            "{value:?}"
+        );
+    }
+    let f32_cases: [(f32, i16, u16, u16, &[u16]); 6] = [
+        (0.1, -1, 0x0000, 1, &[1000]),
+        (-123.45, 0, 0x4000, 2, &[123, 4500]),
+        (1.0, 0, 0x0000, 0, &[1]),
+        (16_777_216.0, 1, 0x0000, 0, &[1677, 7216]),
+        (f32::INFINITY, 0, 0xD000, 0, &[]),
+        (f32::NEG_INFINITY, 0, 0xF000, 0, &[]),
+    ];
+    for (value, weight, sign, dscale, digits) in f32_cases {
+        assert_eq!(
+            encoded(value, oid::NUMERIC).unwrap(),
+            numeric_bytes(weight, sign, dscale, digits),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn float_numeric_extremes_match_display() {
+    let types = TypeRegistry::default();
+    let f64_values = [
+        f64::MAX,
+        f64::MIN,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+    ];
+    for value in f64_values {
+        let buf = encoded(value, oid::NUMERIC).unwrap();
+        let text = numeric_to_string(numeric_payload(&buf)).unwrap();
+        assert_eq!(text, value.to_string());
+        assert_eq!(text.parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let decoded = f64::from_binary(oid::NUMERIC, numeric_payload(&buf), &types).unwrap();
+        assert_eq!(decoded.to_bits(), value.to_bits());
+    }
+    let f32_values = [
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        f32::from_bits(1),
+        0.1,
+    ];
+    for value in f32_values {
+        let buf = encoded(value, oid::NUMERIC).unwrap();
+        let text = numeric_to_string(numeric_payload(&buf)).unwrap();
+        assert_eq!(text, value.to_string());
+        let decoded = f32::from_binary(oid::NUMERIC, numeric_payload(&buf), &types).unwrap();
+        assert_eq!(decoded.to_bits(), value.to_bits());
+    }
+    let smallest_subnormal = encoded(5e-324_f64, oid::NUMERIC).unwrap();
+    assert_eq!(
+        numeric_payload(&smallest_subnormal)[6..8],
+        324_u16.to_be_bytes()
+    );
+    let f32_tenth = encoded(0.1_f32, oid::NUMERIC).unwrap();
+    assert_eq!(
+        numeric_to_string(numeric_payload(&f32_tenth)).unwrap(),
+        "0.1"
+    );
+}
+
+#[test]
+fn float_numeric_appends_and_wrong_oid_leaves_buffer_untouched() {
+    let types = TypeRegistry::default();
+    let mut buf = vec![0xAA];
+    1.5_f64.encode(oid::UUID, &mut buf, &types).unwrap_err();
+    1.5_f32.encode(oid::UUID, &mut buf, &types).unwrap_err();
+    assert_eq!(buf, [0xAA]);
+    1.5_f64.encode(oid::NUMERIC, &mut buf, &types).unwrap();
+    (-2.25_f32).encode(oid::NUMERIC, &mut buf, &types).unwrap();
+    f64::NAN.encode(oid::NUMERIC, &mut buf, &types).unwrap();
+    let mut expected = vec![0xAA];
+    expected.extend(numeric_bytes(0, 0x0000, 1, &[1, 5000]));
+    expected.extend(numeric_bytes(0, 0x4000, 2, &[2, 2500]));
+    expected.extend(numeric_bytes(0, 0xC000, 0, &[]));
+    assert_eq!(buf, expected);
 }
 
 #[test]

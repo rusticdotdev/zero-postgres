@@ -94,8 +94,7 @@ pub trait FromWireValue<'a>: Sized {
 ///
 /// The trait provides OID-aware encoding:
 /// - `natural_oid()` is the OID this value naturally encodes to
-/// - `encode()` encodes the value for a specific target OID, using the
-///   preferred format (text for NUMERIC, binary for everything else)
+/// - `encode()` encodes the value for a specific target OID
 pub trait ToWireValue {
     /// The OID this value naturally encodes to.
     ///
@@ -106,10 +105,6 @@ pub trait ToWireValue {
     ///
     /// This allows flexible encoding: an i64 can encode as INT2, INT4, or INT8
     /// depending on what the server expects (with overflow checking).
-    ///
-    /// The format (text vs binary) is determined by `TypeRegistry::preferred_format(target_oid)`:
-    /// - NUMERIC uses text format (decimal string representation)
-    /// - All other types use binary format
     ///
     /// The implementation should write:
     /// - 4-byte length (i32, big-endian)
@@ -135,7 +130,6 @@ pub trait ToParams {
     /// Encode all parameters using specified target OIDs.
     ///
     /// The target_oids slice must have the same length as param_count().
-    /// Each parameter is encoded using its preferred format based on the OID.
     fn encode(
         &self,
         target_oids: &[Oid],

@@ -435,3 +435,149 @@ fn empty_result() -> Result<(), Box<dyn std::error::Error>> {
     assert!(rows.is_empty());
     Ok(())
 }
+
+// --- Numeric bind parameters ---
+
+#[test]
+fn numeric_bind() -> Result<(), Box<dyn std::error::Error>> {
+    use diesel::pg::data_types::PgNumeric;
+    use diesel::sql_types::Numeric;
+
+    let mut conn = get_conn()?;
+    let table = unique_table_name();
+    conn.batch_execute(&format!(
+        "CREATE TEMP TABLE {} (id INT NOT NULL, n NUMERIC, m NUMERIC(10,2))",
+        table
+    ))?;
+
+    #[derive(QueryableByName, Debug)]
+    struct TextRow {
+        #[diesel(sql_type = Text)]
+        t: String,
+    }
+
+    let cases = [
+        (
+            PgNumeric::Positive {
+                weight: 0,
+                scale: 2,
+                digits: vec![12, 3400],
+            },
+            "12.34",
+        ),
+        (
+            PgNumeric::Negative {
+                weight: 1,
+                scale: 0,
+                digits: vec![1, 0],
+            },
+            "-10000",
+        ),
+        (
+            PgNumeric::Positive {
+                weight: 0,
+                scale: 3,
+                digits: vec![],
+            },
+            "0.000",
+        ),
+        (PgNumeric::NaN, "NaN"),
+    ];
+    for (value, expected) in cases.iter() {
+        let row: TextRow = diesel::sql_query("SELECT $1::numeric::text AS t")
+            .bind::<Numeric, _>(value)
+            .get_result(&mut conn)?;
+        assert_eq!(row.t, *expected);
+    }
+
+    for (id, value) in [
+        PgNumeric::Positive {
+            weight: 0,
+            scale: 3,
+            digits: vec![1, 2345],
+        },
+        PgNumeric::Negative {
+            weight: -1,
+            scale: 3,
+            digits: vec![50],
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        diesel::sql_query(format!(
+            "INSERT INTO {} (id, n, m) VALUES ($1, $2, $3)",
+            table
+        ))
+        .bind::<Integer, _>(id as i32)
+        .bind::<Numeric, _>(value)
+        .bind::<Numeric, _>(value)
+        .execute(&mut conn)?;
+    }
+
+    #[derive(QueryableByName, Debug, PartialEq)]
+    struct StoredRow {
+        #[diesel(sql_type = Text)]
+        n: String,
+        #[diesel(sql_type = Text)]
+        m: String,
+        #[diesel(sql_type = Numeric)]
+        raw: PgNumeric,
+    }
+    let rows: Vec<StoredRow> = diesel::sql_query(format!(
+        "SELECT n::text AS n, m::text AS m, n AS raw FROM {} ORDER BY id",
+        table
+    ))
+    .load(&mut conn)?;
+    assert_eq!(
+        rows,
+        vec![
+            StoredRow {
+                n: "1.234".to_string(),
+                m: "1.23".to_string(),
+                raw: PgNumeric::Positive {
+                    weight: 0,
+                    scale: 3,
+                    digits: vec![1, 2340],
+                },
+            },
+            StoredRow {
+                n: "-0.005".to_string(),
+                m: "-0.01".to_string(),
+                raw: PgNumeric::Negative {
+                    weight: -1,
+                    scale: 3,
+                    digits: vec![50],
+                },
+            },
+        ]
+    );
+
+    let overflow = diesel::sql_query(format!("INSERT INTO {} (id, m) VALUES (9, $1)", table))
+        .bind::<Numeric, _>(PgNumeric::Positive {
+            weight: 2,
+            scale: 0,
+            digits: vec![1],
+        })
+        .execute(&mut conn);
+    match overflow {
+        Err(diesel::result::Error::DatabaseError(_, info)) => {
+            assert!(
+                info.message().contains("numeric field overflow"),
+                "{}",
+                info.message()
+            );
+        }
+        other => panic!("Expected DatabaseError, got {:?}", other),
+    }
+
+    let row: TextRow = diesel::sql_query("SELECT $1::numeric::text AS t")
+        .bind::<Numeric, _>(PgNumeric::Positive {
+            weight: 0,
+            scale: 1,
+            digits: vec![7, 5000],
+        })
+        .get_result(&mut conn)?;
+    assert_eq!(row.t, "7.5");
+    Ok(())
+}

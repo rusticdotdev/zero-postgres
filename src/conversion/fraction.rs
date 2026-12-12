@@ -7,6 +7,7 @@ use fraction::{BigUint, GenericFraction, Integer, One, Sign, Zero};
 use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::numeric_util::{encode_numeric_decimal_digits, encode_numeric_special};
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const NUMERIC_POS: u16 = 0x0000;
@@ -158,10 +159,10 @@ where
             return Err(ValueEncodeError::type_mismatch::<Self>(target_oid));
         }
 
-        let text = match self {
-            GenericFraction::NaN => "NaN".to_string(),
-            GenericFraction::Infinity(Sign::Plus) => "Infinity".to_string(),
-            GenericFraction::Infinity(Sign::Minus) => "-Infinity".to_string(),
+        match self {
+            GenericFraction::NaN => encode_numeric_special(NUMERIC_NAN, buf),
+            GenericFraction::Infinity(Sign::Plus) => encode_numeric_special(NUMERIC_PINF, buf),
+            GenericFraction::Infinity(Sign::Minus) => encode_numeric_special(NUMERIC_NINF, buf),
             GenericFraction::Rational(sign, ratio) => {
                 let numerator: BigUint = ratio.numer().clone().into();
                 let denominator: BigUint = ratio.denom().clone().into();
@@ -195,28 +196,19 @@ where
                 let unscaled = numerator
                     * BigUint::from(2_u8).pow(u32::try_from(scale - twos).map_err(too_large)?)
                     * five.pow(u32::try_from(scale - fives).map_err(too_large)?);
-                let scale = usize::try_from(scale).map_err(too_large)?;
+                let scale = i64::try_from(scale).map_err(too_large)?;
 
-                let digits = unscaled.to_string();
-                let mut text = String::with_capacity(digits.len().max(scale) + 3);
-                if *sign == Sign::Minus && !unscaled.is_zero() {
-                    text.push('-');
-                }
-                if scale == 0 {
-                    text.push_str(&digits);
-                } else {
-                    let padded = format!("{:0>width$}", digits, width = scale + 1);
-                    let (integer_digits, fraction_digits) = padded.split_at(padded.len() - scale);
-                    text.push_str(integer_digits);
-                    text.push('.');
-                    text.push_str(fraction_digits);
-                }
-                text
+                let decimal_digits = unscaled.to_radix_le(10);
+                encode_numeric_decimal_digits(
+                    *sign == Sign::Minus,
+                    decimal_digits.iter().rev().copied(),
+                    decimal_digits.len() as i64 - 1 - scale,
+                    scale,
+                    buf,
+                )
+                .map_err(|reason| ValueEncodeError::new::<Self>(target_oid, reason))?;
             }
-        };
-
-        buf.extend_from_slice(&(text.len() as i32).to_be_bytes());
-        buf.extend_from_slice(text.as_bytes());
+        }
         Ok(())
     }
 }

@@ -7,6 +7,7 @@ mod tests;
 use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::numeric_util::encode_numeric_text;
 use super::{FromWireValue, ToWireValue, TypeRegistry};
 
 const JSONB_VERSION: u8 = 1;
@@ -127,18 +128,14 @@ impl ToWireValue for str {
         types: &TypeRegistry,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
-            oid::TEXT
-            | oid::VARCHAR
-            | oid::BPCHAR
-            | oid::NAME
-            | oid::JSON
-            | oid::NUMERIC
-            | oid::XML => {
+            oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML => {
                 let bytes = self.as_bytes();
                 buf.extend_from_slice(&(bytes.len() as i32).to_be_bytes());
                 buf.extend_from_slice(bytes);
                 Ok(())
             }
+            oid::NUMERIC => encode_numeric_text(self.as_bytes(), buf)
+                .map_err(|reason| ValueEncodeError::new::<str>(target_oid, reason)),
             oid::JSONB => encode_with_version(JSONB_VERSION, self, buf),
             oid::JSONPATH => encode_with_version(JSONPATH_VERSION, self, buf),
             _ => encode_for_non_builtin_oid(self, target_oid, buf, types),
