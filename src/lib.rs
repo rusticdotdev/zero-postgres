@@ -15,6 +15,7 @@ mod buffer_set;
 mod error;
 #[cfg(feature = "auth-gss")]
 mod gss;
+mod object_id;
 mod opts;
 mod pipeline;
 mod reported_parameters;

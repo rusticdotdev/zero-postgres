@@ -19,16 +19,28 @@ use super::conn::timeout;
 pub struct NamedPortal<'tx> {
     pub(crate) name: String,
     complete: bool,
+    client_connection_id: u64,
     _marker: PhantomData<&'tx ()>,
 }
 
 impl<'tx> NamedPortal<'tx> {
     /// Create a new named portal.
-    pub(crate) fn new(name: String) -> Self {
+    pub(crate) fn new(name: String, client_connection_id: u64) -> Self {
         Self {
             name,
             complete: false,
+            client_connection_id,
             _marker: PhantomData,
+        }
+    }
+
+    fn check_client_connection_id(&self, conn: &Conn) -> Result<()> {
+        match self.client_connection_id == conn.client_connection_id {
+            true => Ok(()),
+            false => Err(Error::InvalidUsage(
+                "portal was created by another connection or before the connection was reset"
+                    .into(),
+            )),
         }
     }
 
@@ -52,6 +64,7 @@ impl<'tx> NamedPortal<'tx> {
         max_rows: u32,
         handler: &mut H,
     ) -> std::result::Result<(), H::Error> {
+        self.check_client_connection_id(conn)?;
         let mut state_machine =
             ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, &self.name, max_rows)?;
         let result = timeout(conn.query_timeout, conn.drive(&mut state_machine)).await;
@@ -96,6 +109,7 @@ impl<'tx> NamedPortal<'tx> {
 
     /// Close the portal and sync.
     pub async fn close(self, conn: &mut Conn) -> Result<()> {
+        self.check_client_connection_id(conn)?;
         conn.lowlevel_close_portal(&self.name).await?;
         timeout(conn.query_timeout, conn.drive(&mut SyncStateMachine::new())).await
     }

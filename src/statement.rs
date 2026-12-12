@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use crate::error::Result;
 use crate::state::extended::PreparedStatement;
 
 /// A resolved reference to either raw SQL or a prepared statement.
@@ -12,6 +13,16 @@ use crate::state::extended::PreparedStatement;
 pub enum Statement<'a> {
     Sql(Cow<'a, str>),
     Prepared(&'a PreparedStatement),
+}
+
+impl Statement<'_> {
+    pub(crate) fn check_client_connection_id(self, client_connection_id: u64) -> Result<Self> {
+        match &self {
+            Statement::Sql(_) => {}
+            Statement::Prepared(stmt) => stmt.check_client_connection_id(client_connection_id)?,
+        }
+        Ok(self)
+    }
 }
 
 /// Sealed trait for types that can be used as statement references in exec_* methods.

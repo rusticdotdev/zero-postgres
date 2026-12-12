@@ -113,6 +113,6 @@ impl Transaction {
         )
         .await?;
 
-        Ok(NamedPortal::new(portal_name))
+        Ok(NamedPortal::new(portal_name, conn.client_connection_id))
     }
 }

@@ -72,7 +72,7 @@ impl Pool {
         }
         let pool = Rc::clone(self);
         let reset = async move {
-            if conn.query_drop("DISCARD ALL").await.is_ok() {
+            if conn.discard_all().await.is_ok() {
                 let mut conns = pool.conns.borrow_mut();
                 if conns.len() < pool.max_idle {
                     conns.push(conn);

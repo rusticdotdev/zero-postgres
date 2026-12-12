@@ -57,7 +57,7 @@ impl Pool {
         if conn.is_broken() {
             return;
         }
-        if conn.query_drop("DISCARD ALL").is_err() {
+        if conn.discard_all().is_err() {
             return;
         }
         let mut conns = self.conns.lock().unwrap_or_else(PoisonError::into_inner);

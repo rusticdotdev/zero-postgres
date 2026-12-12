@@ -38,13 +38,18 @@ impl BatchPrepareStateMachine {
     /// Create a new batch prepare state machine.
     ///
     /// Writes all Parse + DescribeStatement messages followed by Sync to the buffer.
-    pub fn new(buffer_set: &mut BufferSet, queries: &[&str], start_idx: u64) -> Result<Self> {
+    pub fn new(
+        buffer_set: &mut BufferSet,
+        queries: &[&str],
+        start_idx: u64,
+        client_connection_id: u64,
+    ) -> Result<Self> {
         buffer_set.write_buffer.clear();
 
         let mut statements = Vec::with_capacity(queries.len());
 
         for (i, query) in queries.iter().enumerate() {
-            let idx = start_idx + i as u64;
+            let idx = start_idx.wrapping_add(i as u64);
             let stmt_name = format!("_zero_s_{}", idx);
             write_parse(&mut buffer_set.write_buffer, &stmt_name, query, &[])?;
             write_describe_statement(&mut buffer_set.write_buffer, &stmt_name)?;
@@ -52,6 +57,7 @@ impl BatchPrepareStateMachine {
                 idx,
                 param_oids: Vec::new(),
                 row_desc_payload: None,
+                client_connection_id,
             });
         }
 

@@ -41,9 +41,20 @@ pub struct PreparedStatement {
     pub param_oids: Vec<Oid>,
     /// Raw RowDescription payload (if the statement returns rows)
     pub(crate) row_desc_payload: Option<Vec<u8>>,
+    pub(crate) client_connection_id: u64,
 }
 
 impl PreparedStatement {
+    pub(crate) fn check_client_connection_id(&self, client_connection_id: u64) -> Result<()> {
+        match self.client_connection_id == client_connection_id {
+            true => Ok(()),
+            false => Err(Error::InvalidUsage(
+                "prepared statement was created by another connection or before the connection was reset"
+                    .into(),
+            )),
+        }
+    }
+
     /// Get the wire protocol statement name.
     pub fn wire_name(&self) -> String {
         format!("_zero_s_{}", self.idx)
@@ -105,6 +116,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         handler: &'a mut H,
         buffer_set: &mut BufferSet,
         idx: u64,
+        client_connection_id: u64,
         query: &str,
         param_oids: &[Oid],
     ) -> Result<Self> {
@@ -122,6 +134,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 idx,
                 param_oids: Vec::new(),
                 row_desc_payload: None,
+                client_connection_id,
             }),
             handler_error: None,
         })

@@ -12,6 +12,7 @@ use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
 use crate::handler::{DropHandler, ExtendedHandler, FirstRowHandler, SimpleHandler};
+use crate::object_id::{next_object_id, next_object_ids};
 use crate::opts::Opts;
 use crate::protocol::backend::{BackendKeyData, RawMessage};
 use crate::protocol::frontend::write_terminate;
@@ -38,7 +39,7 @@ pub struct Conn {
     server_params: ReportedParameters,
     pub(crate) transaction_status: TransactionStatus,
     pub(crate) is_broken: bool,
-    name_counter: u64,
+    pub(crate) client_connection_id: u64,
     pub(crate) query_timeout: Option<Duration>,
     async_message_handler: AsyncMessageHandlerBox,
     pub(crate) type_registry: Arc<TypeRegistry>,
@@ -197,7 +198,7 @@ impl Conn {
             server_params: state_machine.take_server_params(),
             transaction_status,
             is_broken: false,
-            name_counter: 0,
+            client_connection_id: next_object_id(),
             query_timeout: options.client_timeout.query,
             async_message_handler: None,
             type_registry: Arc::clone(&options.type_registry),
@@ -311,8 +312,13 @@ impl Conn {
 
     /// Generate the next unique portal name.
     pub(crate) fn next_portal_name(&mut self) -> String {
-        self.name_counter += 1;
-        format!("_zero_p_{}", self.name_counter)
+        format!("_zero_p_{}", next_object_id())
+    }
+
+    pub(crate) async fn discard_all(&mut self) -> Result<()> {
+        self.query_drop("DISCARD ALL").await?;
+        self.client_connection_id = next_object_id();
+        Ok(())
     }
 
     /// Create a named portal by binding a statement.
@@ -328,7 +334,9 @@ impl Conn {
         let mut state_machine = BindStateMachine::bind(
             &mut self.buffer_set,
             portal_name,
-            statement.into_statement(),
+            statement
+                .into_statement()
+                .check_client_connection_id(self.client_connection_id)?,
             params,
             &self.type_registry,
         )?;
@@ -601,8 +609,7 @@ impl Conn {
         query: &str,
         param_oids: &[u32],
     ) -> Result<PreparedStatement> {
-        self.name_counter += 1;
-        let idx = self.name_counter;
+        let idx = next_object_id();
         let result = timeout(
             self.query_timeout,
             self.prepare_inner(idx, query, param_oids),
@@ -622,8 +629,7 @@ impl Conn {
             return Ok(Vec::new());
         }
 
-        let start_idx = self.name_counter + 1;
-        self.name_counter += queries.len() as u64;
+        let start_idx = next_object_ids(queries.len() as u64);
 
         timeout(
             self.query_timeout,
@@ -639,8 +645,12 @@ impl Conn {
     ) -> Result<Vec<PreparedStatement>> {
         use crate::state::batch_prepare::BatchPrepareStateMachine;
 
-        let mut state_machine =
-            BatchPrepareStateMachine::new(&mut self.buffer_set, queries, start_idx)?;
+        let mut state_machine = BatchPrepareStateMachine::new(
+            &mut self.buffer_set,
+            queries,
+            start_idx,
+            self.client_connection_id,
+        )?;
 
         self.drive(&mut state_machine).await?;
 
@@ -658,6 +668,7 @@ impl Conn {
             &mut handler,
             &mut self.buffer_set,
             idx,
+            self.client_connection_id,
             query,
             param_oids,
         )?;
@@ -677,7 +688,9 @@ impl Conn {
         let mut state_machine = ExtendedQueryStateMachine::execute(
             handler,
             &mut self.buffer_set,
-            statement.into_statement(),
+            statement
+                .into_statement()
+                .check_client_connection_id(self.client_connection_id)?,
             &params,
             &self.type_registry,
         )?;
@@ -781,7 +794,9 @@ impl Conn {
         }
 
         let chunk_size = chunk_size.max(1);
-        let statement = statement.into_statement();
+        let statement = statement
+            .into_statement()
+            .check_client_connection_id(self.client_connection_id)?;
 
         let (param_oids, stmt_name) = match statement {
             Statement::Sql(_) => (
@@ -831,6 +846,7 @@ impl Conn {
 
     /// Close a prepared statement.
     pub async fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()> {
+        stmt.check_client_connection_id(self.client_connection_id)?;
         timeout(
             self.query_timeout,
             self.close_statement_inner(&stmt.wire_name()),
@@ -877,7 +893,9 @@ impl Conn {
         let mut state_machine = BindStateMachine::bind(
             &mut self.buffer_set,
             "",
-            statement.into_statement(),
+            statement
+                .into_statement()
+                .check_client_connection_id(self.client_connection_id)?,
             params,
             &self.type_registry,
         )?;

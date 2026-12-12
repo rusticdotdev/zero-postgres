@@ -72,7 +72,7 @@ impl Pool {
         };
         let pool = Arc::clone(self);
         handle.spawn(async move {
-            if conn.query_drop("DISCARD ALL").await.is_ok() {
+            if conn.discard_all().await.is_ok() {
                 let _ = pool.conns.push(conn);
             }
             drop(permit);

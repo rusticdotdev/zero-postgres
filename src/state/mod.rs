@@ -131,6 +131,7 @@ mod tests {
                 &mut fatal_handler,
                 &mut buffer_set,
                 0,
+                0,
                 "SELECT 1",
                 &[],
             )
@@ -138,6 +139,7 @@ mod tests {
             ExtendedQueryStateMachine::prepare(
                 &mut error_handler,
                 &mut buffer_set,
+                0,
                 0,
                 "SELECT 1",
                 &[],
@@ -160,8 +162,8 @@ mod tests {
     fn batch_prepare_error_response_severity() {
         let mut buffer_set = BufferSet::new();
         assert_error_response_severity(
-            BatchPrepareStateMachine::new(&mut buffer_set, &["SELECT 1"], 0).unwrap(),
-            BatchPrepareStateMachine::new(&mut buffer_set, &["SELECT 1"], 0).unwrap(),
+            BatchPrepareStateMachine::new(&mut buffer_set, &["SELECT 1"], 0, 0).unwrap(),
+            BatchPrepareStateMachine::new(&mut buffer_set, &["SELECT 1"], 0, 0).unwrap(),
         );
     }
 

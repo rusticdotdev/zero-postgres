@@ -199,6 +199,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         stmt: &'stmt PreparedStatement,
         params: &P,
     ) -> Result<()> {
+        stmt.check_client_connection_id(self.conn.client_connection_id)?;
         let buf = &mut self.conn.buffer_set.write_buffer;
         write_bind(
             buf,
