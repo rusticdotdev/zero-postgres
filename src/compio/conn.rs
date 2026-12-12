@@ -11,7 +11,7 @@ use crate::buffer_pool::PooledBufferSet;
 use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
-use crate::handler::{DropHandler, ExtendedHandler, FirstRowHandler, SimpleHandler};
+use crate::handler::{DropHandler, ExtendedHandler, SimpleHandler};
 use crate::object_id::{next_object_id, next_object_ids};
 use crate::opts::Opts;
 use crate::protocol::backend::{BackendKeyData, RawMessage};
@@ -191,7 +191,7 @@ impl Conn {
             }
         };
 
-        let conn = Self {
+        Ok(Self {
             stream,
             buffer_set,
             backend_key: state_machine.backend_key().cloned(),
@@ -202,68 +202,6 @@ impl Conn {
             query_timeout: options.client_timeout.query,
             async_message_handler: None,
             type_registry: Arc::clone(&options.type_registry),
-        };
-
-        // Upgrade to Unix socket if connected via TCP to loopback
-        #[cfg(unix)]
-        let conn = if options.upgrade_to_unix_socket && conn.stream.is_tcp_loopback() {
-            conn.try_upgrade_to_unix_socket(&options).await?
-        } else {
-            conn
-        };
-
-        Ok(conn)
-    }
-
-    /// Try to upgrade to Unix socket connection.
-    /// Returns upgraded conn on success, original conn on failure.
-    #[cfg(unix)]
-    fn try_upgrade_to_unix_socket(
-        mut self,
-        opts: &Opts,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Self>> + '_>> {
-        let opts = opts.clone();
-        Box::pin(async move {
-            // Query unix_socket_directories from server
-            let mut handler = FirstRowHandler::<(String,)>::new();
-            if let Err(error) = self
-                .query("SHOW unix_socket_directories", &mut handler)
-                .await
-            {
-                if self.is_broken {
-                    return Err(error);
-                }
-                return Ok(self);
-            }
-
-            let socket_dir = match handler.into_row() {
-                Some((dirs,)) => {
-                    // May contain multiple directories, use the first one
-                    match dirs.split(',').next() {
-                        Some(d) if !d.trim().is_empty() => d.trim().to_string(),
-                        _ => return Ok(self),
-                    }
-                }
-                None => return Ok(self),
-            };
-
-            // Build socket path: {directory}/.s.PGSQL.{port}
-            let socket_path = format!("{}/.s.PGSQL.{}", socket_dir, opts.port);
-
-            // Connect via Unix socket
-            let unix_stream = match UnixStream::connect(&socket_path).await {
-                Ok(s) => s,
-                Err(_) => return Ok(self),
-            };
-
-            // Create new connection over Unix socket
-            let mut opts_unix = opts.clone();
-            opts_unix.upgrade_to_unix_socket = false;
-
-            match Self::startup(Stream::unix(unix_stream), opts_unix).await {
-                Ok(new_conn) => Ok(new_conn),
-                Err(_) => Ok(self),
-            }
         })
     }
 

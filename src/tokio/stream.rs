@@ -143,26 +143,6 @@ impl Stream {
             Stream::Unix(r) => r.get_mut().flush().await,
         }
     }
-
-    pub fn is_tcp_loopback(&self) -> bool {
-        match self {
-            Self::Tcp(r) => r
-                .get_ref()
-                .peer_addr()
-                .map(|addr| addr.ip().is_loopback())
-                .unwrap_or(false),
-            #[cfg(feature = "tokio-tls")]
-            Self::Tls(r) => r
-                .get_ref() // &Box<TlsStream<TcpStream>> (tokio_rustls)
-                .get_ref() // (&TcpStream, &ClientConnection)
-                .0
-                .peer_addr()
-                .map(|addr| addr.ip().is_loopback())
-                .unwrap_or(false),
-            #[cfg(unix)]
-            Self::Unix(_) => false,
-        }
-    }
 }
 
 async fn read_message<R: AsyncRead + Unpin>(

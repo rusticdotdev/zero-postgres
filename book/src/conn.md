@@ -50,20 +50,6 @@ opts.database = Some("test".to_string());
 let mut conn = Conn::new(opts)?;
 ```
 
-## Upgrade to Unix Socket
-
-By default, `upgrade_to_unix_socket` is `true`.
-
-If `upgrade_to_unix_socket` is `true` and the TCP peer IP is local, the driver queries `SHOW unix_socket_directories` to get the Unix socket path, then reconnects using the socket for better performance.
-
-For production, disable this flag and use explicit TCP or Unix socket:
-
-```rust,ignore
-let mut opts: Opts = "postgres://test:1234@localhost".try_into()?;
-opts.upgrade_to_unix_socket = false;
-let mut conn = Conn::new(opts)?;
-```
-
 ## TLS Mode
 
 | `TlsMode` | Authentication Method | Note |

@@ -159,11 +159,6 @@ pub struct Opts {
     /// Default: `[]`
     pub params: Vec<(String, String)>,
 
-    /// When connected via TCP to loopback, upgrade to Unix socket for better performance.
-    ///
-    /// Default: `true`
-    pub upgrade_to_unix_socket: bool,
-
     /// Maximum number of idle connections in the pool.
     ///
     /// Default: `100`
@@ -249,7 +244,6 @@ impl Default for Opts {
             #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
             tls_config: None,
             params: Vec::new(),
-            upgrade_to_unix_socket: true,
             pool_max_idle_conn: 100,
             pool_max_concurrency: None,
             client_timeout: ClientTimeout::default(),
@@ -273,7 +267,6 @@ impl TryFrom<&Url> for Opts {
     /// Supported query parameters:
     /// - `tls_mode`: insecure, pki, channel-binding, hardened
     /// - `application_name`: application name
-    /// - `upgrade_to_unix_socket`: true/True/1/yes/on or false/False/0/no/off
     /// - `pool_max_idle_conn`: maximum idle connections (positive integer)
     /// - `pool_max_concurrency`: maximum concurrent connections (positive integer)
     fn try_from(url: &Url) -> Result<Self, Self::Error> {
@@ -316,18 +309,6 @@ impl TryFrom<&Url> for Opts {
                 }
                 "application_name" => {
                     opts.application_name = Some(value.into_owned());
-                }
-                "upgrade_to_unix_socket" => {
-                    opts.upgrade_to_unix_socket = match value.as_ref() {
-                        "true" | "True" | "1" | "yes" | "on" => true,
-                        "false" | "False" | "0" | "no" | "off" => false,
-                        _ => {
-                            return Err(Error::InvalidOpts(format!(
-                                "Invalid upgrade_to_unix_socket parameter: {}",
-                                value
-                            )));
-                        }
-                    };
                 }
                 "pool_max_idle_conn" => {
                     opts.pool_max_idle_conn = value.parse().map_err(|_unhelpful_err| {
