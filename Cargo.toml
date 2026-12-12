@@ -39,7 +39,7 @@ auth-gss = ["dep:libgssapi", "dep:windows-sys"]
 libgssapi = { version = "0.11", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = [
+windows-sys = { version = "0.101", optional = true, features = [
   "Win32_Security_Authentication_Identity",
   "Win32_Security_Credentials",
 ] }
