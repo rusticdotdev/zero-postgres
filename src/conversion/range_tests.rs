@@ -1,11 +1,14 @@
 use std::time::SystemTime;
 
 use super::*;
+use crate::reported_parameters::ReportedParameters;
+use crate::type_registry::TypeRegistry;
+use std::sync::Arc;
 
 fn encoded<V: ToWireValue>(value: V, target_oid: Oid) -> Vec<u8> {
     let mut buf = Vec::new();
     value
-        .encode(target_oid, &mut buf, &TypeRegistry::default())
+        .encode(target_oid, &mut buf, &ConnContext::default())
         .unwrap();
     buf
 }
@@ -89,10 +92,10 @@ fn range_encode_reversed_bounds() {
     let mut buf = Vec::new();
     let (start, end) = (5_i32, 1);
     (start..end)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (start..=end)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -110,16 +113,16 @@ fn range_inclusive_encode_exhausted_by_iteration() {
 fn range_encode_oid_mismatch() {
     let mut buf = Vec::new();
     (1_i32..5)
-        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4, &mut buf, &ConnContext::default())
         .unwrap_err();
     (1_i32..5)
-        .encode(oid::NUMRANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::NUMRANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (1_i32..5)
-        .encode(oid::DATERANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::DATERANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (1_i32..=5)
-        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -128,7 +131,7 @@ fn range_encode_oid_mismatch() {
 fn range_encode_element_overflow() {
     let mut buf = vec![0xAA];
     (1_i64..i64::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert_eq!(buf, [0xAA]);
 }
@@ -137,13 +140,13 @@ fn range_encode_element_overflow() {
 fn range_encode_null_bound() {
     let mut buf = Vec::new();
     (Some(1_i32)..Some(5))
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4], FLAG_LOWER_INCLUDED);
 
     buf.clear();
     (None..Some(5_i32))
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -152,7 +155,7 @@ fn range_encode_null_bound() {
 fn range_encode_appends() {
     let mut buf = vec![0xAA, 0xBB];
     (1_i32..)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..2], [0xAA, 0xBB]);
     assert_eq!(buf[2..6], 9_i32.to_be_bytes());
@@ -161,27 +164,27 @@ fn range_encode_appends() {
 #[test]
 fn range_natural_oid() {
     assert_eq!(
-        <Range<i16>>::natural_oid(&TypeRegistry::default()),
+        <Range<i16>>::natural_oid(&ConnContext::default()),
         Some(oid::INT4RANGE)
     );
     assert_eq!(
-        <Range<i32>>::natural_oid(&TypeRegistry::default()),
+        <Range<i32>>::natural_oid(&ConnContext::default()),
         Some(oid::INT4RANGE)
     );
     assert_eq!(
-        <RangeInclusive<i64>>::natural_oid(&TypeRegistry::default()),
+        <RangeInclusive<i64>>::natural_oid(&ConnContext::default()),
         Some(oid::INT8RANGE)
     );
     assert_eq!(
-        <RangeFrom<i64>>::natural_oid(&TypeRegistry::default()),
+        <RangeFrom<i64>>::natural_oid(&ConnContext::default()),
         Some(oid::INT8RANGE)
     );
     assert_eq!(
-        <RangeTo<SystemTime>>::natural_oid(&TypeRegistry::default()),
+        <RangeTo<SystemTime>>::natural_oid(&ConnContext::default()),
         Some(oid::TSTZRANGE)
     );
     assert_eq!(
-        <RangeToInclusive<SystemTime>>::natural_oid(&TypeRegistry::default()),
+        <RangeToInclusive<SystemTime>>::natural_oid(&ConnContext::default()),
         Some(oid::TSTZRANGE)
     );
 }
@@ -190,33 +193,33 @@ fn range_natural_oid() {
 fn range_encode_largest_integer() {
     let mut buf = Vec::new();
     (1_i32..=i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (..=i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (i32::MAX..=i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (1_i64..=i64::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     (..=i64::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 
     (1_i32..i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap();
     (i32::MAX..)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap();
     (1_i32..=i32::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
         .unwrap();
     (1_i64..i64::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
         .unwrap();
 }
 
@@ -273,32 +276,32 @@ fn pg_range_full() {
 fn pg_range_encode_invalid() {
     let mut buf = Vec::new();
     non_empty(Bound::Excluded(5_i32), Bound::Excluded(1))
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     non_empty(Bound::Excluded(i32::MAX), Bound::Unbounded)
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     non_empty(Bound::Unbounded, Bound::Included(i32::MAX))
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
     PgRange::<i32>::Empty
-        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 
     non_empty(Bound::Excluded(i32::MAX), Bound::Included(i32::MAX))
-        .encode(oid::INT4RANGE, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
         .unwrap();
 }
 
 #[test]
 fn pg_range_natural_oid() {
     assert_eq!(
-        <PgRange<i32>>::natural_oid(&TypeRegistry::default()),
+        <PgRange<i32>>::natural_oid(&ConnContext::default()),
         Some(oid::INT4RANGE)
     );
     assert_eq!(
-        <PgRange<i64>>::natural_oid(&TypeRegistry::default()),
+        <PgRange<i64>>::natural_oid(&ConnContext::default()),
         Some(oid::INT8RANGE)
     );
 }
@@ -306,7 +309,7 @@ fn pg_range_natural_oid() {
 #[test]
 fn pg_range_binary() {
     let decode = |bytes: &[u8]| {
-        PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &TypeRegistry::default()).unwrap()
+        PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &ConnContext::default()).unwrap()
     };
     assert_eq!(
         decode(&binary(FLAG_LOWER_INCLUDED, &[&int4(1), &int4(5)])),
@@ -336,7 +339,7 @@ fn pg_range_binary() {
         PgRange::<i64>::from_binary(
             oid::INT8RANGE,
             &binary(FLAG_LOWER_INCLUDED, &[&int8(1), &int8(5)]),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         non_empty(Bound::Included(1), Bound::Excluded(5))
@@ -346,7 +349,7 @@ fn pg_range_binary() {
 #[test]
 fn pg_range_binary_invalid() {
     let decode =
-        |oid: Oid, bytes: &[u8]| PgRange::<i32>::from_binary(oid, bytes, &TypeRegistry::default());
+        |oid: Oid, bytes: &[u8]| PgRange::<i32>::from_binary(oid, bytes, &ConnContext::default());
     decode(oid::INT4RANGE, &[]).unwrap_err();
     decode(oid::INT4RANGE, &[FLAG_LOWER_INCLUDED]).unwrap_err();
     decode(oid::INT4RANGE, &binary(FLAG_LOWER_INCLUDED, &[&int4(1)])).unwrap_err();
@@ -381,7 +384,7 @@ fn pg_range_binary_invalid() {
 #[test]
 fn pg_range_text() {
     let decode = |text: &[u8]| {
-        PgRange::<i32>::from_text(oid::INT4RANGE, text, &TypeRegistry::default()).unwrap()
+        PgRange::<i32>::from_text(oid::INT4RANGE, text, &ConnContext::default()).unwrap()
     };
     assert_eq!(
         decode(b"[1,5)"),
@@ -413,7 +416,7 @@ fn pg_range_text() {
 #[test]
 fn pg_range_text_invalid() {
     let decode =
-        |oid: Oid, text: &[u8]| PgRange::<i32>::from_text(oid, text, &TypeRegistry::default());
+        |oid: Oid, text: &[u8]| PgRange::<i32>::from_text(oid, text, &ConnContext::default());
     decode(oid::INT4RANGE, b"").unwrap_err();
     decode(oid::INT4RANGE, b"[").unwrap_err();
     decode(oid::INT4RANGE, b"1,5").unwrap_err();
@@ -433,17 +436,17 @@ fn pg_range_text_quoted_bounds() {
     let start = SystemTime::from_text(
         oid::TIMESTAMPTZ,
         b"2024-01-15 10:30:45+00",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
     let end = SystemTime::from_text(
         oid::TIMESTAMPTZ,
         b"2024-01-16 10:30:45+00",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
     let decode = |text: &[u8]| {
-        PgRange::<SystemTime>::from_text(oid::TSTZRANGE, text, &TypeRegistry::default()).unwrap()
+        PgRange::<SystemTime>::from_text(oid::TSTZRANGE, text, &ConnContext::default()).unwrap()
     };
     assert_eq!(
         decode(b"[\"2024-01-15 10:30:45+00\",\"2024-01-16 10:30:45+00\")"),
@@ -465,7 +468,7 @@ fn std_range_binary() {
         <Range<i32>>::from_binary(
             oid::INT4RANGE,
             &binary(FLAG_LOWER_INCLUDED, &[&int4(1), &int4(5)]),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         1..5
@@ -477,7 +480,7 @@ fn std_range_binary() {
                 FLAG_LOWER_INCLUDED | FLAG_UPPER_INCLUDED,
                 &[&int4(1), &int4(5)]
             ),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         1..=5
@@ -486,7 +489,7 @@ fn std_range_binary() {
         <RangeFrom<i32>>::from_binary(
             oid::INT4RANGE,
             &binary(FLAG_LOWER_INCLUDED | FLAG_UPPER_UNBOUNDED, &[&int4(1)]),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         1..
@@ -495,7 +498,7 @@ fn std_range_binary() {
         <RangeTo<i32>>::from_binary(
             oid::INT4RANGE,
             &binary(FLAG_LOWER_UNBOUNDED, &[&int4(5)]),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         ..5
@@ -504,7 +507,7 @@ fn std_range_binary() {
         <RangeToInclusive<i32>>::from_binary(
             oid::INT4RANGE,
             &binary(FLAG_LOWER_UNBOUNDED | FLAG_UPPER_INCLUDED, &[&int4(5)]),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         ..=5
@@ -514,24 +517,24 @@ fn std_range_binary() {
 #[test]
 fn std_range_text() {
     assert_eq!(
-        <Range<i32>>::from_text(oid::INT4RANGE, b"[1,5)", &TypeRegistry::default()).unwrap(),
+        <Range<i32>>::from_text(oid::INT4RANGE, b"[1,5)", &ConnContext::default()).unwrap(),
         1..5
     );
     assert_eq!(
-        <RangeInclusive<i32>>::from_text(oid::INT4RANGE, b"[1,5]", &TypeRegistry::default())
+        <RangeInclusive<i32>>::from_text(oid::INT4RANGE, b"[1,5]", &ConnContext::default())
             .unwrap(),
         1..=5
     );
     assert_eq!(
-        <RangeFrom<i32>>::from_text(oid::INT4RANGE, b"[1,)", &TypeRegistry::default()).unwrap(),
+        <RangeFrom<i32>>::from_text(oid::INT4RANGE, b"[1,)", &ConnContext::default()).unwrap(),
         1..
     );
     assert_eq!(
-        <RangeTo<i32>>::from_text(oid::INT4RANGE, b"(,5)", &TypeRegistry::default()).unwrap(),
+        <RangeTo<i32>>::from_text(oid::INT4RANGE, b"(,5)", &ConnContext::default()).unwrap(),
         ..5
     );
     assert_eq!(
-        <RangeToInclusive<i32>>::from_text(oid::INT4RANGE, b"(,5]", &TypeRegistry::default())
+        <RangeToInclusive<i32>>::from_text(oid::INT4RANGE, b"(,5]", &ConnContext::default())
             .unwrap(),
         ..=5
     );
@@ -539,23 +542,23 @@ fn std_range_text() {
 
 #[test]
 fn std_range_bounds_mismatch() {
-    <Range<i32>>::from_text(oid::INT4RANGE, b"empty", &TypeRegistry::default()).unwrap_err();
-    <Range<i32>>::from_text(oid::INT4RANGE, b"[1,5]", &TypeRegistry::default()).unwrap_err();
-    <Range<i32>>::from_text(oid::INT4RANGE, b"(1,5)", &TypeRegistry::default()).unwrap_err();
-    <Range<i32>>::from_text(oid::INT4RANGE, b"[1,)", &TypeRegistry::default()).unwrap_err();
-    <Range<i32>>::from_text(oid::INT4RANGE, b"(,5)", &TypeRegistry::default()).unwrap_err();
-    <Range<i32>>::from_text(oid::INT4RANGE, b"(,)", &TypeRegistry::default()).unwrap_err();
-    <RangeInclusive<i32>>::from_text(oid::INT4RANGE, b"[1,5)", &TypeRegistry::default())
+    <Range<i32>>::from_text(oid::INT4RANGE, b"empty", &ConnContext::default()).unwrap_err();
+    <Range<i32>>::from_text(oid::INT4RANGE, b"[1,5]", &ConnContext::default()).unwrap_err();
+    <Range<i32>>::from_text(oid::INT4RANGE, b"(1,5)", &ConnContext::default()).unwrap_err();
+    <Range<i32>>::from_text(oid::INT4RANGE, b"[1,)", &ConnContext::default()).unwrap_err();
+    <Range<i32>>::from_text(oid::INT4RANGE, b"(,5)", &ConnContext::default()).unwrap_err();
+    <Range<i32>>::from_text(oid::INT4RANGE, b"(,)", &ConnContext::default()).unwrap_err();
+    <RangeInclusive<i32>>::from_text(oid::INT4RANGE, b"[1,5)", &ConnContext::default())
         .unwrap_err();
-    <RangeFrom<i32>>::from_text(oid::INT4RANGE, b"[1,5)", &TypeRegistry::default()).unwrap_err();
-    <RangeFrom<i32>>::from_text(oid::INT4RANGE, b"(1,)", &TypeRegistry::default()).unwrap_err();
-    <RangeTo<i32>>::from_text(oid::INT4RANGE, b"(,5]", &TypeRegistry::default()).unwrap_err();
-    <RangeToInclusive<i32>>::from_text(oid::INT4RANGE, b"(,5)", &TypeRegistry::default())
+    <RangeFrom<i32>>::from_text(oid::INT4RANGE, b"[1,5)", &ConnContext::default()).unwrap_err();
+    <RangeFrom<i32>>::from_text(oid::INT4RANGE, b"(1,)", &ConnContext::default()).unwrap_err();
+    <RangeTo<i32>>::from_text(oid::INT4RANGE, b"(,5]", &ConnContext::default()).unwrap_err();
+    <RangeToInclusive<i32>>::from_text(oid::INT4RANGE, b"(,5)", &ConnContext::default())
         .unwrap_err();
     <Range<i32>>::from_binary(
         oid::INT4RANGE,
         &binary(FLAG_EMPTY, &[]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -572,7 +575,7 @@ fn pg_range_roundtrip() {
     ] {
         let buf = encoded(range, oid::INT4RANGE);
         assert_eq!(
-            PgRange::<i32>::from_binary(oid::INT4RANGE, &buf[4..], &TypeRegistry::default())
+            PgRange::<i32>::from_binary(oid::INT4RANGE, &buf[4..], &ConnContext::default())
                 .unwrap(),
             range
         );
@@ -581,8 +584,8 @@ fn pg_range_roundtrip() {
 
 const CUSTOM_RANGE: Oid = 20084;
 
-fn custom_range_types() -> TypeRegistry {
-    [crate::type_registry::PgType {
+fn custom_range_context() -> ConnContext {
+    let registry: TypeRegistry = [crate::type_registry::PgType {
         oid: CUSTOM_RANGE,
         schema: "public".into(),
         name: "evenrange".into(),
@@ -590,30 +593,31 @@ fn custom_range_types() -> TypeRegistry {
         same_wire_format_as: None,
     }]
     .into_iter()
-    .collect()
+    .collect();
+    ConnContext::new(Arc::new(registry), ReportedParameters::default())
 }
 
 #[test]
 fn registered_range_round_trips() {
-    let types = custom_range_types();
+    let context = custom_range_context();
     let range = PgRange::NonEmpty {
         lower: Bound::Included(1_i32),
         upper: Bound::Excluded(5_i32),
     };
     let mut buf = Vec::new();
-    range.encode(CUSTOM_RANGE, &mut buf, &types).unwrap();
+    range.encode(CUSTOM_RANGE, &mut buf, &context).unwrap();
     assert_eq!(
-        PgRange::<i32>::from_binary(CUSTOM_RANGE, &buf[4..], &types).unwrap(),
+        PgRange::<i32>::from_binary(CUSTOM_RANGE, &buf[4..], &context).unwrap(),
         range
     );
     assert_eq!(
-        PgRange::<i32>::from_text(CUSTOM_RANGE, b"[1,5)", &types).unwrap(),
+        PgRange::<i32>::from_text(CUSTOM_RANGE, b"[1,5)", &context).unwrap(),
         range
     );
 
     buf.clear();
     PgRange::<i32>::Empty
-        .encode(CUSTOM_RANGE, &mut buf, &types)
+        .encode(CUSTOM_RANGE, &mut buf, &context)
         .unwrap();
     assert_eq!(buf, [0, 0, 0, 1, 1]);
 }
@@ -622,19 +626,19 @@ fn registered_range_round_trips() {
 fn unregistered_range_oid_is_rejected() {
     let mut buf = Vec::new();
     PgRange::<i32>::Empty
-        .encode(CUSTOM_RANGE, &mut buf, &TypeRegistry::default())
+        .encode(CUSTOM_RANGE, &mut buf, &ConnContext::default())
         .unwrap_err();
-    PgRange::<i32>::from_binary(CUSTOM_RANGE, &[1], &TypeRegistry::default()).unwrap_err();
-    PgRange::<i32>::from_text(CUSTOM_RANGE, b"empty", &TypeRegistry::default()).unwrap_err();
+    PgRange::<i32>::from_binary(CUSTOM_RANGE, &[1], &ConnContext::default()).unwrap_err();
+    PgRange::<i32>::from_text(CUSTOM_RANGE, b"empty", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn range_without_a_built_in_range_type_has_no_natural_oid() {
-    assert_eq!(<PgRange<f64>>::natural_oid(&TypeRegistry::default()), None);
-    assert_eq!(<PgRange<f64>>::natural_oid(&custom_range_types()), None);
-    assert_eq!(<Range<&str>>::natural_oid(&TypeRegistry::default()), None);
+    assert_eq!(<PgRange<f64>>::natural_oid(&ConnContext::default()), None);
+    assert_eq!(<PgRange<f64>>::natural_oid(&custom_range_context()), None);
+    assert_eq!(<Range<&str>>::natural_oid(&ConnContext::default()), None);
     assert_eq!(
-        <PgRange<[u8; 6]>>::natural_oid(&TypeRegistry::default()),
+        <PgRange<[u8; 6]>>::natural_oid(&ConnContext::default()),
         None
     );
 }
@@ -651,7 +655,7 @@ fn range_encode_widens_i16_bounds_to_int4() {
 #[test]
 fn pg_range_binary_ignores_unknown_flags() {
     let decode = |bytes: &[u8]| {
-        PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &TypeRegistry::default()).unwrap()
+        PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &ConnContext::default()).unwrap()
     };
     assert_eq!(
         decode(&binary(
@@ -676,7 +680,7 @@ fn pg_range_binary_ignores_unknown_flags() {
 #[test]
 fn pg_range_binary_bound_of_wrong_width() {
     let decode =
-        |bytes: &[u8]| PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &TypeRegistry::default());
+        |bytes: &[u8]| PgRange::<i32>::from_binary(oid::INT4RANGE, bytes, &ConnContext::default());
     decode(&binary(
         FLAG_LOWER_INCLUDED,
         &[&[0, 0, 0, 2, 0, 1], &int4(5)],
@@ -692,8 +696,8 @@ fn pg_range_binary_bound_of_wrong_width() {
 
 const TEXT_RANGE: Oid = 20086;
 
-fn text_range_types() -> TypeRegistry {
-    [crate::type_registry::PgType {
+fn text_range_context() -> ConnContext {
+    let registry: TypeRegistry = [crate::type_registry::PgType {
         oid: TEXT_RANGE,
         schema: "public".into(),
         name: "textrange".into(),
@@ -701,14 +705,15 @@ fn text_range_types() -> TypeRegistry {
         same_wire_format_as: None,
     }]
     .into_iter()
-    .collect()
+    .collect();
+    ConnContext::new(Arc::new(registry), ReportedParameters::default())
 }
 
 #[test]
 fn registered_range_over_text_subtype() {
-    let types = text_range_types();
+    let context = text_range_context();
     let decode =
-        |text: &'static [u8]| PgRange::<&str>::from_text(TEXT_RANGE, text, &types).unwrap();
+        |text: &'static [u8]| PgRange::<&str>::from_text(TEXT_RANGE, text, &context).unwrap();
     assert_eq!(
         decode(br#"["a,b","")"#),
         non_empty(Bound::Included("a,b"), Bound::Excluded(""))
@@ -724,7 +729,7 @@ fn registered_range_over_text_subtype() {
 
     let range = non_empty(Bound::Included("a"), Bound::Excluded("bc"));
     let mut buf = Vec::new();
-    range.encode(TEXT_RANGE, &mut buf, &types).unwrap();
+    range.encode(TEXT_RANGE, &mut buf, &context).unwrap();
     assert_eq!(
         buf,
         [
@@ -747,21 +752,23 @@ fn registered_range_over_text_subtype() {
         ]
     );
     assert_eq!(
-        PgRange::<&str>::from_binary(TEXT_RANGE, &buf[4..], &types).unwrap(),
+        PgRange::<&str>::from_binary(TEXT_RANGE, &buf[4..], &context).unwrap(),
         range
     );
 
     buf.clear();
-    ("b".."a").encode(TEXT_RANGE, &mut buf, &types).unwrap_err();
+    ("b".."a")
+        .encode(TEXT_RANGE, &mut buf, &context)
+        .unwrap_err();
     assert!(buf.is_empty());
 }
 
 #[test]
 fn registered_range_allows_the_largest_integer() {
-    let types = custom_range_types();
+    let context = custom_range_context();
     let mut buf = Vec::new();
     (1_i32..=i32::MAX)
-        .encode(CUSTOM_RANGE, &mut buf, &types)
+        .encode(CUSTOM_RANGE, &mut buf, &context)
         .unwrap();
     assert_eq!(buf[4], FLAG_LOWER_INCLUDED | FLAG_UPPER_INCLUDED);
     assert_eq!(buf[13..], int4(i32::MAX));
@@ -776,7 +783,7 @@ fn registry_entry_that_is_not_a_range_is_rejected() {
             range: oid::INT4RANGE,
         },
     ] {
-        let types: TypeRegistry = [crate::type_registry::PgType {
+        let registry: TypeRegistry = [crate::type_registry::PgType {
             oid: CUSTOM_RANGE,
             schema: "public".into(),
             name: "notarange".into(),
@@ -785,16 +792,17 @@ fn registry_entry_that_is_not_a_range_is_rejected() {
         }]
         .into_iter()
         .collect();
+        let context = ConnContext::new(Arc::new(registry), ReportedParameters::default());
         let mut buf = Vec::new();
         PgRange::<i32>::Empty
-            .encode(CUSTOM_RANGE, &mut buf, &types)
+            .encode(CUSTOM_RANGE, &mut buf, &context)
             .unwrap_err();
         (1_i32..5)
-            .encode(CUSTOM_RANGE, &mut buf, &types)
+            .encode(CUSTOM_RANGE, &mut buf, &context)
             .unwrap_err();
         assert!(buf.is_empty());
-        PgRange::<i32>::from_binary(CUSTOM_RANGE, &[FLAG_EMPTY], &types).unwrap_err();
-        PgRange::<i32>::from_text(CUSTOM_RANGE, b"empty", &types).unwrap_err();
-        <Range<i32>>::from_text(CUSTOM_RANGE, b"[1,5)", &types).unwrap_err();
+        PgRange::<i32>::from_binary(CUSTOM_RANGE, &[FLAG_EMPTY], &context).unwrap_err();
+        PgRange::<i32>::from_text(CUSTOM_RANGE, b"empty", &context).unwrap_err();
+        <Range<i32>>::from_text(CUSTOM_RANGE, b"[1,5)", &context).unwrap_err();
     }
 }

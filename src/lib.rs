@@ -12,6 +12,7 @@
 // private
 mod buffer_pool;
 mod buffer_set;
+mod conn_context;
 mod error;
 #[cfg(feature = "auth-gss")]
 mod gss;
@@ -48,6 +49,7 @@ pub use zero_postgres_derive as r#macro;
 
 pub use buffer_pool::BufferPool;
 pub use buffer_set::BufferSet;
+pub use conn_context::ConnContext;
 pub use conversion::PG_EPOCH_JULIAN_DAY;
 pub use error::{
     ClientSideAuthError, ConversionReason, Error, ParamsEncodeError, Result, RowDecodeError,

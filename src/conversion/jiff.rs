@@ -13,7 +13,7 @@ use crate::protocol::types::{Oid, oid};
 
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
 use super::timestamptz_text::parse_timestamptz_usecs;
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const PG_EPOCH: Date = jiff::civil::date(2000, 1, 1);
 
@@ -28,7 +28,7 @@ const USECS_PER_SEC: i64 = 1_000_000;
 const USECS_PER_DAY: i64 = 86_400_000_000;
 
 impl FromWireValue<'_> for Date {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::DATE {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -41,7 +41,7 @@ impl FromWireValue<'_> for Date {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::DATE {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -60,7 +60,7 @@ impl FromWireValue<'_> for Date {
 }
 
 impl ToWireValue for Date {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::DATE)
     }
 
@@ -68,7 +68,7 @@ impl ToWireValue for Date {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::DATE => {
@@ -83,7 +83,7 @@ impl ToWireValue for Date {
 }
 
 impl FromWireValue<'_> for Time {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIME {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -96,7 +96,7 @@ impl FromWireValue<'_> for Time {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIME {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -112,7 +112,7 @@ impl FromWireValue<'_> for Time {
 }
 
 impl ToWireValue for Time {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::TIME)
     }
 
@@ -120,7 +120,7 @@ impl ToWireValue for Time {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TIME => {
@@ -141,7 +141,7 @@ impl ToWireValue for Time {
 }
 
 impl FromWireValue<'_> for DateTime {
-    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::TIMESTAMP => {
                 let s = simdutf8::compat::from_utf8(bytes)
@@ -152,7 +152,7 @@ impl FromWireValue<'_> for DateTime {
             oid::TIMESTAMPTZ => {
                 let usecs = parse_timestamptz_usecs(bytes)
                     .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
-                Self::from_binary(oid, &usecs.to_be_bytes(), types)
+                Self::from_binary(oid, &usecs.to_be_bytes(), context)
             }
             _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
         }
@@ -161,7 +161,7 @@ impl FromWireValue<'_> for DateTime {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if !matches!(oid, oid::TIMESTAMP | oid::TIMESTAMPTZ) {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -179,7 +179,7 @@ impl FromWireValue<'_> for DateTime {
 }
 
 impl ToWireValue for DateTime {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::TIMESTAMP)
     }
 
@@ -187,7 +187,7 @@ impl ToWireValue for DateTime {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TIMESTAMP | oid::TIMESTAMPTZ => {
@@ -208,19 +208,19 @@ impl ToWireValue for DateTime {
 }
 
 impl FromWireValue<'_> for Timestamp {
-    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let usecs = parse_timestamptz_usecs(bytes)
             .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
-        Self::from_binary(oid, &usecs.to_be_bytes(), types)
+        Self::from_binary(oid, &usecs.to_be_bytes(), context)
     }
 
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -238,7 +238,7 @@ impl FromWireValue<'_> for Timestamp {
 }
 
 impl ToWireValue for Timestamp {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::TIMESTAMPTZ)
     }
 
@@ -246,7 +246,7 @@ impl ToWireValue for Timestamp {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TIMESTAMP | oid::TIMESTAMPTZ => {
@@ -267,27 +267,31 @@ impl ToWireValue for Timestamp {
 }
 
 impl FromWireValue<'_> for ZonedDateTime {
-    fn from_text(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        Timestamp::from_text(oid, bytes, types)
+        Timestamp::from_text(oid, bytes, context)
             .map(|timestamp| timestamp.to_zoned_datetime(TimeZone::UTC))
             .map_err(|error| ValueDecodeError::new::<Self>(oid, error.reason))
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIMESTAMPTZ {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        Timestamp::from_binary(oid, bytes, types)
+        Timestamp::from_binary(oid, bytes, context)
             .map(|timestamp| timestamp.to_zoned_datetime(TimeZone::UTC))
             .map_err(|error| ValueDecodeError::new::<Self>(oid, error.reason))
     }
 }
 
 impl ToWireValue for ZonedDateTime {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::TIMESTAMPTZ)
     }
 
@@ -295,7 +299,7 @@ impl ToWireValue for ZonedDateTime {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TIMESTAMPTZ => {
@@ -339,7 +343,11 @@ fn span_from_interval(interval: Interval) -> Result<Span, ConversionReason> {
 }
 
 impl FromWireValue<'_> for Span {
-    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(
+        oid: Oid,
+        _bytes: &[u8],
+        _context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::INTERVAL {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -352,7 +360,7 @@ impl FromWireValue<'_> for Span {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::INTERVAL {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -364,7 +372,7 @@ impl FromWireValue<'_> for Span {
 }
 
 impl ToWireValue for Span {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::INTERVAL)
     }
 
@@ -372,7 +380,7 @@ impl ToWireValue for Span {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::INTERVAL => {
@@ -401,7 +409,11 @@ fn signed_duration_from_interval(interval: Interval) -> Result<SignedDuration, C
 }
 
 impl FromWireValue<'_> for SignedDuration {
-    fn from_text(oid: Oid, _bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(
+        oid: Oid,
+        _bytes: &[u8],
+        _context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
         if oid != oid::INTERVAL {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -414,7 +426,7 @@ impl FromWireValue<'_> for SignedDuration {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::INTERVAL {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -426,7 +438,7 @@ impl FromWireValue<'_> for SignedDuration {
 }
 
 impl ToWireValue for SignedDuration {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::INTERVAL)
     }
 
@@ -434,7 +446,7 @@ impl ToWireValue for SignedDuration {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::INTERVAL => {

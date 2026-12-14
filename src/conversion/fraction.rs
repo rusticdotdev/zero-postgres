@@ -8,7 +8,7 @@ use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::{encode_numeric_decimal_digits, encode_numeric_special};
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
@@ -51,7 +51,7 @@ impl<T> FromWireValue<'_> for GenericFraction<T>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -86,7 +86,7 @@ where
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -145,7 +145,7 @@ impl<T> ToWireValue for GenericFraction<T>
 where
     T: Clone + Integer + Into<BigUint>,
 {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::NUMERIC)
     }
 
@@ -153,7 +153,7 @@ where
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         if target_oid != oid::NUMERIC {
             return Err(ValueEncodeError::type_mismatch::<Self>(target_oid));

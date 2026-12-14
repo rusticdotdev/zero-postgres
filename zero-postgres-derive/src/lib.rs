@@ -93,7 +93,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                     }
                     let __val: #ty = match __value {
                         None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
-                        Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __types),
+                        Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_text(__field.type_oid(), __bytes, __context),
                     }
                     .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
                     #name = ::core::option::Option::Some(__val);
@@ -114,7 +114,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
                     }
                     let __val: #ty = match __value {
                         None => ::zero_postgres::conversion::FromWireValue::from_null(__field.type_oid()),
-                        Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __types),
+                        Some(__bytes) => ::zero_postgres::conversion::FromWireValue::from_binary(__field.type_oid(), __bytes, __context),
                     }
                     .map_err(|__source| ::zero_postgres::RowDecodeError::Column { index: __index, source: __source })?;
                     #name = ::core::option::Option::Some(__val);
@@ -153,7 +153,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             fn from_row_text(
                 __cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
-                __types: &::zero_postgres::conversion::TypeRegistry,
+                __context: &::zero_postgres::conversion::ConnContext,
             ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
                 #(#option_decls)*
 
@@ -176,7 +176,7 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             fn from_row_binary(
                 __cols: &[::zero_postgres::protocol::backend::query::FieldDescription],
                 __row: ::zero_postgres::protocol::backend::query::DataRow<'_>,
-                __types: &::zero_postgres::conversion::TypeRegistry,
+                __context: &::zero_postgres::conversion::ConnContext,
             ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
                 #(#option_decls)*
 
@@ -498,7 +498,7 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
         quote! {}
     } else {
         quote! {
-            if !__types.is_named(__oid, #pg_type_name) {
+            if !__context.registry().is_named(__oid, #pg_type_name) {
                 return ::core::result::Result::Err(
                     ::zero_postgres::ValueDecodeError::new::<Self>(
                         __oid,
@@ -512,7 +512,7 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
         quote! {}
     } else {
         quote! {
-            if !__types.is_named(__target_oid, #pg_type_name) {
+            if !__context.registry().is_named(__target_oid, #pg_type_name) {
                 return ::core::result::Result::Err(
                     ::zero_postgres::ValueEncodeError::new::<Self>(
                         __target_oid,
@@ -528,17 +528,17 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
             fn from_text(
                 __oid: ::zero_postgres::protocol::types::Oid,
                 __bytes: &[u8],
-                __types: &::zero_postgres::conversion::TypeRegistry,
+                __context: &::zero_postgres::conversion::ConnContext,
             ) -> ::core::result::Result<Self, ::zero_postgres::ValueDecodeError> {
                 <Self as ::zero_postgres::conversion::FromWireValue<'_>>::from_binary(
-                    __oid, __bytes, __types,
+                    __oid, __bytes, __context,
                 )
             }
 
             fn from_binary(
                 __oid: ::zero_postgres::protocol::types::Oid,
                 __bytes: &[u8],
-                __types: &::zero_postgres::conversion::TypeRegistry,
+                __context: &::zero_postgres::conversion::ConnContext,
             ) -> ::core::result::Result<Self, ::zero_postgres::ValueDecodeError> {
                 #decode_oid_check
                 match __bytes {
@@ -553,16 +553,16 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
 
         impl ::zero_postgres::conversion::ToWireValue for #ident {
             fn natural_oid(
-                __types: &::zero_postgres::conversion::TypeRegistry,
+                __context: &::zero_postgres::conversion::ConnContext,
             ) -> ::core::option::Option<::zero_postgres::protocol::types::Oid> {
-                __types.oid_by_name(#pg_type_name)
+                __context.registry().oid_by_name(#pg_type_name)
             }
 
             fn encode(
                 &self,
                 __target_oid: ::zero_postgres::protocol::types::Oid,
                 __buf: &mut ::std::vec::Vec<u8>,
-                __types: &::zero_postgres::conversion::TypeRegistry,
+                __context: &::zero_postgres::conversion::ConnContext,
             ) -> ::core::result::Result<(), ::zero_postgres::ValueEncodeError> {
                 #encode_oid_check
                 let __length_prefixed_label: &[u8] = match self {

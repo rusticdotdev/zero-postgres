@@ -1,5 +1,5 @@
 use crate::buffer_set::BufferSet;
-use crate::conversion::TypeRegistry;
+use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
@@ -117,7 +117,7 @@ impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
 }
 
 impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         if self.state == PipelineReadState::Initial {
             self.state = match self.needs_parse {
                 true => PipelineReadState::WaitingParse,
@@ -164,7 +164,7 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 let cols = RowDescription::parse(payload)?;
                 let row = DataRow::parse(&buffer_set.read_buffer)?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, registry)
+                    self.handler.row(cols, row, context)
                 });
                 Ok(Action::ReadMessage)
             }
@@ -226,7 +226,7 @@ impl PipelineDrainStateMachine {
 }
 
 impl StateMachine for PipelineDrainStateMachine {
-    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         if self.state == PipelineDrainState::Initial {
             self.state = PipelineDrainState::Reading;
             return Ok(Action::ReadMessage);

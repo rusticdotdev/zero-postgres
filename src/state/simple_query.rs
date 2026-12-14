@@ -1,7 +1,7 @@
 //! Simple query protocol state machine.
 
 use crate::buffer_set::BufferSet;
-use crate::conversion::TypeRegistry;
+use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::handler::SimpleHandler;
 use crate::protocol::backend::{
@@ -91,7 +91,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
         }
     }
 
-    fn handle_rows(&mut self, buffer_set: &BufferSet, registry: &TypeRegistry) -> Result<Action> {
+    fn handle_rows(&mut self, buffer_set: &BufferSet, context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         let payload = &buffer_set.read_buffer;
 
@@ -100,7 +100,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, registry)
+                    self.handler.row(cols, row, context)
                 });
                 Ok(Action::ReadMessage)
             }
@@ -142,7 +142,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 }
 
 impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         if self.state == State::Initial {
             self.state = State::WaitingResponse;
             return Ok(Action::WriteAndReadMessage);
@@ -172,7 +172,7 @@ impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
 
         match self.state {
             State::WaitingResponse => self.handle_response(buffer_set),
-            State::ProcessingRows => self.handle_rows(buffer_set, registry),
+            State::ProcessingRows => self.handle_rows(buffer_set, context),
             State::WaitingReady => self.handle_ready(buffer_set),
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",

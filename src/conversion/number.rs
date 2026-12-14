@@ -9,7 +9,7 @@ use super::numeric_util::{
     NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, encode_numeric_finite_float, encode_numeric_special,
     numeric_to_f32, numeric_to_f64,
 };
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 // === Integer types ===
 
@@ -215,7 +215,7 @@ macro_rules! impl_integer {
         byte_types: [$($byte_types:ident),*] $(,)?
     ) => {
         impl FromWireValue<'_> for $rust {
-            fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+            fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
                 $(if oid == oid::$byte_types {
                     let byte = char_from_text(bytes)
                         .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
@@ -248,7 +248,7 @@ macro_rules! impl_integer {
                 })
             }
 
-            fn from_binary(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+            fn from_binary(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
                 match oid {
                     $(oid::$smaller_types => Ok(Self::from(read_wire!($smaller_types, oid, bytes))),)*
                     $(oid::$exact_types => Ok(read_wire!($exact_types, oid, bytes)),)*
@@ -270,11 +270,11 @@ macro_rules! impl_integer {
         }
 
         impl ToWireValue for $rust {
-            fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+            fn natural_oid(_context: &ConnContext) -> Option<Oid> {
                 Some(oid::$natural)
             }
 
-            fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _types: &TypeRegistry) -> Result<(), ValueEncodeError> {
+            fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, _context: &ConnContext) -> Result<(), ValueEncodeError> {
                 match target_oid {
                     $(oid::$smaller_types => write_integer_checked!($rust, $smaller_types, target_oid, (*self), buf),)*
                     $(oid::$exact_types => write_wire!($exact_types, *self, buf),)*
@@ -405,7 +405,7 @@ impl_integer! {
 // === Floating point types ===
 
 impl FromWireValue<'_> for f32 {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::INT2 | oid::INT4 | oid::INT8 => parse_integer_as_float_checked!(f32, oid, bytes),
             oid::FLOAT4 => simdutf8::compat::from_utf8(bytes)
@@ -433,7 +433,7 @@ impl FromWireValue<'_> for f32 {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::FLOAT4 => {
@@ -454,7 +454,7 @@ impl FromWireValue<'_> for f32 {
 }
 
 impl ToWireValue for f32 {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::FLOAT4)
     }
 
@@ -462,7 +462,7 @@ impl ToWireValue for f32 {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::FLOAT4 => {
@@ -486,7 +486,7 @@ impl ToWireValue for f32 {
 }
 
 impl FromWireValue<'_> for f64 {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::INT2 | oid::INT4 | oid::INT8 => parse_integer_as_float_checked!(f64, oid, bytes),
             oid::FLOAT4 | oid::FLOAT8 => simdutf8::compat::from_utf8(bytes)
@@ -514,7 +514,7 @@ impl FromWireValue<'_> for f64 {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::FLOAT4 => {
@@ -541,7 +541,7 @@ impl FromWireValue<'_> for f64 {
 }
 
 impl ToWireValue for f64 {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::FLOAT8)
     }
 
@@ -549,7 +549,7 @@ impl ToWireValue for f64 {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::FLOAT4 => {

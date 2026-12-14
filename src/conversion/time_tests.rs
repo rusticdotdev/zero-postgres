@@ -3,7 +3,7 @@ use crate::conversion::timestamptz_text::tests::SERVER_TIMESTAMPS;
 
 #[test]
 fn date_text() {
-    let date = time::Date::from_text(oid::DATE, b"2024-01-15", &TypeRegistry::default()).unwrap();
+    let date = time::Date::from_text(oid::DATE, b"2024-01-15", &ConnContext::default()).unwrap();
     assert_eq!(date.year(), 2024);
     assert_eq!(date.month() as u8, 1);
     assert_eq!(date.day(), 15);
@@ -14,7 +14,7 @@ fn date_binary() {
     // 2024-01-15 is 8780 days since 2000-01-01
     let days: i32 = 8780;
     let bytes = days.to_be_bytes();
-    let date = time::Date::from_binary(oid::DATE, &bytes, &TypeRegistry::default()).unwrap();
+    let date = time::Date::from_binary(oid::DATE, &bytes, &ConnContext::default()).unwrap();
     assert_eq!(date.year(), 2024);
     assert_eq!(date.month() as u8, 1);
     assert_eq!(date.day(), 15);
@@ -22,9 +22,9 @@ fn date_binary() {
 
 #[test]
 fn date_binary_infinity() {
-    time::Date::from_binary(oid::DATE, &i32::MAX.to_be_bytes(), &TypeRegistry::default())
+    time::Date::from_binary(oid::DATE, &i32::MAX.to_be_bytes(), &ConnContext::default())
         .unwrap_err();
-    time::Date::from_binary(oid::DATE, &i32::MIN.to_be_bytes(), &TypeRegistry::default())
+    time::Date::from_binary(oid::DATE, &i32::MIN.to_be_bytes(), &ConnContext::default())
         .unwrap_err();
 }
 
@@ -34,18 +34,18 @@ fn date_roundtrip() {
     let mut buf = Vec::new();
     original
         .encode(
-            time::Date::natural_oid(&TypeRegistry::default()).unwrap(),
+            time::Date::natural_oid(&ConnContext::default()).unwrap(),
             &mut buf,
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap();
-    let decoded = time::Date::from_binary(oid::DATE, &buf[4..], &TypeRegistry::default()).unwrap();
+    let decoded = time::Date::from_binary(oid::DATE, &buf[4..], &ConnContext::default()).unwrap();
     assert_eq!(original, decoded);
 }
 
 #[test]
 fn time_text() {
-    let time = time::Time::from_text(oid::TIME, b"10:30:45", &TypeRegistry::default()).unwrap();
+    let time = time::Time::from_text(oid::TIME, b"10:30:45", &ConnContext::default()).unwrap();
     assert_eq!(time.hour(), 10);
     assert_eq!(time.minute(), 30);
     assert_eq!(time.second(), 45);
@@ -54,7 +54,7 @@ fn time_text() {
 #[test]
 fn time_text_with_micros() {
     let time =
-        time::Time::from_text(oid::TIME, b"10:30:45.123456", &TypeRegistry::default()).unwrap();
+        time::Time::from_text(oid::TIME, b"10:30:45.123456", &ConnContext::default()).unwrap();
     assert_eq!(time.hour(), 10);
     assert_eq!(time.minute(), 30);
     assert_eq!(time.second(), 45);
@@ -66,7 +66,7 @@ fn time_binary() {
     // 10:30:45 = (10*3600 + 30*60 + 45) * 1_000_000 microseconds
     let usecs: i64 = (10 * 3600 + 30 * 60 + 45) * 1_000_000;
     let bytes = usecs.to_be_bytes();
-    let time = time::Time::from_binary(oid::TIME, &bytes, &TypeRegistry::default()).unwrap();
+    let time = time::Time::from_binary(oid::TIME, &bytes, &ConnContext::default()).unwrap();
     assert_eq!(time.hour(), 10);
     assert_eq!(time.minute(), 30);
     assert_eq!(time.second(), 45);
@@ -78,12 +78,12 @@ fn time_roundtrip() {
     let mut buf = Vec::new();
     original
         .encode(
-            time::Time::natural_oid(&TypeRegistry::default()).unwrap(),
+            time::Time::natural_oid(&ConnContext::default()).unwrap(),
             &mut buf,
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap();
-    let decoded = time::Time::from_binary(oid::TIME, &buf[4..], &TypeRegistry::default()).unwrap();
+    let decoded = time::Time::from_binary(oid::TIME, &buf[4..], &ConnContext::default()).unwrap();
     assert_eq!(original, decoded);
 }
 
@@ -92,7 +92,7 @@ fn timestamp_text() {
     let ts = time::PrimitiveDateTime::from_text(
         oid::TIMESTAMP,
         b"2024-01-15 10:30:45",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
     assert_eq!(ts.year(), 2024);
@@ -105,7 +105,7 @@ fn timestamp_text() {
 
 #[test]
 fn timestamptz_text_is_utc() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     let expected = time::macros::datetime!(2024-01-15 16:00:45.123456);
     for text in [
         "2024-01-15 16:00:45.123456+00",
@@ -113,13 +113,13 @@ fn timestamptz_text_is_utc() {
         "2024-01-15 10:30:45.123456-05:30",
     ] {
         assert_eq!(
-            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry)
+            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
                 .unwrap(),
             expected,
             "{text}"
         );
         assert_eq!(
-            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry).unwrap(),
+            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context).unwrap(),
             expected.assume_utc(),
             "{text}"
         );
@@ -128,13 +128,13 @@ fn timestamptz_text_is_utc() {
         time::PrimitiveDateTime::from_text(
             oid::TIMESTAMPTZ,
             b"2024-01-15 16:00:45.123456+00",
-            &registry
+            &context
         )
         .unwrap(),
         time::PrimitiveDateTime::from_binary(
             oid::TIMESTAMPTZ,
             &758_649_645_123_456_i64.to_be_bytes(),
-            &registry
+            &context
         )
         .unwrap()
     );
@@ -149,7 +149,7 @@ fn timestamp_binary() {
     let time_usecs: i64 = (10 * 3600 + 30 * 60 + 45) * 1_000_000;
     let total_usecs = day_usecs + time_usecs;
     let bytes = total_usecs.to_be_bytes();
-    let ts = time::PrimitiveDateTime::from_binary(oid::TIMESTAMP, &bytes, &TypeRegistry::default())
+    let ts = time::PrimitiveDateTime::from_binary(oid::TIMESTAMP, &bytes, &ConnContext::default())
         .unwrap();
     assert_eq!(ts.year(), 2024);
     assert_eq!(ts.month() as u8, 1);
@@ -167,13 +167,13 @@ fn timestamp_roundtrip() {
     let mut buf = Vec::new();
     original
         .encode(
-            time::PrimitiveDateTime::natural_oid(&TypeRegistry::default()).unwrap(),
+            time::PrimitiveDateTime::natural_oid(&ConnContext::default()).unwrap(),
             &mut buf,
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap();
     let decoded =
-        time::PrimitiveDateTime::from_binary(oid::TIMESTAMP, &buf[4..], &TypeRegistry::default())
+        time::PrimitiveDateTime::from_binary(oid::TIMESTAMP, &buf[4..], &ConnContext::default())
             .unwrap();
     assert_eq!(original, decoded);
 }
@@ -185,7 +185,7 @@ fn timestamptz_binary() {
     let time_usecs: i64 = (10 * 3600 + 30 * 60 + 45) * 1_000_000;
     let total_usecs = day_usecs + time_usecs;
     let bytes = total_usecs.to_be_bytes();
-    let ts = time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &bytes, &TypeRegistry::default())
+    let ts = time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &bytes, &ConnContext::default())
         .unwrap();
     assert_eq!(ts.year(), 2024);
     assert_eq!(ts.month() as u8, 1);
@@ -205,13 +205,13 @@ fn timestamptz_roundtrip() {
     let mut buf = Vec::new();
     original
         .encode(
-            time::OffsetDateTime::natural_oid(&TypeRegistry::default()).unwrap(),
+            time::OffsetDateTime::natural_oid(&ConnContext::default()).unwrap(),
             &mut buf,
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap();
     let decoded =
-        time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &buf[4..], &TypeRegistry::default())
+        time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &buf[4..], &ConnContext::default())
             .unwrap();
     assert_eq!(original, decoded);
 }
@@ -223,7 +223,7 @@ fn interval_bytes(months: i32, days: i32, microseconds: i64) -> Vec<u8> {
         days,
         microseconds,
     }
-    .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+    .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
     .unwrap();
     buf.split_off(4)
 }
@@ -231,7 +231,7 @@ fn interval_bytes(months: i32, days: i32, microseconds: i64) -> Vec<u8> {
 #[test]
 fn signed_duration_text_unsupported() {
     let error =
-        time::SignedDuration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default())
+        time::SignedDuration::from_text(oid::INTERVAL, b"04:05:06", &ConnContext::default())
             .unwrap_err();
     assert!(
         matches!(
@@ -240,7 +240,7 @@ fn signed_duration_text_unsupported() {
         ),
         "{error}"
     );
-    time::SignedDuration::from_text(oid::TIME, b"04:05:06", &TypeRegistry::default()).unwrap_err();
+    time::SignedDuration::from_text(oid::TIME, b"04:05:06", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn signed_duration_binary() {
         time::SignedDuration::from_binary(
             oid::INTERVAL,
             &interval_bytes(0, 0, -1),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         time::SignedDuration::microseconds(-1)
@@ -258,7 +258,7 @@ fn signed_duration_binary() {
         time::SignedDuration::from_binary(
             oid::INTERVAL,
             &interval_bytes(0, 0, i64::MAX),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         time::SignedDuration::microseconds(i64::MAX)
@@ -266,39 +266,34 @@ fn signed_duration_binary() {
     time::SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(-1, 0, 0),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     time::SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 2, -1),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     time::SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(i32::MAX, i32::MAX, i64::MAX),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     time::SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(i32::MIN, i32::MIN, i64::MIN),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
-    time::SignedDuration::from_binary(oid::INTERVAL, &[0; 8], &TypeRegistry::default())
+    time::SignedDuration::from_binary(oid::INTERVAL, &[0; 8], &ConnContext::default()).unwrap_err();
+    time::SignedDuration::from_binary(oid::TIME, &interval_bytes(0, 0, 1), &ConnContext::default())
         .unwrap_err();
-    time::SignedDuration::from_binary(
-        oid::TIME,
-        &interval_bytes(0, 0, 1),
-        &TypeRegistry::default(),
-    )
-    .unwrap_err();
     let error = time::SignedDuration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 1, 0),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     assert!(
@@ -324,15 +319,15 @@ fn signed_duration_roundtrip() {
         let mut buf = Vec::new();
         original
             .encode(
-                time::SignedDuration::natural_oid(&TypeRegistry::default()).unwrap(),
+                time::SignedDuration::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         assert_eq!(buf.len(), 20);
         assert_eq!(buf[12..], [0; 8]);
         assert_eq!(
-            time::SignedDuration::from_binary(oid::INTERVAL, &buf[4..], &TypeRegistry::default())
+            time::SignedDuration::from_binary(oid::INTERVAL, &buf[4..], &ConnContext::default())
                 .unwrap(),
             original
         );
@@ -343,22 +338,22 @@ fn signed_duration_roundtrip() {
 fn signed_duration_encode_errors() {
     let mut buf = Vec::new();
     time::SignedDuration::nanoseconds(1)
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     time::SignedDuration::nanoseconds(-1_001)
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     time::SignedDuration::MAX
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     time::SignedDuration::MIN
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     (time::SignedDuration::microseconds(i64::MAX) + time::SignedDuration::MICROSECOND)
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     time::SignedDuration::SECOND
-        .encode(oid::INT8, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT8, &mut buf, &ConnContext::default())
         .unwrap_err();
 }
 
@@ -369,49 +364,49 @@ fn encode_sub_microsecond_errors() {
     let mut buf = Vec::new();
 
     time!(10:30:45.123456789)
-        .encode(oid::TIME, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIME, &mut buf, &ConnContext::default())
         .unwrap_err();
     time!(10:30:45.123456)
-        .encode(oid::TIME, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIME, &mut buf, &ConnContext::default())
         .unwrap();
 
     datetime!(2024-01-15 10:30:45.000000001)
-        .encode(oid::TIMESTAMP, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMP, &mut buf, &ConnContext::default())
         .unwrap_err();
     datetime!(2024-01-15 10:30:45.000000001)
-        .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap_err();
     datetime!(2024-01-15 10:30:45.000001)
-        .encode(oid::TIMESTAMP, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMP, &mut buf, &ConnContext::default())
         .unwrap();
 
     datetime!(2024-01-15 10:30:45.000000999 +09:00)
-        .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap_err();
     datetime!(1950-01-15 10:30:45.000000999 UTC)
-        .encode(oid::TIMESTAMP, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMP, &mut buf, &ConnContext::default())
         .unwrap_err();
     datetime!(1950-01-15 10:30:45.000001 UTC)
-        .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap();
 }
 
 #[test]
 fn timestamptz_text_matches_binary() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for (text, binary) in SERVER_TIMESTAMPS {
         let binary = binary.to_be_bytes();
         assert_eq!(
-            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry)
+            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
                 .map_err(|error| error.reason.to_string()),
-            time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &registry)
+            time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &context)
                 .map_err(|error| error.reason.to_string()),
             "{text}"
         );
         assert_eq!(
-            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &registry)
+            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
                 .map_err(|error| error.reason.to_string()),
-            time::PrimitiveDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &registry)
+            time::PrimitiveDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &context)
                 .map_err(|error| error.reason.to_string()),
             "{text}"
         );
@@ -420,7 +415,7 @@ fn timestamptz_text_matches_binary() {
 
 #[test]
 fn time_text_valid() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for (text, expected) in [
         ("00:00:00", time::Time::MIDNIGHT),
         (
@@ -452,7 +447,7 @@ fn time_text_valid() {
         ("00:59:59", time::Time::from_hms(0, 59, 59).unwrap()),
     ] {
         assert_eq!(
-            time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap(),
+            time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap(),
             expected,
             "{text}"
         );
@@ -461,9 +456,9 @@ fn time_text_valid() {
 
 #[test]
 fn time_text_24_00_00() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for text in ["24:00:00", "24:00:00.0", "24:00:00.000000"] {
-        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap_err();
+        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap_err();
         assert!(
             matches!(
                 error.reason,
@@ -476,7 +471,7 @@ fn time_text_24_00_00() {
 
 #[test]
 fn time_text_past_24_00_00() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for text in [
         "24:00:01",
         "24:01:00",
@@ -485,7 +480,7 @@ fn time_text_past_24_00_00() {
         "99:59:59",
         "99:59:59.999999",
     ] {
-        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap_err();
+        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap_err();
         assert!(
             matches!(
                 error.reason,
@@ -498,7 +493,7 @@ fn time_text_past_24_00_00() {
 
 #[test]
 fn time_text_malformed() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for bytes in [
         &b""[..],
         b"1:02:03",
@@ -524,7 +519,7 @@ fn time_text_malformed() {
         b"24:00:00 ",
         b"24:60:00",
     ] {
-        let error = time::Time::from_text(oid::TIME, bytes, &registry).unwrap_err();
+        let error = time::Time::from_text(oid::TIME, bytes, &context).unwrap_err();
         assert!(
             matches!(
                 error.reason,
@@ -538,9 +533,9 @@ fn time_text_malformed() {
 
 #[test]
 fn time_text_wrong_oid() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for oid in [oid::TIMETZ, oid::TEXT, oid::TIMESTAMP, oid::INTERVAL] {
-        let error = time::Time::from_text(oid, b"12:34:56", &registry).unwrap_err();
+        let error = time::Time::from_text(oid, b"12:34:56", &context).unwrap_err();
         assert!(
             matches!(error.reason, ConversionReason::TypeMismatch(_)),
             "{oid}: {error}"
@@ -550,7 +545,7 @@ fn time_text_wrong_oid() {
 
 #[test]
 fn time_binary_valid() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for (usecs, expected) in [
         (0_i64, time::Time::MIDNIGHT),
         (1, time::Time::from_hms_micro(0, 0, 0, 1).unwrap()),
@@ -564,7 +559,7 @@ fn time_binary_valid() {
         ),
     ] {
         assert_eq!(
-            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &registry).unwrap(),
+            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &context).unwrap(),
             expected,
             "{usecs}"
         );
@@ -573,7 +568,7 @@ fn time_binary_valid() {
 
 #[test]
 fn time_binary_out_of_range() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for (usecs, message) in [
         (
             86_400_000_000_i64,
@@ -586,8 +581,7 @@ fn time_binary_out_of_range() {
         (256 * 3_600_000_000, "time is past 24:00:00"),
         (i64::MAX, "time is past 24:00:00"),
     ] {
-        let error =
-            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &registry).unwrap_err();
+        let error = time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &context).unwrap_err();
         assert!(
             matches!(error.reason, ConversionReason::OutOfRange(reason) if reason == message),
             "{usecs}: {error}"
@@ -597,9 +591,9 @@ fn time_binary_out_of_range() {
 
 #[test]
 fn time_binary_wrong_length() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for bytes in [&[][..], &[0; 4], &[0; 7], &[0; 9], &[0; 12]] {
-        let error = time::Time::from_binary(oid::TIME, bytes, &registry).unwrap_err();
+        let error = time::Time::from_binary(oid::TIME, bytes, &context).unwrap_err();
         assert!(
             matches!(
                 error.reason,
@@ -613,7 +607,7 @@ fn time_binary_wrong_length() {
 
 #[test]
 fn time_text_matches_binary() {
-    let registry = TypeRegistry::default();
+    let context = ConnContext::default();
     for text in [
         "00:00:00",
         "00:00:00.000001",
@@ -623,13 +617,13 @@ fn time_text_matches_binary() {
         "23:59:59",
         "23:59:59.999999",
     ] {
-        let from_text = time::Time::from_text(oid::TIME, text.as_bytes(), &registry).unwrap();
+        let from_text = time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap();
         let usecs = i64::from(from_text.hour()) * 3_600_000_000
             + i64::from(from_text.minute()) * 60_000_000
             + i64::from(from_text.second()) * 1_000_000
             + i64::from(from_text.microsecond());
         assert_eq!(
-            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &registry).unwrap(),
+            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &context).unwrap(),
             from_text,
             "{text}"
         );

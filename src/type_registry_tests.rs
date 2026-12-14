@@ -794,7 +794,11 @@ fn data_row_payload(values: &[Option<Vec<u8>>]) -> Vec<u8> {
 fn binary_value<V: crate::conversion::ToWireValue>(value: V, target_oid: Oid) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     value
-        .encode(target_oid, &mut buf, &TypeRegistry::default())
+        .encode(
+            target_oid,
+            &mut buf,
+            &crate::conn_context::ConnContext::default(),
+        )
         .unwrap();
     Some(buf.split_off(4))
 }
@@ -810,7 +814,7 @@ fn catalog_type_from_binary_row(values: &[Option<Vec<u8>>]) -> crate::Result<PgT
     CatalogRow::from_row_binary(
         description.fields(),
         DataRow::parse(&row)?,
-        &TypeRegistry::default(),
+        &crate::conn_context::ConnContext::default(),
     )
     .map_err(crate::Error::from)
     .and_then(PgType::try_from)
@@ -823,7 +827,7 @@ fn catalog_type_from_text_row(values: &[Option<Vec<u8>>]) -> crate::Result<PgTyp
     CatalogRow::from_row_text(
         description.fields(),
         DataRow::parse(&row)?,
-        &TypeRegistry::default(),
+        &crate::conn_context::ConnContext::default(),
     )
     .map_err(crate::Error::from)
     .and_then(PgType::try_from)

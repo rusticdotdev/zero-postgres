@@ -1,6 +1,6 @@
 //! Handlers define what to do with received column definition and row packets.
 
-use crate::conversion::{FromRow, TypeRegistry};
+use crate::conversion::{ConnContext, FromRow};
 use crate::error::Error;
 use crate::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 use crate::state::action::AsyncMessage;
@@ -31,7 +31,7 @@ pub trait SimpleHandler {
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), Self::Error>;
 
     /// Called when a result set ends.
@@ -61,7 +61,7 @@ pub trait ExtendedHandler {
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), Self::Error>;
 
     /// Called when a result set ends.
@@ -96,7 +96,7 @@ impl SimpleHandler for DropHandler {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), Error> {
         Ok(())
     }
@@ -114,7 +114,7 @@ impl ExtendedHandler for DropHandler {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), Error> {
         Ok(())
     }
@@ -175,9 +175,9 @@ impl<T: for<'a> FromRow<'a>> SimpleHandler for CollectHandler<T> {
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), Error> {
-        let typed_row = T::from_row_text(cols.fields(), row, types)?;
+        let typed_row = T::from_row_text(cols.fields(), row, context)?;
         self.rows.push(typed_row);
         Ok(())
     }
@@ -190,9 +190,9 @@ impl<T: for<'a> FromRow<'a>> ExtendedHandler for CollectHandler<T> {
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), Error> {
-        let typed_row = T::from_row_binary(cols.fields(), row, types)?;
+        let typed_row = T::from_row_binary(cols.fields(), row, context)?;
         self.rows.push(typed_row);
         Ok(())
     }
@@ -228,10 +228,10 @@ impl<T: for<'a> FromRow<'a>> SimpleHandler for FirstRowHandler<T> {
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), Error> {
         if self.row.is_none() {
-            let typed_row = T::from_row_text(cols.fields(), row, types)?;
+            let typed_row = T::from_row_text(cols.fields(), row, context)?;
             self.row = Some(typed_row);
         }
         Ok(())
@@ -245,10 +245,10 @@ impl<T: for<'a> FromRow<'a>> ExtendedHandler for FirstRowHandler<T> {
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), Error> {
         if self.row.is_none() {
-            let typed_row = T::from_row_binary(cols.fields(), row, types)?;
+            let typed_row = T::from_row_binary(cols.fields(), row, context)?;
             self.row = Some(typed_row);
         }
         Ok(())
@@ -286,9 +286,9 @@ where
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), E> {
-        let typed_row = T::from_row_text(cols.fields(), row, types).map_err(Error::from)?;
+        let typed_row = T::from_row_text(cols.fields(), row, context).map_err(Error::from)?;
         (self.f)(typed_row)
     }
 }
@@ -305,9 +305,9 @@ where
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), E> {
-        let typed_row = T::from_row_binary(cols.fields(), row, types).map_err(Error::from)?;
+        let typed_row = T::from_row_binary(cols.fields(), row, context).map_err(Error::from)?;
         (self.f)(typed_row)
     }
 }
@@ -349,7 +349,7 @@ where
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), E> {
         let parsed = Row::ref_from_row_binary(cols.fields(), row).map_err(Error::from)?;
         (self.f)(parsed)

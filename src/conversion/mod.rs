@@ -39,6 +39,7 @@ mod time;
 #[cfg(feature = "with-uuid")]
 mod uuid;
 
+pub use crate::conn_context::ConnContext;
 use crate::error::{ConversionReason, ParamsEncodeError, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::Oid;
 pub use crate::type_registry::{PgType, PgTypeKind, TypeRegistry};
@@ -72,8 +73,11 @@ pub trait FromWireValue<'a>: Sized {
     ///
     /// Text format is the default for simple queries. Values are UTF-8 encoded
     /// string representations.
-    fn from_text(oid: Oid, bytes: &'a [u8], types: &TypeRegistry)
-    -> Result<Self, ValueDecodeError>;
+    fn from_text(
+        oid: Oid,
+        bytes: &'a [u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError>;
 
     /// Decode from binary format bytes.
     ///
@@ -82,7 +86,7 @@ pub trait FromWireValue<'a>: Sized {
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError>;
 }
 
@@ -99,7 +103,7 @@ pub trait ToWireValue {
     /// The OID this value naturally encodes to.
     ///
     /// For example, i64 naturally encodes to INT8 (OID 20).
-    fn natural_oid(types: &TypeRegistry) -> Option<Oid>;
+    fn natural_oid(context: &ConnContext) -> Option<Oid>;
 
     /// Encode this value for the given target OID.
     ///
@@ -115,7 +119,7 @@ pub trait ToWireValue {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError>;
 }
 
@@ -125,7 +129,7 @@ pub trait ToParams {
     fn param_count(&self) -> usize;
 
     /// Get natural OIDs for all parameters (for exec_* with SQL string).
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError>;
+    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError>;
 
     /// Encode all parameters using specified target OIDs.
     ///
@@ -134,7 +138,7 @@ pub trait ToParams {
         &self,
         target_oids: &[Oid],
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ParamsEncodeError>;
 }
 
@@ -148,33 +152,33 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for Option<T> {
     fn from_text(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        T::from_text(oid, bytes, types).map(Some)
+        T::from_text(oid, bytes, context).map(Some)
     }
 
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        T::from_binary(oid, bytes, types).map(Some)
+        T::from_binary(oid, bytes, context).map(Some)
     }
 }
 
 impl<T: ToWireValue> ToWireValue for Option<T> {
-    fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
-        T::natural_oid(types)
+    fn natural_oid(context: &ConnContext) -> Option<Oid> {
+        T::natural_oid(context)
     }
 
     fn encode(
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match self {
-            Some(v) => v.encode(target_oid, buf, types),
+            Some(v) => v.encode(target_oid, buf, context),
             None => {
                 // NULL is represented as -1 length
                 buf.extend_from_slice(&(-1_i32).to_be_bytes());
@@ -187,25 +191,25 @@ impl<T: ToWireValue> ToWireValue for Option<T> {
 // === Reference support ===
 
 impl<T: ToWireValue + ?Sized> ToWireValue for &T {
-    fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
-        T::natural_oid(types)
+    fn natural_oid(context: &ConnContext) -> Option<Oid> {
+        T::natural_oid(context)
     }
 
     fn encode(
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
-        (*self).encode(target_oid, buf, types)
+        (*self).encode(target_oid, buf, context)
     }
 }
 
 fn natural_oid_of_parameter<T: ToWireValue + ?Sized>(
     index: usize,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<Oid, ParamsEncodeError> {
-    T::natural_oid(types).ok_or_else(|| ParamsEncodeError::no_natural_oid::<T>(index))
+    T::natural_oid(context).ok_or_else(|| ParamsEncodeError::no_natural_oid::<T>(index))
 }
 
 fn encode_parameter<T: ToWireValue + ?Sized>(
@@ -213,10 +217,10 @@ fn encode_parameter<T: ToWireValue + ?Sized>(
     value: &T,
     target_oid: Oid,
     buf: &mut Vec<u8>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<(), ParamsEncodeError> {
     value
-        .encode(target_oid, buf, types)
+        .encode(target_oid, buf, context)
         .map_err(|source| ParamsEncodeError::Parameter { index, source })
 }
 
@@ -227,7 +231,7 @@ impl ToParams for () {
         0
     }
 
-    fn natural_oids(&self, _types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
+    fn natural_oids(&self, _context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
         Ok(Vec::new())
     }
 
@@ -235,7 +239,7 @@ impl ToParams for () {
         &self,
         _target_oids: &[Oid],
         _buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ParamsEncodeError> {
         Ok(())
     }
@@ -246,17 +250,17 @@ impl<T: ToParams + ?Sized> ToParams for &T {
         (*self).param_count()
     }
 
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
-        (*self).natural_oids(types)
+    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
+        (*self).natural_oids(context)
     }
 
     fn encode(
         &self,
         target_oids: &[Oid],
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ParamsEncodeError> {
-        (*self).encode(target_oids, buf, types)
+        (*self).encode(target_oids, buf, context)
     }
 }
 
@@ -265,21 +269,21 @@ impl<T: ToWireValue> ToParams for [T] {
         self.len()
     }
 
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
+    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
         if self.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(vec![natural_oid_of_parameter::<T>(0, types)?; self.len()])
+        Ok(vec![natural_oid_of_parameter::<T>(0, context)?; self.len()])
     }
 
     fn encode(
         &self,
         target_oids: &[Oid],
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ParamsEncodeError> {
         for (index, (v, &oid)) in self.iter().zip(target_oids).enumerate() {
-            encode_parameter(index, v, oid, buf, types)?;
+            encode_parameter(index, v, oid, buf, context)?;
         }
         Ok(())
     }
@@ -290,17 +294,17 @@ impl<T: ToWireValue> ToParams for Vec<T> {
         self.as_slice().param_count()
     }
 
-    fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
-        self.as_slice().natural_oids(types)
+    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
+        self.as_slice().natural_oids(context)
     }
 
     fn encode(
         &self,
         target_oids: &[Oid],
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ParamsEncodeError> {
-        self.as_slice().encode(target_oids, buf, types)
+        self.as_slice().encode(target_oids, buf, context)
     }
 }
 
@@ -312,14 +316,14 @@ macro_rules! impl_to_params {
                 $count
             }
 
-            fn natural_oids(&self, types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
-                Ok(vec![$(natural_oid_of_parameter::<$T>($idx, types)?),+])
+            fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
+                Ok(vec![$(natural_oid_of_parameter::<$T>($idx, context)?),+])
             }
 
-            fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, types: &TypeRegistry) -> Result<(), ParamsEncodeError> {
+            fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, context: &ConnContext) -> Result<(), ParamsEncodeError> {
                 let mut _idx = 0;
                 $(
-                    encode_parameter($idx, &self.$idx, target_oids[_idx], buf, types)?;
+                    encode_parameter($idx, &self.$idx, target_oids[_idx], buf, context)?;
                     _idx += 1;
                 )+
                 Ok(())
@@ -355,13 +359,13 @@ mod tests {
     fn option_natural_oid() {
         assert_eq!(
             (None::<i32>,)
-                .natural_oids(&TypeRegistry::default())
+                .natural_oids(&ConnContext::default())
                 .unwrap(),
             vec![oid::INT4]
         );
         assert_eq!(
             (Some(1_i32),)
-                .natural_oids(&TypeRegistry::default())
+                .natural_oids(&ConnContext::default())
                 .unwrap(),
             vec![oid::INT4]
         );
@@ -372,7 +376,7 @@ mod tests {
         let params: &[i32] = &[1, 2, 3];
         assert_eq!(params.param_count(), 3);
         assert_eq!(
-            params.natural_oids(&TypeRegistry::default()).unwrap(),
+            params.natural_oids(&ConnContext::default()).unwrap(),
             vec![oid::INT4, oid::INT4, oid::INT4]
         );
 
@@ -381,7 +385,7 @@ mod tests {
             .encode(
                 &[oid::INT4, oid::INT4, oid::INT4],
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         // Each i32 is encoded as 4-byte length + 4-byte value
@@ -393,13 +397,13 @@ mod tests {
         let params: Vec<i64> = vec![10, 20];
         assert_eq!(params.param_count(), 2);
         assert_eq!(
-            params.natural_oids(&TypeRegistry::default()).unwrap(),
+            params.natural_oids(&ConnContext::default()).unwrap(),
             vec![oid::INT8, oid::INT8]
         );
 
         let mut buf = Vec::new();
         params
-            .encode(&[oid::INT8, oid::INT8], &mut buf, &TypeRegistry::default())
+            .encode(&[oid::INT8, oid::INT8], &mut buf, &ConnContext::default())
             .unwrap();
         // Each i64 is encoded as 4-byte length + 8-byte value
         assert_eq!(buf.len(), 2 * 12);
@@ -410,13 +414,13 @@ mod tests {
         let params: &[i32] = &[];
         assert_eq!(params.param_count(), 0);
         assert_eq!(
-            params.natural_oids(&TypeRegistry::default()).unwrap(),
+            params.natural_oids(&ConnContext::default()).unwrap(),
             vec![]
         );
 
         let mut buf = Vec::new();
         params
-            .encode(&[], &mut buf, &TypeRegistry::default())
+            .encode(&[], &mut buf, &ConnContext::default())
             .unwrap();
         assert!(buf.is_empty());
     }
@@ -424,7 +428,7 @@ mod tests {
     #[test]
     fn natural_oids_reject_a_parameter_without_natural_oid() {
         let error = (1_i32, [0_u8; 6])
-            .natural_oids(&TypeRegistry::default())
+            .natural_oids(&ConnContext::default())
             .unwrap_err();
         assert!(matches!(
             error,
@@ -436,7 +440,7 @@ mod tests {
         assert!(error.to_string().contains("parameter $2"));
 
         let macaddrs: &[[u8; 6]] = &[[0; 6]];
-        let slice_error = macaddrs.natural_oids(&TypeRegistry::default()).unwrap_err();
+        let slice_error = macaddrs.natural_oids(&ConnContext::default()).unwrap_err();
         assert!(matches!(
             slice_error,
             ParamsEncodeError::NoNaturalOid { index: 0, .. }
@@ -460,7 +464,7 @@ mod tests {
     fn encode_reports_the_failing_parameter_index() {
         let mut buf = Vec::new();
         let error = (1_i32, 2_i32)
-            .encode(&[oid::INT4, oid::BOOL], &mut buf, &TypeRegistry::default())
+            .encode(&[oid::INT4, oid::BOOL], &mut buf, &ConnContext::default())
             .unwrap_err();
         assert!(matches!(
             error,

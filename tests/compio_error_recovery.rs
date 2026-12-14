@@ -6,8 +6,8 @@
 #![cfg(feature = "compio")]
 #![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
+use zero_postgres::ConnContext;
 use zero_postgres::Error;
-use zero_postgres::TypeRegistry;
 use zero_postgres::compio::Conn;
 #[cfg(feature = "lowlevel")]
 use zero_postgres::handler::ForEachHandler;
@@ -205,7 +205,7 @@ impl ExtendedHandler for ProtocolBugHandler {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _registry: &TypeRegistry,
+        _context: &ConnContext,
     ) -> std::result::Result<(), Error> {
         Err(Error::ProtocolBug("from handler".into()))
     }

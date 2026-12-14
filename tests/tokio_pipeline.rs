@@ -8,9 +8,9 @@ use std::panic::AssertUnwindSafe;
 #[cfg(feature = "lowlevel")]
 use std::task::Poll;
 use std::time::Duration;
-use zero_postgres::Error;
 #[cfg(feature = "lowlevel")]
-use zero_postgres::TypeRegistry;
+use zero_postgres::ConnContext;
+use zero_postgres::Error;
 #[cfg(feature = "lowlevel")]
 use zero_postgres::handler::ExtendedHandler;
 #[cfg(feature = "lowlevel")]
@@ -639,7 +639,7 @@ impl ExtendedHandler for PanicHandler {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _registry: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), Error> {
         std::panic::panic_any("handler panic")
     }
@@ -666,7 +666,7 @@ impl ExtendedHandler for CallCounts {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _registry: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), Error> {
         self.row += 1;
         Ok(())

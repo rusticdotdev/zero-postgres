@@ -181,10 +181,10 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     }
 
     fn exec_sql_inner<P: ToParams>(&mut self, sql: &str, params: &P) -> Result<()> {
-        let param_oids = params.natural_oids(&self.conn.type_registry)?;
+        let param_oids = params.natural_oids(&self.conn.context)?;
         let buf = &mut self.conn.buffer_set.write_buffer;
         write_parse(buf, "", sql, &param_oids)?;
-        write_bind(buf, "", "", params, &param_oids, &self.conn.type_registry)?;
+        write_bind(buf, "", "", params, &param_oids, &self.conn.context)?;
         write_describe_portal(buf, "")?;
         write_execute(buf, "", 0)?;
         self.expectations.push_back(Expectation::ParseBindExecute);
@@ -204,7 +204,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             &stmt.wire_name(),
             params,
             &stmt.param_oids,
-            &self.conn.type_registry,
+            &self.conn.context,
         )?;
         // Skip write_describe_portal - use cached RowDescription from PreparedStatement
         write_execute(buf, "", 0)?;

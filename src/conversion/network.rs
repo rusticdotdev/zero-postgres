@@ -8,7 +8,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::bytes::HEX_LOOKUP;
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 // A tag byte for inet and cidr
 const IPV4_TAG: u8 = 2;
@@ -41,7 +41,7 @@ macro_rules! impl_mac_address {
             fn from_text(
                 oid: Oid,
                 bytes: &[u8],
-                _types: &TypeRegistry,
+                _context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
                 if oid != oid::$oid {
                     return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -53,7 +53,7 @@ macro_rules! impl_mac_address {
             fn from_binary(
                 oid: Oid,
                 bytes: &[u8],
-                _types: &TypeRegistry,
+                _context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
                 if oid != oid::$oid {
                     return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -65,7 +65,7 @@ macro_rules! impl_mac_address {
         }
 
         impl ToWireValue for [u8; $length] {
-            fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+            fn natural_oid(_context: &ConnContext) -> Option<Oid> {
                 None
             }
 
@@ -73,7 +73,7 @@ macro_rules! impl_mac_address {
                 &self,
                 target_oid: Oid,
                 buf: &mut Vec<u8>,
-                _types: &TypeRegistry,
+                _context: &ConnContext,
             ) -> Result<(), ValueEncodeError> {
                 match target_oid {
                     oid::$oid => {
@@ -157,7 +157,7 @@ fn inet_from_binary(bytes: &[u8]) -> Result<(IpAddr, u8), ConversionReason> {
 }
 
 impl FromWireValue<'_> for (IpAddr, u8) {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::INET | oid::CIDR => {
                 inet_from_text(bytes).map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
@@ -169,7 +169,7 @@ impl FromWireValue<'_> for (IpAddr, u8) {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::INET | oid::CIDR => {
@@ -181,7 +181,7 @@ impl FromWireValue<'_> for (IpAddr, u8) {
 }
 
 impl ToWireValue for (IpAddr, u8) {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         None
     }
 
@@ -189,7 +189,7 @@ impl ToWireValue for (IpAddr, u8) {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         let (address, prefix_length) = *self;
         if !matches!(target_oid, oid::INET | oid::CIDR) {

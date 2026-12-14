@@ -9,7 +9,7 @@ use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::encode_numeric_decimal_digits;
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
@@ -20,7 +20,7 @@ const NBASE: u16 = 10000;
 const DEC_DIGITS: i64 = 4;
 
 impl FromWireValue<'_> for BigDecimal {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -56,7 +56,7 @@ impl FromWireValue<'_> for BigDecimal {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -145,7 +145,7 @@ impl FromWireValue<'_> for BigDecimal {
 }
 
 impl ToWireValue for BigDecimal {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::NUMERIC)
     }
 
@@ -153,7 +153,7 @@ impl ToWireValue for BigDecimal {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::NUMERIC => {

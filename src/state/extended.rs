@@ -1,6 +1,6 @@
 //! Extended query protocol state machine.
 
-use crate::conversion::{ToParams, TypeRegistry};
+use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
@@ -145,12 +145,12 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         buffer_set: &mut BufferSet,
         statement: Statement<'_>,
         params: &P,
-        registry: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
         let operation = match statement {
             Statement::Sql(sql) => {
-                let param_oids = params.natural_oids(registry)?;
+                let param_oids = params.natural_oids(context)?;
                 write_parse(&mut buffer_set.write_buffer, "", &sql, &param_oids)?;
                 write_bind(
                     &mut buffer_set.write_buffer,
@@ -158,7 +158,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                     "",
                     params,
                     &param_oids,
-                    registry,
+                    context,
                 )?;
                 Operation::ExecuteSql
             }
@@ -169,7 +169,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                     &stmt.wire_name(),
                     params,
                     &stmt.param_oids,
-                    registry,
+                    context,
                 )?;
                 Operation::Execute
             }
@@ -302,11 +302,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         }
     }
 
-    fn handle_rows(
-        &mut self,
-        buffer_set: &mut BufferSet,
-        registry: &TypeRegistry,
-    ) -> Result<Action> {
+    fn handle_rows(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         let payload = &buffer_set.read_buffer;
 
@@ -328,7 +324,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(payload)?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, registry)
+                    self.handler.row(cols, row, context)
                 });
                 Ok(Action::ReadMessage)
             }
@@ -390,7 +386,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 }
 
 impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == State::Initial {
             // Determine initial waiting state based on operation
@@ -429,7 +425,7 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
             State::WaitingDescribe => self.handle_describe(buffer_set),
             State::WaitingRowDesc => self.handle_row_desc(buffer_set),
             State::WaitingBind => self.handle_bind(buffer_set),
-            State::ProcessingRows => self.handle_rows(buffer_set, registry),
+            State::ProcessingRows => self.handle_rows(buffer_set, context),
             State::WaitingReady => self.handle_ready(buffer_set),
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected state {:?}",
@@ -470,12 +466,12 @@ impl BindStateMachine {
         portal_name: &str,
         statement: Statement<'_>,
         params: &P,
-        registry: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self> {
         buffer_set.write_buffer.clear();
         let needs_parse = match statement {
             Statement::Sql(sql) => {
-                let param_oids = params.natural_oids(registry)?;
+                let param_oids = params.natural_oids(context)?;
                 write_parse(&mut buffer_set.write_buffer, "", &sql, &param_oids)?;
                 write_bind(
                     &mut buffer_set.write_buffer,
@@ -483,7 +479,7 @@ impl BindStateMachine {
                     "",
                     params,
                     &param_oids,
-                    registry,
+                    context,
                 )?;
                 true
             }
@@ -494,7 +490,7 @@ impl BindStateMachine {
                     &stmt.wire_name(),
                     params,
                     &stmt.param_oids,
-                    registry,
+                    context,
                 )?;
                 false
             }
@@ -511,7 +507,7 @@ impl BindStateMachine {
 
 impl StateMachine for BindStateMachine {
     /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         match self.state {
             BindState::Initial => {
@@ -638,7 +634,7 @@ impl BatchStateMachine {
 
 impl StateMachine for BatchStateMachine {
     /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         // Initial state: write buffer was pre-filled by caller
         if self.state == BatchState::Initial {
             self.state = if self.needs_parse {
@@ -749,7 +745,7 @@ impl SyncStateMachine {
 }
 
 impl StateMachine for SyncStateMachine {
-    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         if self.state == SyncState::Initial {
             buffer_set.write_buffer.clear();
             write_sync(&mut buffer_set.write_buffer);
@@ -832,7 +828,7 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
 }
 
 impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
-    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         match self.state {
             ExecutePortalState::Initial => {
                 self.state = ExecutePortalState::Processing;
@@ -900,7 +896,7 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 let row = DataRow::parse(&buffer_set.read_buffer)?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, registry)
+                    self.handler.row(cols, row, context)
                 });
                 Ok(Action::ReadMessage)
             }

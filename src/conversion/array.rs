@@ -9,7 +9,7 @@ use crate::protocol::types::{Oid, oid};
 use crate::type_registry::PgTypeKind;
 
 use super::range::fill_length_prefix;
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const MAX_DIMENSIONS: usize = 6;
 
@@ -140,8 +140,8 @@ array_oids! {
 
 #[cold]
 #[inline(never)]
-fn element_oid_of_registered_array(array_oid: Oid, types: &TypeRegistry) -> Option<Oid> {
-    match types.get(array_oid)?.kind {
+fn element_oid_of_registered_array(array_oid: Oid, context: &ConnContext) -> Option<Oid> {
+    match context.registry().get(array_oid)?.kind {
         PgTypeKind::Array { element } => Some(element),
         _ => None,
     }
@@ -153,7 +153,7 @@ fn encode_header_and_elements<T: ToWireValue>(
     array: &PgArray<T>,
     element_oid: Oid,
     buf: &mut Vec<u8>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     buf.extend_from_slice(&(array.shape.len() as i32).to_be_bytes());
     let has_null_position = buf.len();
@@ -166,7 +166,7 @@ fn encode_header_and_elements<T: ToWireValue>(
     let mut has_null = false;
     for element in &array.elements {
         let element_position = buf.len();
-        element.encode(element_oid, buf, types)?;
+        element.encode(element_oid, buf, context)?;
         has_null |= buf
             .get(element_position..)
             .is_some_and(|encoded| encoded.starts_with(&(-1_i32).to_be_bytes()));
@@ -178,25 +178,25 @@ fn encode_header_and_elements<T: ToWireValue>(
 }
 
 impl<T: ToWireValue> ToWireValue for PgArray<T> {
-    fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
-        array_oid_for_element(T::natural_oid(types)?)
+    fn natural_oid(context: &ConnContext) -> Option<Oid> {
+        array_oid_for_element(T::natural_oid(context)?)
     }
 
     fn encode(
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         let element_oid = match element_oid_of_array(target_oid)
-            .or_else(|| element_oid_of_registered_array(target_oid, types))
+            .or_else(|| element_oid_of_registered_array(target_oid, context))
         {
             None => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
             Some(element_oid) => element_oid,
         };
         let length_position = buf.len();
         buf.extend_from_slice(&0_i32.to_be_bytes());
-        if let Err(error) = encode_header_and_elements(self, element_oid, buf, types) {
+        if let Err(error) = encode_header_and_elements(self, element_oid, buf, context) {
             buf.truncate(length_position);
             return Err(error);
         }
@@ -218,12 +218,12 @@ fn take_4_bytes(unread: &mut &[u8]) -> Result<[u8; 4], ConversionReason> {
 fn array_from_binary<'a, T: FromWireValue<'a>>(
     oid: Oid,
     bytes: &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<PgArray<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<PgArray<T>>(oid, message);
     let truncated = |reason| ValueDecodeError::new::<PgArray<T>>(oid, reason);
     let expected_element_oid = element_oid_of_array(oid)
-        .or_else(|| element_oid_of_registered_array(oid, types))
+        .or_else(|| element_oid_of_registered_array(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<PgArray<T>>(oid))?;
     let mut unread = bytes;
     let ndim = usize::try_from(i32::from_be_bytes(
@@ -269,7 +269,7 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(
                 .and_then(|length| unread.split_at_checked(length))
                 .ok_or_else(|| malformed("array element is truncated"))?;
             unread = rest;
-            T::from_binary(element_oid, value, types)?
+            T::from_binary(element_oid, value, context)?
         };
         elements.push(element);
     }
@@ -317,7 +317,7 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
     oid: Oid,
     element_oid: Oid,
     unread: &mut &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<T, ValueDecodeError> {
     if let Some(quoted) = unread.strip_prefix(b"\"") {
         let (value, rest) = memchr::memchr(b'"', quoted)
@@ -332,7 +332,7 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
             ));
         }
         *unread = rest.get(1..).unwrap_or_default();
-        return T::from_text(element_oid, value, types);
+        return T::from_text(element_oid, value, context);
     }
     let (value, rest) =
         unread.split_at(memchr::memchr2(b',', b'}', unread).unwrap_or(unread.len()));
@@ -340,18 +340,18 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
     if value.eq_ignore_ascii_case(b"NULL") {
         T::from_null(element_oid)
     } else {
-        T::from_text(element_oid, value, types)
+        T::from_text(element_oid, value, context)
     }
 }
 
 fn array_from_text<'a, T: FromWireValue<'a>>(
     oid: Oid,
     text: &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<PgArray<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<PgArray<T>>(oid, message);
     let element_oid = element_oid_of_array(oid)
-        .or_else(|| element_oid_of_registered_array(oid, types))
+        .or_else(|| element_oid_of_registered_array(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<PgArray<T>>(oid))?;
     let mut unread = text;
     let (mut start_indices, start_index_count) = take_start_indices_from_text(&mut unread)
@@ -406,7 +406,7 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
                     oid,
                     element_oid,
                     &mut unread,
-                    types,
+                    context,
                 )?);
             }
             None => return Err(malformed("array has no closing }")),
@@ -445,16 +445,16 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgArray<T> {
     fn from_text(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        array_from_text(oid, bytes, types)
+        array_from_text(oid, bytes, context)
     }
 
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        array_from_binary(oid, bytes, types)
+        array_from_binary(oid, bytes, context)
     }
 }

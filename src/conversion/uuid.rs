@@ -3,10 +3,10 @@
 use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 impl FromWireValue<'_> for uuid::Uuid {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::UUID {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -19,7 +19,7 @@ impl FromWireValue<'_> for uuid::Uuid {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::UUID {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -30,7 +30,7 @@ impl FromWireValue<'_> for uuid::Uuid {
 }
 
 impl ToWireValue for uuid::Uuid {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::UUID)
     }
 
@@ -38,7 +38,7 @@ impl ToWireValue for uuid::Uuid {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::UUID => {
@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn uuid_text() {
         let uuid_str = b"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
-        let uuid = uuid::Uuid::from_text(oid::UUID, uuid_str, &TypeRegistry::default()).unwrap();
+        let uuid = uuid::Uuid::from_text(oid::UUID, uuid_str, &ConnContext::default()).unwrap();
         assert_eq!(uuid.to_string(), "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
     }
 
@@ -68,7 +68,7 @@ mod tests {
             0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38,
             0x0a, 0x11,
         ];
-        let uuid = uuid::Uuid::from_binary(oid::UUID, &bytes, &TypeRegistry::default()).unwrap();
+        let uuid = uuid::Uuid::from_binary(oid::UUID, &bytes, &ConnContext::default()).unwrap();
         assert_eq!(uuid.to_string(), "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
     }
 
@@ -78,14 +78,14 @@ mod tests {
         let mut buf = Vec::new();
         original
             .encode(
-                uuid::Uuid::natural_oid(&TypeRegistry::default()).unwrap(),
+                uuid::Uuid::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         // Skip the 4-byte length prefix
         let decoded =
-            uuid::Uuid::from_binary(oid::UUID, &buf[4..], &TypeRegistry::default()).unwrap();
+            uuid::Uuid::from_binary(oid::UUID, &buf[4..], &ConnContext::default()).unwrap();
         assert_eq!(original, decoded);
     }
 }

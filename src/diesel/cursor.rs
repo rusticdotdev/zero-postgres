@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use diesel::QueryResult;
 
-use crate::conversion::TypeRegistry;
+use crate::conversion::ConnContext;
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 
@@ -81,7 +81,7 @@ impl ExtendedHandler for CollectRawHandler {
         &mut self,
         _cols: RowDescription<'_>,
         row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> crate::Result<()> {
         let values: Vec<Option<Vec<u8>>> = row.iter().map(|v| v.map(|b| b.to_vec())).collect();
         self.rows.push(values);

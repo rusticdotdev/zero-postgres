@@ -15,10 +15,10 @@ use super::bit_string::{
     bit_string_from_binary, bit_string_from_text, check_bit_string_oid,
     encode_length_prefix_and_bit_length,
 };
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 impl ToWireValue for BitSlice<u8, Msb0> {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::VARBIT)
     }
 
@@ -26,7 +26,7 @@ impl ToWireValue for BitSlice<u8, Msb0> {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         encode_length_prefix_and_bit_length(self.len(), target_oid, buf)
             .map_err(|reason| ValueEncodeError::new::<Self>(target_oid, reason))?;
@@ -53,7 +53,7 @@ impl ToWireValue for BitSlice<u8, Msb0> {
 }
 
 impl ToWireValue for BitVec<u8, Msb0> {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::VARBIT)
     }
 
@@ -61,9 +61,9 @@ impl ToWireValue for BitVec<u8, Msb0> {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
-        self.as_bitslice().encode(target_oid, buf, types)
+        self.as_bitslice().encode(target_oid, buf, context)
     }
 }
 
@@ -71,7 +71,7 @@ impl<'a> FromWireValue<'a> for &'a BitSlice<u8, Msb0> {
     fn from_text(
         oid: Oid,
         _bytes: &'a [u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         Err(ValueDecodeError::new::<Self>(
@@ -85,7 +85,7 @@ impl<'a> FromWireValue<'a> for &'a BitSlice<u8, Msb0> {
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         let (bit_bytes, bit_length) = bit_string_from_binary(bytes)
@@ -100,7 +100,7 @@ impl<'a> FromWireValue<'a> for &'a BitSlice<u8, Msb0> {
 }
 
 impl FromWireValue<'_> for BitVec<u8, Msb0> {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         let (bit_bytes, bit_length) = bit_string_from_text(bytes)
             .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
@@ -111,8 +111,12 @@ impl FromWireValue<'_> for BitVec<u8, Msb0> {
         Ok(bits)
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
-        <&BitSlice<u8, Msb0>>::from_binary(oid, bytes, types)
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        <&BitSlice<u8, Msb0>>::from_binary(oid, bytes, context)
             .map(BitSlice::to_bitvec)
             .map_err(|error| ValueDecodeError::new::<Self>(error.oid, error.reason))
     }

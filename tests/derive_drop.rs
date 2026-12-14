@@ -3,7 +3,7 @@
 use std::env;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use zero_postgres::conversion::{FromRow, FromWireValue, TypeRegistry};
+use zero_postgres::conversion::{ConnContext, FromRow, FromWireValue};
 use zero_postgres::r#macro::FromRow;
 use zero_postgres::protocol::types::Oid;
 use zero_postgres::{Error, RowDecodeError, ValueDecodeError};
@@ -49,17 +49,17 @@ impl<'a, const ID: usize> FromWireValue<'a> for Tracked<ID> {
     fn from_text(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        String::from_text(oid, bytes, types).map(Self::new)
+        String::from_text(oid, bytes, context).map(Self::new)
     }
 
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        String::from_binary(oid, bytes, types).map(Self::new)
+        String::from_binary(oid, bytes, context).map(Self::new)
     }
 }
 

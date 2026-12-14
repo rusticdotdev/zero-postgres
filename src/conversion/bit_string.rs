@@ -5,7 +5,7 @@ mod tests;
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const MAX_BIT_LENGTH: usize = i32::MAX as usize - 7;
 
@@ -33,7 +33,7 @@ pub(super) fn encode_length_prefix_and_bit_length(
 }
 
 impl ToWireValue for (&[u8], u32) {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         None
     }
 
@@ -41,7 +41,7 @@ impl ToWireValue for (&[u8], u32) {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         if !matches!(target_oid, oid::BIT | oid::VARBIT) {
             return Err(ValueEncodeError::type_mismatch::<Self>(target_oid));
@@ -62,7 +62,7 @@ impl ToWireValue for (&[u8], u32) {
 }
 
 impl ToWireValue for (Vec<u8>, u32) {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         None
     }
 
@@ -70,9 +70,9 @@ impl ToWireValue for (Vec<u8>, u32) {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
-        (self.0.as_slice(), self.1).encode(target_oid, buf, types)
+        (self.0.as_slice(), self.1).encode(target_oid, buf, context)
     }
 }
 
@@ -125,7 +125,7 @@ impl<'a> FromWireValue<'a> for (&'a [u8], u32) {
     fn from_text(
         oid: Oid,
         _bytes: &'a [u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         Err(ValueDecodeError::new::<Self>(
@@ -139,7 +139,7 @@ impl<'a> FromWireValue<'a> for (&'a [u8], u32) {
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         bit_string_from_binary(bytes).map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
@@ -147,7 +147,7 @@ impl<'a> FromWireValue<'a> for (&'a [u8], u32) {
 }
 
 impl FromWireValue<'_> for (Vec<u8>, u32) {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         bit_string_from_text(bytes).map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
@@ -155,7 +155,7 @@ impl FromWireValue<'_> for (Vec<u8>, u32) {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         let (bit_bytes, bit_length) = bit_string_from_binary(bytes)

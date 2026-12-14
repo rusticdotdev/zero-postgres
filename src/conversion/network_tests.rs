@@ -8,11 +8,11 @@ const MACADDR8: [u8; 8] = [0x08, 0x00, 0x2b, 0x01, 0x02, 0x03, 0x04, 0x05];
 #[test]
 fn macaddr_text() {
     assert_eq!(
-        <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2b:01:02:03", &TypeRegistry::default()).unwrap(),
+        <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2b:01:02:03", &ConnContext::default()).unwrap(),
         MACADDR
     );
     assert_eq!(
-        <[u8; 6]>::from_text(oid::MACADDR, b"FF:ff:00:aB:Cd:9e", &TypeRegistry::default()).unwrap(),
+        <[u8; 6]>::from_text(oid::MACADDR, b"FF:ff:00:aB:Cd:9e", &ConnContext::default()).unwrap(),
         [0xff, 0xff, 0x00, 0xab, 0xcd, 0x9e]
     );
 }
@@ -23,7 +23,7 @@ fn macaddr8_text() {
         <[u8; 8]>::from_text(
             oid::MACADDR8,
             b"08:00:2b:01:02:03:04:05",
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         MACADDR8
@@ -32,70 +32,60 @@ fn macaddr8_text() {
 
 #[test]
 fn macaddr_text_invalid() {
-    <[u8; 6]>::from_text(oid::MACADDR, b"", &TypeRegistry::default()).unwrap_err();
-    <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2b:01:02", &TypeRegistry::default()).unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR, b"", &ConnContext::default()).unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2b:01:02", &ConnContext::default()).unwrap_err();
     <[u8; 6]>::from_text(
         oid::MACADDR,
         b"08:00:2b:01:02:03:04:05",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
-    <[u8; 6]>::from_text(oid::MACADDR, b"08-00-2b-01-02-03", &TypeRegistry::default()).unwrap_err();
-    <[u8; 6]>::from_text(oid::MACADDR, b"08002b:01:02:0304", &TypeRegistry::default()).unwrap_err();
-    <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2g:01:02:03", &TypeRegistry::default()).unwrap_err();
-    <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2b:01:02:0:", &TypeRegistry::default()).unwrap_err();
-    <[u8; 8]>::from_text(
-        oid::MACADDR8,
-        b"08:00:2b:01:02:03",
-        &TypeRegistry::default(),
-    )
-    .unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR, b"08-00-2b-01-02-03", &ConnContext::default()).unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR, b"08002b:01:02:0304", &ConnContext::default()).unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2g:01:02:03", &ConnContext::default()).unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR, b"08:00:2b:01:02:0:", &ConnContext::default()).unwrap_err();
+    <[u8; 8]>::from_text(oid::MACADDR8, b"08:00:2b:01:02:03", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn macaddr_binary() {
     assert_eq!(
-        <[u8; 6]>::from_binary(oid::MACADDR, &MACADDR, &TypeRegistry::default()).unwrap(),
+        <[u8; 6]>::from_binary(oid::MACADDR, &MACADDR, &ConnContext::default()).unwrap(),
         MACADDR
     );
     assert_eq!(
-        <[u8; 8]>::from_binary(oid::MACADDR8, &MACADDR8, &TypeRegistry::default()).unwrap(),
+        <[u8; 8]>::from_binary(oid::MACADDR8, &MACADDR8, &ConnContext::default()).unwrap(),
         MACADDR8
     );
-    <[u8; 6]>::from_binary(oid::MACADDR, &MACADDR8, &TypeRegistry::default()).unwrap_err();
-    <[u8; 8]>::from_binary(oid::MACADDR8, &MACADDR, &TypeRegistry::default()).unwrap_err();
+    <[u8; 6]>::from_binary(oid::MACADDR, &MACADDR8, &ConnContext::default()).unwrap_err();
+    <[u8; 8]>::from_binary(oid::MACADDR8, &MACADDR, &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn macaddr_oid_mismatch() {
-    <[u8; 6]>::from_text(
-        oid::MACADDR8,
-        b"08:00:2b:01:02:03",
-        &TypeRegistry::default(),
-    )
-    .unwrap_err();
-    <[u8; 6]>::from_binary(oid::BYTEA, &MACADDR, &TypeRegistry::default()).unwrap_err();
+    <[u8; 6]>::from_text(oid::MACADDR8, b"08:00:2b:01:02:03", &ConnContext::default()).unwrap_err();
+    <[u8; 6]>::from_binary(oid::BYTEA, &MACADDR, &ConnContext::default()).unwrap_err();
     <[u8; 8]>::from_text(
         oid::MACADDR,
         b"08:00:2b:01:02:03:04:05",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
-    <[u8; 8]>::from_binary(oid::BYTEA, &MACADDR8, &TypeRegistry::default()).unwrap_err();
+    <[u8; 8]>::from_binary(oid::BYTEA, &MACADDR8, &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn macaddr_encode() {
     let mut buf = Vec::new();
     MACADDR
-        .encode(oid::MACADDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::MACADDR, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..4], 6_i32.to_be_bytes());
     assert_eq!(buf[4..], MACADDR);
 
     buf.clear();
     MACADDR8
-        .encode(oid::MACADDR8, &mut buf, &TypeRegistry::default())
+        .encode(oid::MACADDR8, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..4], 8_i32.to_be_bytes());
     assert_eq!(buf[4..], MACADDR8);
@@ -105,27 +95,27 @@ fn macaddr_encode() {
 fn macaddr_encode_oid_mismatch() {
     let mut buf = Vec::new();
     MACADDR
-        .encode(oid::MACADDR8, &mut buf, &TypeRegistry::default())
+        .encode(oid::MACADDR8, &mut buf, &ConnContext::default())
         .unwrap_err();
     MACADDR
-        .encode(oid::BYTEA, &mut buf, &TypeRegistry::default())
+        .encode(oid::BYTEA, &mut buf, &ConnContext::default())
         .unwrap_err();
     MACADDR8
-        .encode(oid::MACADDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::MACADDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     MACADDR
-        .encode(0, &mut buf, &TypeRegistry::default())
+        .encode(0, &mut buf, &ConnContext::default())
         .unwrap_err();
     MACADDR8
-        .encode(0, &mut buf, &TypeRegistry::default())
+        .encode(0, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
 
 #[test]
 fn macaddr_natural_oid() {
-    assert_eq!(<[u8; 6]>::natural_oid(&TypeRegistry::default()), None);
-    assert_eq!(<[u8; 8]>::natural_oid(&TypeRegistry::default()), None);
+    assert_eq!(<[u8; 6]>::natural_oid(&ConnContext::default()), None);
+    assert_eq!(<[u8; 8]>::natural_oid(&ConnContext::default()), None);
 }
 
 fn ipv4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
@@ -139,27 +129,27 @@ fn ipv6(text: &str) -> IpAddr {
 #[test]
 fn inet_text() {
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/24", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/24", &ConnContext::default()).unwrap(),
         (ipv4(192, 168, 1, 5), 24)
     );
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5", &ConnContext::default()).unwrap(),
         (ipv4(192, 168, 1, 5), 32)
     );
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::INET, b"0.0.0.0/0", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::INET, b"0.0.0.0/0", &ConnContext::default()).unwrap(),
         (ipv4(0, 0, 0, 0), 0)
     );
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::INET, b"::1", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::INET, b"::1", &ConnContext::default()).unwrap(),
         (ipv6("::1"), 128)
     );
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::INET, b"2001:db8::1/64", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::INET, b"2001:db8::1/64", &ConnContext::default()).unwrap(),
         (ipv6("2001:db8::1"), 64)
     );
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::INET, b"::ffff:1.2.3.4", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::INET, b"::ffff:1.2.3.4", &ConnContext::default()).unwrap(),
         (ipv6("::ffff:102:304"), 128)
     );
 }
@@ -167,25 +157,25 @@ fn inet_text() {
 #[test]
 fn cidr_text() {
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::CIDR, b"192.168.1.0/24", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::CIDR, b"192.168.1.0/24", &ConnContext::default()).unwrap(),
         (ipv4(192, 168, 1, 0), 24)
     );
     assert_eq!(
-        <(IpAddr, u8)>::from_text(oid::CIDR, b"2001:db8::/32", &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_text(oid::CIDR, b"2001:db8::/32", &ConnContext::default()).unwrap(),
         (ipv6("2001:db8::"), 32)
     );
 }
 
 #[test]
 fn inet_text_invalid() {
-    <(IpAddr, u8)>::from_text(oid::INET, b"", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1/24", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/33", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/-1", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"::1/129", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"::1/256", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::TEXT, b"192.168.1.5", &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1/24", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/33", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"192.168.1.5/-1", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"::1/129", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"::1/256", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::TEXT, b"192.168.1.5", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
@@ -194,7 +184,7 @@ fn inet_binary() {
         <(IpAddr, u8)>::from_binary(
             oid::INET,
             &[2, 24, 0, 4, 192, 168, 1, 5],
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         (ipv4(192, 168, 1, 5), 24)
@@ -203,7 +193,7 @@ fn inet_binary() {
         <(IpAddr, u8)>::from_binary(
             oid::CIDR,
             &[2, 24, 1, 4, 192, 168, 1, 0],
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         (ipv4(192, 168, 1, 0), 24)
@@ -211,57 +201,57 @@ fn inet_binary() {
     let mut bytes = vec![3, 64, 0, 16];
     bytes.extend_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
     assert_eq!(
-        <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &ConnContext::default()).unwrap(),
         (ipv6("2001:db8::1"), 64)
     );
 }
 
 #[test]
 fn inet_binary_invalid() {
-    <(IpAddr, u8)>::from_binary(oid::INET, &[], &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &[], &ConnContext::default()).unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[1, 24, 0, 4, 192, 168, 1, 5],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[2, 33, 0, 4, 192, 168, 1, 5],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[2, 24, 0, 4, 192, 168, 1],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[2, 24, 0, 4, 192, 168, 1, 5, 0],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[2, 24, 0, 16, 192, 168, 1, 5],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[3, 64, 0, 16, 0, 0, 0, 0],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     let mut bytes = vec![3, 129, 0, 16];
     bytes.extend_from_slice(&[0; 16]);
-    <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &ConnContext::default()).unwrap_err();
     <(IpAddr, u8)>::from_binary(
         oid::BYTEA,
         &[2, 24, 0, 4, 192, 168, 1, 5],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -270,14 +260,14 @@ fn inet_binary_invalid() {
 fn inet_encode() {
     let mut buf = Vec::new();
     (ipv4(192, 168, 1, 5), 24_u8)
-        .encode(oid::INET, &mut buf, &TypeRegistry::default())
+        .encode(oid::INET, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..4], 8_i32.to_be_bytes());
     assert_eq!(buf[4..], [2, 24, 0, 4, 192, 168, 1, 5]);
 
     buf.clear();
     (ipv6("2001:db8::1"), 64_u8)
-        .encode(oid::INET, &mut buf, &TypeRegistry::default())
+        .encode(oid::INET, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..4], 20_i32.to_be_bytes());
     assert_eq!(buf[4..8], [3, 64, 0, 16]);
@@ -291,25 +281,25 @@ fn inet_encode() {
 fn cidr_encode() {
     let mut buf = Vec::new();
     (ipv4(192, 168, 1, 0), 24_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..], [2, 24, 1, 4, 192, 168, 1, 0]);
 
     buf.clear();
     (ipv4(192, 168, 1, 5), 32_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..], [2, 32, 1, 4, 192, 168, 1, 5]);
 
     buf.clear();
     (ipv4(0, 0, 0, 0), 0_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..], [2, 0, 1, 4, 0, 0, 0, 0]);
 
     buf.clear();
     (ipv6("2001:db8::"), 32_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..8], [3, 32, 1, 16]);
 }
@@ -318,16 +308,16 @@ fn cidr_encode() {
 fn cidr_encode_host_bits() {
     let mut buf = Vec::new();
     (ipv4(192, 168, 1, 5), 24_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv4(0, 0, 0, 1), 0_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv6("2001:db8::1"), 64_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv6("::1"), 127_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -336,16 +326,16 @@ fn cidr_encode_host_bits() {
 fn inet_encode_invalid() {
     let mut buf = Vec::new();
     (ipv4(192, 168, 1, 5), 33_u8)
-        .encode(oid::INET, &mut buf, &TypeRegistry::default())
+        .encode(oid::INET, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv6("::1"), 129_u8)
-        .encode(oid::INET, &mut buf, &TypeRegistry::default())
+        .encode(oid::INET, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv4(192, 168, 1, 5), 24_u8)
-        .encode(oid::TEXT, &mut buf, &TypeRegistry::default())
+        .encode(oid::TEXT, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv4(192, 168, 1, 5), 24_u8)
-        .encode(0, &mut buf, &TypeRegistry::default())
+        .encode(0, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -360,10 +350,10 @@ fn inet_roundtrip() {
     ] {
         let mut buf = Vec::new();
         value
-            .encode(oid::INET, &mut buf, &TypeRegistry::default())
+            .encode(oid::INET, &mut buf, &ConnContext::default())
             .unwrap();
         assert_eq!(
-            <(IpAddr, u8)>::from_binary(oid::INET, &buf[4..], &TypeRegistry::default()).unwrap(),
+            <(IpAddr, u8)>::from_binary(oid::INET, &buf[4..], &ConnContext::default()).unwrap(),
             value
         );
     }
@@ -371,7 +361,7 @@ fn inet_roundtrip() {
 
 #[test]
 fn inet_natural_oid() {
-    assert_eq!(<(IpAddr, u8)>::natural_oid(&TypeRegistry::default()), None);
+    assert_eq!(<(IpAddr, u8)>::natural_oid(&ConnContext::default()), None);
 }
 
 #[test]
@@ -379,24 +369,24 @@ fn macaddr_text_non_ascii() {
     <[u8; 6]>::from_text(
         oid::MACADDR,
         b"\xff\xff:00:2b:01:02:03",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     <[u8; 8]>::from_text(
         oid::MACADDR8,
         b"08:00:2b:01:02:03:04:\xc3\xa9",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
-    <[u8; 6]>::from_binary(oid::MACADDR, &[], &TypeRegistry::default()).unwrap_err();
+    <[u8; 6]>::from_binary(oid::MACADDR, &[], &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn inet_text_rejects_non_utf8_and_zone() {
-    <(IpAddr, u8)>::from_text(oid::INET, b"\xff.0.0.1", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"fe80::1%eth0", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::INET, b"10.0.0.1/8/8", &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_text(oid::CIDR, b"10.0.0.0/33", &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"\xff.0.0.1", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"fe80::1%eth0", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::INET, b"10.0.0.1/8/8", &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_text(oid::CIDR, b"10.0.0.0/33", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
@@ -405,7 +395,7 @@ fn inet_binary_prefix_length_boundaries_and_is_cidr_flag() {
         <(IpAddr, u8)>::from_binary(
             oid::INET,
             &[2, 32, 1, 4, 10, 0, 0, 1],
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         (ipv4(10, 0, 0, 1), 32)
@@ -414,7 +404,7 @@ fn inet_binary_prefix_length_boundaries_and_is_cidr_flag() {
         <(IpAddr, u8)>::from_binary(
             oid::CIDR,
             &[2, 0, 0, 4, 0, 0, 0, 0],
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         (ipv4(0, 0, 0, 0), 0)
@@ -422,7 +412,7 @@ fn inet_binary_prefix_length_boundaries_and_is_cidr_flag() {
     let mut bytes = vec![3, 128, 1, 16];
     bytes.extend_from_slice(&"::1".parse::<Ipv6Addr>().unwrap().octets());
     assert_eq!(
-        <(IpAddr, u8)>::from_binary(oid::CIDR, &bytes, &TypeRegistry::default()).unwrap(),
+        <(IpAddr, u8)>::from_binary(oid::CIDR, &bytes, &ConnContext::default()).unwrap(),
         (ipv6("::1"), 128)
     );
 }
@@ -432,27 +422,27 @@ fn inet_binary_family_and_address_length_mismatch() {
     <(IpAddr, u8)>::from_binary(
         oid::INET,
         &[3, 24, 0, 4, 192, 168, 1, 5],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     let mut bytes = vec![2, 24, 0, 4];
     bytes.extend_from_slice(&[0; 16]);
-    <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_binary(oid::INET, &[2, 24, 0, 4], &TypeRegistry::default()).unwrap_err();
-    <(IpAddr, u8)>::from_binary(oid::INET, &[2, 24, 0], &TypeRegistry::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &bytes, &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &[2, 24, 0, 4], &ConnContext::default()).unwrap_err();
+    <(IpAddr, u8)>::from_binary(oid::INET, &[2, 24, 0], &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn cidr_encode_invalid_prefix_length() {
     let mut buf = Vec::new();
     (ipv4(0, 0, 0, 0), 33_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv6("::"), 129_u8)
-        .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+        .encode(oid::CIDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv6("::"), u8::MAX)
-        .encode(oid::INET, &mut buf, &TypeRegistry::default())
+        .encode(oid::INET, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -469,12 +459,12 @@ fn cidr_roundtrip() {
     ] {
         let mut buf = vec![0xAA];
         value
-            .encode(oid::CIDR, &mut buf, &TypeRegistry::default())
+            .encode(oid::CIDR, &mut buf, &ConnContext::default())
             .unwrap();
         assert_eq!(buf[0], 0xAA);
         assert_eq!(buf[7], 1);
         assert_eq!(
-            <(IpAddr, u8)>::from_binary(oid::CIDR, &buf[5..], &TypeRegistry::default()).unwrap(),
+            <(IpAddr, u8)>::from_binary(oid::CIDR, &buf[5..], &ConnContext::default()).unwrap(),
             value
         );
     }

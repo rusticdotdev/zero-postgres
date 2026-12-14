@@ -52,7 +52,7 @@ fn interval_bytes(months: i32, days: i32, microseconds: i64) -> Vec<u8> {
         days,
         microseconds,
     }
-    .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+    .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
     .unwrap();
     buf.split_off(4)
 }
@@ -60,7 +60,7 @@ fn interval_bytes(months: i32, days: i32, microseconds: i64) -> Vec<u8> {
 #[test]
 fn interval_text_unsupported() {
     for text in ["00:00:00", "1 year 2 mons 3 days 04:05:06.789", "infinity"] {
-        let error = Interval::from_text(oid::INTERVAL, text.as_bytes(), &TypeRegistry::default())
+        let error = Interval::from_text(oid::INTERVAL, text.as_bytes(), &ConnContext::default())
             .unwrap_err();
         assert!(
             matches!(
@@ -75,7 +75,7 @@ fn interval_text_unsupported() {
 #[test]
 fn duration_text_unsupported() {
     let error =
-        Duration::from_text(oid::INTERVAL, b"04:05:06", &TypeRegistry::default()).unwrap_err();
+        Duration::from_text(oid::INTERVAL, b"04:05:06", &ConnContext::default()).unwrap_err();
     assert!(
         matches!(
             error.reason,
@@ -91,7 +91,7 @@ fn interval_binary() {
         Interval::from_binary(
             oid::INTERVAL,
             &0x000000036c97ca88000000030000000e_u128.to_be_bytes(),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         Interval {
@@ -104,7 +104,7 @@ fn interval_binary() {
         Interval::from_binary(
             oid::INTERVAL,
             &0x00000001b81ee600ffffffff00000000_u128.to_be_bytes(),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         Interval {
@@ -131,38 +131,37 @@ fn interval_infinity() {
     let neg_infinity_bytes = 0x80000000000000008000000080000000_u128.to_be_bytes();
 
     assert_eq!(
-        Interval::from_binary(oid::INTERVAL, &infinity_bytes, &TypeRegistry::default()).unwrap(),
+        Interval::from_binary(oid::INTERVAL, &infinity_bytes, &ConnContext::default()).unwrap(),
         infinity
     );
     assert_eq!(
-        Interval::from_binary(oid::INTERVAL, &neg_infinity_bytes, &TypeRegistry::default())
-            .unwrap(),
+        Interval::from_binary(oid::INTERVAL, &neg_infinity_bytes, &ConnContext::default()).unwrap(),
         neg_infinity
     );
 
     let mut buf = Vec::new();
     infinity
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..], infinity_bytes);
     buf.clear();
     neg_infinity
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..], neg_infinity_bytes);
 }
 
 #[test]
 fn interval_binary_invalid_length() {
-    Interval::from_binary(oid::INTERVAL, &[0; 15], &TypeRegistry::default()).unwrap_err();
-    Interval::from_binary(oid::INTERVAL, &[0; 17], &TypeRegistry::default()).unwrap_err();
-    Interval::from_binary(oid::INTERVAL, &[], &TypeRegistry::default()).unwrap_err();
+    Interval::from_binary(oid::INTERVAL, &[0; 15], &ConnContext::default()).unwrap_err();
+    Interval::from_binary(oid::INTERVAL, &[0; 17], &ConnContext::default()).unwrap_err();
+    Interval::from_binary(oid::INTERVAL, &[], &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn interval_encode() {
     assert_eq!(
-        Interval::natural_oid(&TypeRegistry::default()),
+        Interval::natural_oid(&ConnContext::default()),
         Some(oid::INTERVAL)
     );
     let mut buf = Vec::new();
@@ -171,7 +170,7 @@ fn interval_encode() {
         days: 3,
         microseconds: 14_706_789_000,
     }
-    .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+    .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
     .unwrap();
     assert_eq!(buf[..4], 16_i32.to_be_bytes());
     assert_eq!(
@@ -185,9 +184,9 @@ fn interval_roundtrip() {
     for (text, binary) in SERVER_INTERVALS {
         let bytes = binary.to_be_bytes();
         let mut buf = Vec::new();
-        Interval::from_binary(oid::INTERVAL, &bytes, &TypeRegistry::default())
+        Interval::from_binary(oid::INTERVAL, &bytes, &ConnContext::default())
             .unwrap()
-            .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+            .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
             .unwrap();
         assert_eq!(buf[4..], bytes, "{text}");
     }
@@ -215,10 +214,10 @@ fn interval_roundtrip() {
     ] {
         let mut buf = Vec::new();
         original
-            .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+            .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
             .unwrap();
         assert_eq!(
-            Interval::from_binary(oid::INTERVAL, &buf[4..], &TypeRegistry::default()).unwrap(),
+            Interval::from_binary(oid::INTERVAL, &buf[4..], &ConnContext::default()).unwrap(),
             original
         );
     }
@@ -226,16 +225,16 @@ fn interval_roundtrip() {
 
 #[test]
 fn interval_wrong_oid() {
-    Interval::from_text(oid::TIME, b"04:05:06", &TypeRegistry::default()).unwrap_err();
-    Interval::from_text(oid::TEXT, b"infinity", &TypeRegistry::default()).unwrap_err();
-    Interval::from_binary(oid::INT8, &[0; 16], &TypeRegistry::default()).unwrap_err();
-    Interval::from_binary(oid::TIMESTAMPTZ, &[0; 16], &TypeRegistry::default()).unwrap_err();
+    Interval::from_text(oid::TIME, b"04:05:06", &ConnContext::default()).unwrap_err();
+    Interval::from_text(oid::TEXT, b"infinity", &ConnContext::default()).unwrap_err();
+    Interval::from_binary(oid::INT8, &[0; 16], &ConnContext::default()).unwrap_err();
+    Interval::from_binary(oid::TIMESTAMPTZ, &[0; 16], &ConnContext::default()).unwrap_err();
     let mut buf = Vec::new();
     Interval::default()
-        .encode(oid::TIME, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIME, &mut buf, &ConnContext::default())
         .unwrap_err();
     Interval::default()
-        .encode(oid::TEXT, &mut buf, &TypeRegistry::default())
+        .encode(oid::TEXT, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -246,7 +245,7 @@ fn duration_binary() {
         Duration::from_binary(
             oid::INTERVAL,
             &interval_bytes(0, 0, 14_706_789_000),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         Duration::from_micros(14_706_789_000)
@@ -255,7 +254,7 @@ fn duration_binary() {
         Duration::from_binary(
             oid::INTERVAL,
             &interval_bytes(0, 0, i64::MAX),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         Duration::from_micros(i64::MAX as u64)
@@ -267,19 +266,19 @@ fn duration_months_or_days() {
     Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(1, 0, 0),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 2, 1),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     let error = Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 1, 0),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     assert!(
@@ -298,13 +297,13 @@ fn duration_negative() {
     Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, -1, 0),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     let error = Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(0, 0, -1),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     assert!(
@@ -323,28 +322,24 @@ fn duration_infinity() {
     Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(i32::MIN, i32::MIN, i64::MIN),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Duration::from_binary(
         oid::INTERVAL,
         &interval_bytes(i32::MAX, i32::MAX, i64::MAX),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
 
 #[test]
 fn duration_wrong_oid() {
-    Duration::from_text(oid::INT8, b"00:00:01", &TypeRegistry::default()).unwrap_err();
-    Duration::from_binary(
-        oid::TIME,
-        &interval_bytes(0, 0, 1),
-        &TypeRegistry::default(),
-    )
-    .unwrap_err();
+    Duration::from_text(oid::INT8, b"00:00:01", &ConnContext::default()).unwrap_err();
+    Duration::from_binary(oid::TIME, &interval_bytes(0, 0, 1), &ConnContext::default())
+        .unwrap_err();
     Duration::from_secs(1)
-        .encode(oid::INT8, &mut Vec::new(), &TypeRegistry::default())
+        .encode(oid::INT8, &mut Vec::new(), &ConnContext::default())
         .unwrap_err();
 }
 
@@ -359,15 +354,15 @@ fn duration_roundtrip() {
         let mut buf = Vec::new();
         original
             .encode(
-                Duration::natural_oid(&TypeRegistry::default()).unwrap(),
+                Duration::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         assert_eq!(buf.len(), 20);
         assert_eq!(buf[12..], [0; 8]);
         assert_eq!(
-            Duration::from_binary(oid::INTERVAL, &buf[4..], &TypeRegistry::default()).unwrap(),
+            Duration::from_binary(oid::INTERVAL, &buf[4..], &ConnContext::default()).unwrap(),
             original
         );
     }
@@ -377,10 +372,10 @@ fn duration_roundtrip() {
 fn duration_encode_sub_microsecond() {
     let mut buf = Vec::new();
     Duration::from_nanos(1)
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     Duration::new(1, 999)
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
 }
 
@@ -388,10 +383,10 @@ fn duration_encode_sub_microsecond() {
 fn duration_encode_overflow() {
     let mut buf = Vec::new();
     Duration::from_micros(i64::MAX as u64 + 1)
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
     Duration::MAX
-        .encode(oid::INTERVAL, &mut buf, &TypeRegistry::default())
+        .encode(oid::INTERVAL, &mut buf, &ConnContext::default())
         .unwrap_err();
 }
 
@@ -399,12 +394,12 @@ fn duration_encode_overflow() {
 fn system_time_text_matches_binary() {
     for (text, binary) in SERVER_TIMESTAMPS {
         assert_eq!(
-            SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &TypeRegistry::default())
+            SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &ConnContext::default())
                 .unwrap(),
             SystemTime::from_binary(
                 oid::TIMESTAMPTZ,
                 &binary.to_be_bytes(),
-                &TypeRegistry::default()
+                &ConnContext::default()
             )
             .unwrap(),
             "{text}"
@@ -422,7 +417,7 @@ fn system_time_text() {
         "2024-01-15 05:30:45-05",
     ] {
         assert_eq!(
-            SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &TypeRegistry::default())
+            SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &ConnContext::default())
                 .unwrap(),
             expected,
             "{text}"
@@ -432,7 +427,7 @@ fn system_time_text() {
         SystemTime::from_text(
             oid::TIMESTAMPTZ,
             b"2024-01-15 10:30:45.123456+00",
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         expected + Duration::from_micros(123_456)
@@ -441,7 +436,7 @@ fn system_time_text() {
         SystemTime::from_text(
             oid::TIMESTAMPTZ,
             b"1970-01-01 00:00:00+00",
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         UNIX_EPOCH
@@ -450,7 +445,7 @@ fn system_time_text() {
         SystemTime::from_text(
             oid::TIMESTAMPTZ,
             b"1969-12-31 23:59:59.999999+00",
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         UNIX_EPOCH - Duration::from_micros(1)
@@ -459,13 +454,13 @@ fn system_time_text() {
         SystemTime::from_text(
             oid::TIMESTAMPTZ,
             b"1799-12-31 19:03:58-04:56:02",
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         SystemTime::from_text(
             oid::TIMESTAMPTZ,
             b"1800-01-01 00:00:00+00",
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap()
     );
@@ -504,19 +499,19 @@ fn system_time_text_invalid() {
         "15.01.2024 19:30:45 KST",
         "Mon 15 Jan 19:30:45 2024 KST",
     ] {
-        SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &TypeRegistry::default())
+        SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &ConnContext::default())
             .unwrap_err();
     }
     SystemTime::from_text(
         oid::TIMESTAMPTZ,
         b"2000-02-29 10:30:45+00",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
     SystemTime::from_text(
         oid::TIMESTAMPTZ,
         b"2024-02-29 10:30:45+00",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
 }
@@ -527,7 +522,7 @@ fn system_time_binary() {
         SystemTime::from_binary(
             oid::TIMESTAMPTZ,
             &0_i64.to_be_bytes(),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         UNIX_EPOCH + Duration::from_secs(946_684_800)
@@ -536,7 +531,7 @@ fn system_time_binary() {
         SystemTime::from_binary(
             oid::TIMESTAMPTZ,
             &(-1_i64).to_be_bytes(),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         UNIX_EPOCH + Duration::new(946_684_799, 999_999_000)
@@ -545,28 +540,28 @@ fn system_time_binary() {
         SystemTime::from_binary(
             oid::TIMESTAMPTZ,
             &(-946_684_800_000_001_i64).to_be_bytes(),
-            &TypeRegistry::default()
+            &ConnContext::default()
         )
         .unwrap(),
         UNIX_EPOCH - Duration::from_micros(1)
     );
-    SystemTime::from_binary(oid::TIMESTAMPTZ, &[0; 4], &TypeRegistry::default()).unwrap_err();
+    SystemTime::from_binary(oid::TIMESTAMPTZ, &[0; 4], &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn system_time_infinity() {
-    SystemTime::from_text(oid::TIMESTAMPTZ, b"infinity", &TypeRegistry::default()).unwrap_err();
-    SystemTime::from_text(oid::TIMESTAMPTZ, b"-infinity", &TypeRegistry::default()).unwrap_err();
+    SystemTime::from_text(oid::TIMESTAMPTZ, b"infinity", &ConnContext::default()).unwrap_err();
+    SystemTime::from_text(oid::TIMESTAMPTZ, b"-infinity", &ConnContext::default()).unwrap_err();
     SystemTime::from_binary(
         oid::TIMESTAMPTZ,
         &i64::MAX.to_be_bytes(),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     SystemTime::from_binary(
         oid::TIMESTAMPTZ,
         &i64::MIN.to_be_bytes(),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -576,17 +571,17 @@ fn system_time_wrong_oid() {
     SystemTime::from_text(
         oid::TIMESTAMP,
         b"2024-01-15 10:30:45+00",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     SystemTime::from_binary(
         oid::TIMESTAMP,
         &0_i64.to_be_bytes(),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     UNIX_EPOCH
-        .encode(oid::TIMESTAMP, &mut Vec::new(), &TypeRegistry::default())
+        .encode(oid::TIMESTAMP, &mut Vec::new(), &ConnContext::default())
         .unwrap_err();
 }
 
@@ -601,20 +596,20 @@ fn system_time_roundtrip() {
         let mut buf = Vec::new();
         original
             .encode(
-                SystemTime::natural_oid(&TypeRegistry::default()).unwrap(),
+                SystemTime::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         assert_eq!(buf[..4], 8_i32.to_be_bytes());
         assert_eq!(
-            SystemTime::from_binary(oid::TIMESTAMPTZ, &buf[4..], &TypeRegistry::default()).unwrap(),
+            SystemTime::from_binary(oid::TIMESTAMPTZ, &buf[4..], &ConnContext::default()).unwrap(),
             original
         );
     }
     let mut buf = Vec::new();
     (UNIX_EPOCH + Duration::from_secs(1_705_314_645))
-        .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[4..], 0x0002b1f8466d5f40_u64.to_be_bytes());
 }
@@ -623,10 +618,10 @@ fn system_time_roundtrip() {
 fn system_time_encode_sub_microsecond() {
     let mut buf = Vec::new();
     (UNIX_EPOCH + Duration::from_nanos(1))
-        .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap_err();
     (UNIX_EPOCH - Duration::from_nanos(1_001))
-        .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap_err();
 }
 
@@ -639,12 +634,12 @@ fn system_time_encode_out_of_range() {
     ] {
         if let Some(system_time) = UNIX_EPOCH.checked_add(distance) {
             system_time
-                .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+                .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
                 .unwrap_err();
         }
         if let Some(system_time) = UNIX_EPOCH.checked_sub(distance) {
             system_time
-                .encode(oid::TIMESTAMPTZ, &mut buf, &TypeRegistry::default())
+                .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
                 .unwrap_err();
         }
     }

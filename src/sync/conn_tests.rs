@@ -22,12 +22,12 @@
 use std::env;
 
 use super::*;
+use crate::conn_context::ConnContext;
 #[cfg(feature = "lowlevel")]
 use crate::handler::ForEachHandler;
 use crate::handler::{CollectHandler, ExtendedHandler};
 use crate::protocol::backend::query::{DataRow, RowDescription};
 use crate::state::extended::ExecutePortalStateMachine;
-use crate::type_registry::TypeRegistry;
 
 fn get_conn() -> Result<Conn> {
     let db_url =
@@ -47,7 +47,7 @@ fn bind<S: IntoStatement, P: ToParams>(
         portal,
         statement.into_statement(),
         &params,
-        &conn.type_registry,
+        &conn.context,
     )?;
     conn.drive(&mut state_machine)
 }
@@ -645,7 +645,7 @@ impl ExtendedHandler for ProtocolBugHandler {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _registry: &TypeRegistry,
+        _context: &ConnContext,
     ) -> std::result::Result<(), Error> {
         Err(Error::ProtocolBug("from handler".into()))
     }

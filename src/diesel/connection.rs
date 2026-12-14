@@ -11,7 +11,7 @@ use diesel::query_builder::{Query, QueryBuilder, QueryFragment, QueryId};
 use diesel::result::{ConnectionError, ConnectionResult, QueryResult};
 
 use super::cursor::{CollectRawHandler, Cursor};
-use crate::conversion::{ToParams, TypeRegistry};
+use crate::conversion::{ConnContext, ToParams};
 use crate::protocol::types::Oid;
 use crate::{ConversionReason, ParamsEncodeError, ValueEncodeError};
 
@@ -141,7 +141,7 @@ impl ToParams for DieselParams<'_> {
         self.binds.binds.len()
     }
 
-    fn natural_oids(&self, _types: &TypeRegistry) -> Result<Vec<Oid>, ParamsEncodeError> {
+    fn natural_oids(&self, _context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
         self.binds
             .metadata
             .iter()
@@ -162,7 +162,7 @@ impl ToParams for DieselParams<'_> {
         &self,
         target_oids: &[Oid],
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ParamsEncodeError> {
         for (index, bind) in self.binds.binds.iter().enumerate() {
             match bind {

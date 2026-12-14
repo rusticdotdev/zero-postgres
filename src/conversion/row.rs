@@ -1,6 +1,6 @@
 //! Row decoding traits and implementations.
 
-use crate::conversion::{FromWireValue, TypeRegistry};
+use crate::conversion::{ConnContext, FromWireValue};
 use crate::error::RowDecodeError;
 use crate::protocol::backend::query::{DataRow, FieldDescription};
 
@@ -10,14 +10,14 @@ pub trait FromRow<'a>: Sized {
     fn from_row_text(
         cols: &[FieldDescription],
         row: DataRow<'a>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, RowDecodeError>;
 
     /// Decode a row from binary format (extended protocol).
     fn from_row_binary(
         cols: &[FieldDescription],
         row: DataRow<'a>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, RowDecodeError>;
 }
 
@@ -26,11 +26,11 @@ fn decode_column_text<'a, T: FromWireValue<'a>>(
     index: usize,
     field: &FieldDescription,
     value: Option<&'a [u8]>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<T, RowDecodeError> {
     match value {
         None => T::from_null(field.type_oid()),
-        Some(bytes) => T::from_text(field.type_oid(), bytes, types),
+        Some(bytes) => T::from_text(field.type_oid(), bytes, context),
     }
     .map_err(|source| RowDecodeError::Column { index, source })
 }
@@ -40,11 +40,11 @@ fn decode_column_binary<'a, T: FromWireValue<'a>>(
     index: usize,
     field: &FieldDescription,
     value: Option<&'a [u8]>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<T, RowDecodeError> {
     match value {
         None => T::from_null(field.type_oid()),
-        Some(bytes) => T::from_binary(field.type_oid(), bytes, types),
+        Some(bytes) => T::from_binary(field.type_oid(), bytes, context),
     }
     .map_err(|source| RowDecodeError::Column { index, source })
 }
@@ -56,7 +56,7 @@ impl FromRow<'_> for () {
     fn from_row_text(
         _cols: &[FieldDescription],
         _row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, RowDecodeError> {
         Ok(())
     }
@@ -64,7 +64,7 @@ impl FromRow<'_> for () {
     fn from_row_binary(
         _cols: &[FieldDescription],
         _row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, RowDecodeError> {
         Ok(())
     }
@@ -73,21 +73,21 @@ impl FromRow<'_> for () {
 macro_rules! impl_from_row_tuple {
     ($count:literal: $($idx:tt => $T:ident),+) => {
         impl<'a, $($T: FromWireValue<'a>),+> FromRow<'a> for ($($T,)+) {
-            fn from_row_text(cols: &[FieldDescription], row: DataRow<'a>, types: &TypeRegistry) -> Result<Self, RowDecodeError> {
+            fn from_row_text(cols: &[FieldDescription], row: DataRow<'a>, context: &ConnContext) -> Result<Self, RowDecodeError> {
                 let cols = cols.first_chunk::<$count>()
                     .ok_or_else(|| RowDecodeError::shape::<Self>("not enough columns for tuple"))?;
                 let mut iter = row.iter();
                 Ok(($(
-                    decode_column_text($idx, &cols[$idx], iter.next().flatten(), types)?,
+                    decode_column_text($idx, &cols[$idx], iter.next().flatten(), context)?,
                 )+))
             }
 
-            fn from_row_binary(cols: &[FieldDescription], row: DataRow<'a>, types: &TypeRegistry) -> Result<Self, RowDecodeError> {
+            fn from_row_binary(cols: &[FieldDescription], row: DataRow<'a>, context: &ConnContext) -> Result<Self, RowDecodeError> {
                 let cols = cols.first_chunk::<$count>()
                     .ok_or_else(|| RowDecodeError::shape::<Self>("not enough columns for tuple"))?;
                 let mut iter = row.iter();
                 Ok(($(
-                    decode_column_binary($idx, &cols[$idx], iter.next().flatten(), types)?,
+                    decode_column_binary($idx, &cols[$idx], iter.next().flatten(), context)?,
                 )+))
             }
         }

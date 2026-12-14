@@ -8,7 +8,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::PgTypeKind;
 
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const FLAG_EMPTY: u8 = 0x01;
 const FLAG_LOWER_INCLUDED: u8 = 0x02;
@@ -55,8 +55,8 @@ const fn element_oid_of_range(range_oid: Oid) -> Option<Oid> {
 
 #[cold]
 #[inline(never)]
-fn element_oid_of_registered_range(range_oid: Oid, types: &TypeRegistry) -> Option<Oid> {
-    match types.get(range_oid)?.kind {
+fn element_oid_of_registered_range(range_oid: Oid, context: &ConnContext) -> Option<Oid> {
+    match context.registry().get(range_oid)?.kind {
         PgTypeKind::Range { subtype } => Some(subtype),
         _ => None,
     }
@@ -76,13 +76,13 @@ fn encode_bound_value<Target: ?Sized, T: ToWireValue>(
     target_oid: Oid,
     element_oid: Oid,
     buf: &mut Vec<u8>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     let (Bound::Included(value) | Bound::Excluded(value)) = bound else {
         return Ok(());
     };
     let value_position = buf.len();
-    value.encode(element_oid, buf, types)?;
+    value.encode(element_oid, buf, context)?;
     if buf
         .get(value_position..)
         .is_some_and(|encoded| encoded.starts_with(&(-1_i32).to_be_bytes()))
@@ -113,7 +113,7 @@ fn encode_flags_and_bounds<Target: ?Sized, T: ToWireValue + PartialOrd>(
     target_oid: Oid,
     element_oid: Oid,
     buf: &mut Vec<u8>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     let lower_flag = match lower {
         Bound::Included(_) => FLAG_LOWER_INCLUDED,
@@ -143,9 +143,9 @@ fn encode_flags_and_bounds<Target: ?Sized, T: ToWireValue + PartialOrd>(
 
     buf.push(lower_flag | upper_flag);
     let lower_position = buf.len();
-    encode_bound_value::<Target, T>(lower, target_oid, element_oid, buf, types)?;
+    encode_bound_value::<Target, T>(lower, target_oid, element_oid, buf, context)?;
     let upper_position = buf.len();
-    encode_bound_value::<Target, T>(upper, target_oid, element_oid, buf, types)?;
+    encode_bound_value::<Target, T>(upper, target_oid, element_oid, buf, context)?;
 
     let (encoded_lower, encoded_upper) = buf
         .get(lower_position..)
@@ -170,17 +170,17 @@ fn encode_range_parameter<Target: ?Sized, T: ToWireValue + PartialOrd>(
     upper: Bound<&T>,
     target_oid: Oid,
     buf: &mut Vec<u8>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     let Some(element_oid) = element_oid_of_range(target_oid)
-        .or_else(|| element_oid_of_registered_range(target_oid, types))
+        .or_else(|| element_oid_of_registered_range(target_oid, context))
     else {
         return Err(ValueEncodeError::type_mismatch::<Target>(target_oid));
     };
     let length_position = buf.len();
     buf.extend_from_slice(&0_i32.to_be_bytes());
     if let Err(error) =
-        encode_flags_and_bounds::<Target, T>(lower, upper, target_oid, element_oid, buf, types)
+        encode_flags_and_bounds::<Target, T>(lower, upper, target_oid, element_oid, buf, context)
     {
         buf.truncate(length_position);
         return Err(error);
@@ -192,10 +192,10 @@ fn encode_range_parameter<Target: ?Sized, T: ToWireValue + PartialOrd>(
 fn encode_empty_range_parameter<Target: ?Sized>(
     target_oid: Oid,
     buf: &mut Vec<u8>,
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     if element_oid_of_range(target_oid).is_none()
-        && element_oid_of_registered_range(target_oid, types).is_none()
+        && element_oid_of_registered_range(target_oid, context).is_none()
     {
         return Err(ValueEncodeError::type_mismatch::<Target>(target_oid));
     }
@@ -207,18 +207,18 @@ fn encode_empty_range_parameter<Target: ?Sized>(
 macro_rules! impl_range_encode {
     ($range:ident, |$value:ident| $lower:expr, $upper:expr) => {
         impl<T: ToWireValue + PartialOrd> ToWireValue for $range<T> {
-            fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
-                range_oid_for_element(T::natural_oid(types)?)
+            fn natural_oid(context: &ConnContext) -> Option<Oid> {
+                range_oid_for_element(T::natural_oid(context)?)
             }
 
             fn encode(
                 &self,
                 target_oid: Oid,
                 buf: &mut Vec<u8>,
-                types: &TypeRegistry,
+                context: &ConnContext,
             ) -> Result<(), ValueEncodeError> {
                 let $value = self;
-                encode_range_parameter::<Self, T>($lower, $upper, target_oid, buf, types)
+                encode_range_parameter::<Self, T>($lower, $upper, target_oid, buf, context)
             }
         }
     };
@@ -246,49 +246,49 @@ impl_range_encode!(
 );
 
 impl<T: ToWireValue + PartialOrd> ToWireValue for RangeInclusive<T> {
-    fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
-        range_oid_for_element(T::natural_oid(types)?)
+    fn natural_oid(context: &ConnContext) -> Option<Oid> {
+        range_oid_for_element(T::natural_oid(context)?)
     }
 
     fn encode(
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         let exhausted_by_iteration = self.is_empty() && self.start() == self.end();
         if exhausted_by_iteration {
-            return encode_empty_range_parameter::<Self>(target_oid, buf, types);
+            return encode_empty_range_parameter::<Self>(target_oid, buf, context);
         }
         encode_range_parameter::<Self, T>(
             Bound::Included(self.start()),
             Bound::Included(self.end()),
             target_oid,
             buf,
-            types,
+            context,
         )
     }
 }
 
 impl<T: ToWireValue + PartialOrd> ToWireValue for PgRange<T> {
-    fn natural_oid(types: &TypeRegistry) -> Option<Oid> {
-        range_oid_for_element(T::natural_oid(types)?)
+    fn natural_oid(context: &ConnContext) -> Option<Oid> {
+        range_oid_for_element(T::natural_oid(context)?)
     }
 
     fn encode(
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match self {
-            PgRange::Empty => encode_empty_range_parameter::<Self>(target_oid, buf, types),
+            PgRange::Empty => encode_empty_range_parameter::<Self>(target_oid, buf, context),
             PgRange::NonEmpty { lower, upper } => encode_range_parameter::<Self, T>(
                 lower.as_ref(),
                 upper.as_ref(),
                 target_oid,
                 buf,
-                types,
+                context,
             ),
         }
     }
@@ -302,7 +302,7 @@ fn take_bound_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     element_oid: Oid,
     unread: &mut &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<Bound<T>, ValueDecodeError> {
     if unbounded {
         return Ok(Bound::Unbounded);
@@ -317,7 +317,7 @@ fn take_bound_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
         .split_at_checked(length)
         .ok_or_else(|| malformed("range bound value is truncated"))?;
     *unread = rest;
-    let value = T::from_binary(element_oid, value, types)?;
+    let value = T::from_binary(element_oid, value, context)?;
     Ok(if included {
         Bound::Included(value)
     } else {
@@ -328,10 +328,10 @@ fn take_bound_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
 fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     bytes: &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<PgRange<T>, ValueDecodeError> {
     let element_oid = element_oid_of_range(oid)
-        .or_else(|| element_oid_of_registered_range(oid, types))
+        .or_else(|| element_oid_of_registered_range(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
     let Some((&flags, mut unread)) = bytes.split_first() else {
         return Err(ValueDecodeError::malformed::<Target>(
@@ -349,7 +349,7 @@ fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
                 oid,
                 element_oid,
                 &mut unread,
-                types,
+                context,
             )?,
             upper: take_bound_from_binary::<Target, T>(
                 flags & FLAG_UPPER_UNBOUNDED != 0,
@@ -357,7 +357,7 @@ fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
                 oid,
                 element_oid,
                 &mut unread,
-                types,
+                context,
             )?,
         }
     };
@@ -375,7 +375,7 @@ fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     element_oid: Oid,
     unread: &mut &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<Bound<T>, ValueDecodeError> {
     let value = if let Some(quoted) = unread.strip_prefix(b"\"") {
         let (value, rest) = memchr::memchr(b'"', quoted)
@@ -400,7 +400,7 @@ fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
         }
         value
     };
-    let value = T::from_text(element_oid, value, types)?;
+    let value = T::from_text(element_oid, value, context)?;
     Ok(if included {
         Bound::Included(value)
     } else {
@@ -411,11 +411,11 @@ fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
 fn range_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     text: &'a [u8],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<PgRange<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<Target>(oid, message);
     let element_oid = element_oid_of_range(oid)
-        .or_else(|| element_oid_of_registered_range(oid, types))
+        .or_else(|| element_oid_of_registered_range(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
     if text == b"empty" {
         return Ok(PgRange::Empty);
@@ -429,12 +429,12 @@ fn range_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
     };
     let mut unread = between_brackets;
     let lower =
-        take_bound_from_text::<Target, T>(lower_included, oid, element_oid, &mut unread, types)?;
+        take_bound_from_text::<Target, T>(lower_included, oid, element_oid, &mut unread, context)?;
     unread = unread
         .strip_prefix(b",")
         .ok_or_else(|| malformed("range has no comma between bounds"))?;
     let upper =
-        take_bound_from_text::<Target, T>(upper_included, oid, element_oid, &mut unread, types)?;
+        take_bound_from_text::<Target, T>(upper_included, oid, element_oid, &mut unread, context)?;
     if !unread.is_empty() {
         return Err(malformed("range has more than two bounds"));
     }
@@ -445,17 +445,17 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgRange<T> {
     fn from_text(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        range_from_text::<Self, T>(oid, bytes, types)
+        range_from_text::<Self, T>(oid, bytes, context)
     }
 
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        range_from_binary::<Self, T>(oid, bytes, types)
+        range_from_binary::<Self, T>(oid, bytes, context)
     }
 }
 
@@ -465,18 +465,18 @@ macro_rules! impl_range_decode {
             fn from_text(
                 oid: Oid,
                 bytes: &'a [u8],
-                types: &TypeRegistry,
+                context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
-                Self::try_from(range_from_text::<Self, T>(oid, bytes, types)?)
+                Self::try_from(range_from_text::<Self, T>(oid, bytes, context)?)
                     .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }
 
             fn from_binary(
                 oid: Oid,
                 bytes: &'a [u8],
-                types: &TypeRegistry,
+                context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
-                Self::try_from(range_from_binary::<Self, T>(oid, bytes, types)?)
+                Self::try_from(range_from_binary::<Self, T>(oid, bytes, context)?)
                     .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }
         }

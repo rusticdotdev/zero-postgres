@@ -16,7 +16,7 @@ pub use extended::ExtendedQueryStateMachine;
 pub use simple_query::SimpleQueryStateMachine;
 
 use crate::buffer_set::BufferSet;
-use crate::conversion::TypeRegistry;
+use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 
 /// Trait for state machines that can be driven by a connection.
@@ -30,7 +30,7 @@ pub trait StateMachine {
     ///
     /// When `Action::Write` is returned, the driver should write
     /// `buffer_set.write_buffer` to the socket.
-    fn step(&mut self, buffer_set: &mut BufferSet, registry: &TypeRegistry) -> Result<Action>;
+    fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action>;
 }
 
 pub(crate) fn call_handler<E>(
@@ -84,12 +84,12 @@ mod tests {
         severity: &str,
         code: &str,
     ) -> Result<Action> {
-        let registry = TypeRegistry::default();
+        let context = ConnContext::default();
         let mut buffer_set = BufferSet::new();
-        machine.step(&mut buffer_set, &registry)?;
+        machine.step(&mut buffer_set, &context)?;
         buffer_set.type_byte = msg_type::ERROR_RESPONSE;
         buffer_set.read_buffer = error_response_payload(severity, code);
-        machine.step(&mut buffer_set, &registry)
+        machine.step(&mut buffer_set, &context)
     }
 
     fn assert_error_response_severity(

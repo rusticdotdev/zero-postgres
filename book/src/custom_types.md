@@ -33,12 +33,12 @@ Any proper implementation should reject unknown OIDs.
 pub struct PgVector(pub Vec<f32>);
 
 impl ToWireValue for PgVector {
-    fn natural_oid(registry: &TypeRegistry) -> Option<Oid> {
-        registry.oid_by_name("vector")
+    fn natural_oid(context: &ConnContext) -> Option<Oid> {
+        context.registry().oid_by_name("vector")
     }
 
-    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, registry: &TypeRegistry) -> Result<(), ValueEncodeError> {
-        if !registry.is_named(target_oid, "vector") {
+    fn encode(&self, target_oid: Oid, buf: &mut Vec<u8>, context: &ConnContext) -> Result<(), ValueEncodeError> {
+        if !context.registry().is_named(target_oid, "vector") {
             return Err(ValueEncodeError::type_mismatch::<Self>(target_oid));
         }
         let dimension = u16::try_from(self.0.len()).map_err(|_| {
@@ -58,8 +58,8 @@ impl ToWireValue for PgVector {
 }
 
 impl FromWireValue<'_> for PgVector {
-    fn from_text(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self, ValueDecodeError> {
-        if !registry.is_named(oid, "vector") {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        if !context.registry().is_named(oid, "vector") {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let invalid = || ValueDecodeError::malformed::<Self>(oid, "invalid vector text");
@@ -74,8 +74,8 @@ impl FromWireValue<'_> for PgVector {
             .map(Self)
     }
 
-    fn from_binary(oid: Oid, bytes: &[u8], registry: &TypeRegistry) -> Result<Self, ValueDecodeError> {
-        if !registry.is_named(oid, "vector") {
+    fn from_binary(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        if !context.registry().is_named(oid, "vector") {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let invalid = || ValueDecodeError::malformed::<Self>(oid, "invalid vector binary");

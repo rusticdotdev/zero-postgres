@@ -1,6 +1,6 @@
 //! Extended query protocol messages.
 
-use crate::conversion::{ToParams, TypeRegistry};
+use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::protocol::codec::MessageBuilder;
 use crate::protocol::types::{FormatCode, Oid};
@@ -42,7 +42,7 @@ pub fn write_bind<P: ToParams + ?Sized>(
     statement_name: &str,
     params: &P,
     target_oids: &[Oid],
-    types: &TypeRegistry,
+    context: &ConnContext,
 ) -> Result<()> {
     super::reject_nul_byte(portal, "portal name")?;
     super::reject_nul_byte(statement_name, "statement name")?;
@@ -85,7 +85,7 @@ pub fn write_bind<P: ToParams + ?Sized>(
 
     // Parameter values (count + length-prefixed data)
     msg.write_u16(param_count);
-    params.encode(target_oids, msg.buf(), types)?;
+    params.encode(target_oids, msg.buf(), context)?;
 
     // Result format codes: 1 code that applies to all columns (binary)
     msg.write_i16(1);
@@ -241,7 +241,7 @@ mod tests {
                         "stmt1",
                         &(1i32, 2i32, 3i32),
                         &[23, 23],
-                        &TypeRegistry::default(),
+                        &ConnContext::default(),
                     )
                 },
             ),
@@ -254,7 +254,7 @@ mod tests {
                         "stmt1",
                         &(1i32, 2i32),
                         &[23, 23, 23],
-                        &TypeRegistry::default(),
+                        &ConnContext::default(),
                     )
                 },
             ),
@@ -267,7 +267,7 @@ mod tests {
                         "stmt1",
                         &[1i32, 2, 3][..],
                         &[23, 23],
-                        &TypeRegistry::default(),
+                        &ConnContext::default(),
                     )
                 },
             ),
@@ -280,7 +280,7 @@ mod tests {
                         "stmt1",
                         &[1i32, 2][..],
                         &[23, 23, 23],
-                        &TypeRegistry::default(),
+                        &ConnContext::default(),
                     )
                 },
             ),
@@ -300,10 +300,10 @@ mod tests {
     fn writers_reject_nul_byte_in_names() {
         let cases: [(&str, fn(&mut Vec<u8>) -> Result<()>); 7] = [
             ("NUL byte in portal name", |buf| {
-                write_bind(buf, "por\0tal", "stmt1", &(), &[], &TypeRegistry::default())
+                write_bind(buf, "por\0tal", "stmt1", &(), &[], &ConnContext::default())
             }),
             ("NUL byte in statement name", |buf| {
-                write_bind(buf, "portal", "st\0mt1", &(), &[], &TypeRegistry::default())
+                write_bind(buf, "portal", "st\0mt1", &(), &[], &ConnContext::default())
             }),
             ("NUL byte in portal name", |buf| {
                 write_execute(buf, "por\0tal", 0)

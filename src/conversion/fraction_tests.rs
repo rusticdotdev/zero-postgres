@@ -25,19 +25,19 @@ fn from_binary(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Fraction 
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(weight, sign, dscale, digits),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap()
 }
 
 fn from_text(text: &str) -> Fraction {
-    Fraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap()
+    Fraction::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap()
 }
 
 fn encoded_numeric_string<V: ToWireValue>(value: &V) -> String {
     let mut buf = Vec::new();
     value
-        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
     numeric_to_string(&buf[4..]).unwrap()
@@ -73,18 +73,18 @@ fn text_decode_special_values() {
 #[test]
 fn text_decode_invalid_input() {
     for text in ["", "-", ".", "1e5", "1_0", "+1", "1.2.3", "abc"] {
-        Fraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap_err();
+        Fraction::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap_err();
     }
-    Fraction::from_text(oid::INT4, b"1", &TypeRegistry::default()).unwrap_err();
+    Fraction::from_text(oid::INT4, b"1", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
 fn text_decode_overflow() {
-    Fraction::from_text(oid::NUMERIC, HUGE.as_bytes(), &TypeRegistry::default()).unwrap_err();
+    Fraction::from_text(oid::NUMERIC, HUGE.as_bytes(), &ConnContext::default()).unwrap_err();
     Fraction::from_text(
         oid::NUMERIC,
         b"0.000000000000000000000000000001",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -101,7 +101,7 @@ fn text_decode_fits_after_reduction() {
 fn text_decode_big_fraction() {
     let text = format!("-{}.5", HUGE);
     let fraction =
-        BigFraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap();
+        BigFraction::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap();
     assert_eq!(
         fraction,
         BigFraction::new_neg(huge() * 2_u8 + 1_u8, BigUint::from(2_u8))
@@ -111,11 +111,11 @@ fn text_decode_big_fraction() {
 #[test]
 fn text_decode_dyna_fraction() {
     let small =
-        DynaFraction::<u32>::from_text(oid::NUMERIC, b"0.75", &TypeRegistry::default()).unwrap();
+        DynaFraction::<u32>::from_text(oid::NUMERIC, b"0.75", &ConnContext::default()).unwrap();
     assert_eq!(small, DynaFraction::<u32>::new(3_u8, 4_u8));
 
     let big =
-        DynaFraction::<u32>::from_text(oid::NUMERIC, HUGE.as_bytes(), &TypeRegistry::default())
+        DynaFraction::<u32>::from_text(oid::NUMERIC, HUGE.as_bytes(), &ConnContext::default())
             .unwrap();
     assert_eq!(encoded_numeric_string(&big), HUGE);
 }
@@ -158,13 +158,13 @@ fn binary_decode_matches_text_decode() {
             10,
             &[1234, 5678, 9012, 3456, 7890, 123, 4567, 8900],
         ),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
     let text = BigFraction::from_text(
         oid::NUMERIC,
         b"12345678901234567890.0123456789",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap();
     assert_eq!(binary, text);
@@ -182,29 +182,29 @@ fn binary_decode_special_values() {
 
 #[test]
 fn binary_decode_invalid_input() {
-    Fraction::from_binary(oid::NUMERIC, &[0; 7], &TypeRegistry::default()).unwrap_err();
+    Fraction::from_binary(oid::NUMERIC, &[0; 7], &ConnContext::default()).unwrap_err();
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(0, NUMERIC_POS, 0, &[1])[..9],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(0, NUMERIC_POS, 0, &[10000]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(0, 0x8000, 0, &[]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Fraction::from_binary(
         oid::INT4,
         &numeric(0, NUMERIC_POS, 0, &[1]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -214,13 +214,13 @@ fn binary_decode_overflow() {
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(5, NUMERIC_POS, 0, &[1]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(-6, NUMERIC_POS, 24, &[1]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -260,7 +260,7 @@ fn encode_without_finite_decimal_representation() {
     let mut buf = Vec::new();
     for denominator in [3_u64, 6, 7, 30] {
         Fraction::new(1_u64, denominator)
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap_err();
     }
 }
@@ -269,7 +269,7 @@ fn encode_without_finite_decimal_representation() {
 fn encode_wrong_oid() {
     let mut buf = Vec::new();
     Fraction::new(1_u64, 2_u64)
-        .encode(oid::INT4, &mut buf, &TypeRegistry::default())
+        .encode(oid::INT4, &mut buf, &ConnContext::default())
         .unwrap_err();
 }
 
@@ -297,15 +297,15 @@ fn round_trip() {
 #[test]
 fn natural_oid() {
     assert_eq!(
-        Fraction::natural_oid(&TypeRegistry::default()),
+        Fraction::natural_oid(&ConnContext::default()),
         Some(oid::NUMERIC)
     );
     assert_eq!(
-        BigFraction::natural_oid(&TypeRegistry::default()),
+        BigFraction::natural_oid(&ConnContext::default()),
         Some(oid::NUMERIC)
     );
     assert_eq!(
-        DynaFraction::<u64>::natural_oid(&TypeRegistry::default()),
+        DynaFraction::<u64>::natural_oid(&ConnContext::default()),
         Some(oid::NUMERIC)
     );
 }
@@ -326,7 +326,7 @@ fn text_decode_malformed() {
         b"1\x002",
     ] {
         assert!(
-            Fraction::from_text(oid::NUMERIC, text, &TypeRegistry::default()).is_err(),
+            Fraction::from_text(oid::NUMERIC, text, &ConnContext::default()).is_err(),
             "accepted {:?}",
             text
         );
@@ -346,7 +346,7 @@ fn text_decode_integer_type_boundaries() {
     Fraction::from_text(
         oid::NUMERIC,
         b"18446744073709551616",
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     assert_eq!(
@@ -355,7 +355,7 @@ fn text_decode_integer_type_boundaries() {
     );
 
     let decode_u8 = |text: &str| {
-        GenericFraction::<u8>::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default())
+        GenericFraction::<u8>::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default())
     };
     assert_eq!(
         decode_u8("255").unwrap(),
@@ -387,7 +387,7 @@ fn binary_decode_integer_type_boundaries() {
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(4, NUMERIC_POS, 0, &[1844, 6744, 737, 955, 1616]),
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     assert_eq!(
@@ -442,7 +442,7 @@ fn binary_decode_large_weight() {
         Fraction::from_binary(
             oid::NUMERIC,
             &numeric(weight, NUMERIC_POS, 0, &[1]),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap_err();
     }
@@ -450,7 +450,7 @@ fn binary_decode_large_weight() {
         BigFraction::from_binary(
             oid::NUMERIC,
             &numeric(1000, NUMERIC_NEG, 0, &[1]),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap(),
         BigFraction::new_neg(power_of_ten(4000), BigUint::from(1_u8))
@@ -459,7 +459,7 @@ fn binary_decode_large_weight() {
         BigFraction::from_binary(
             oid::NUMERIC,
             &numeric(-1000, NUMERIC_POS, 4000, &[1]),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap(),
         BigFraction::new(BigUint::from(1_u8), power_of_ten(4000))
@@ -472,7 +472,7 @@ fn binary_decode_rejects_out_of_range_digit_anywhere() {
         Fraction::from_binary(
             oid::NUMERIC,
             &numeric(1, NUMERIC_POS, 0, &digits),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap_err();
     }
@@ -480,17 +480,17 @@ fn binary_decode_rejects_out_of_range_digit_anywhere() {
 
 #[test]
 fn binary_decode_truncated_input() {
-    Fraction::from_binary(oid::NUMERIC, &[], &TypeRegistry::default()).unwrap_err();
+    Fraction::from_binary(oid::NUMERIC, &[], &ConnContext::default()).unwrap_err();
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(1, NUMERIC_POS, 0, &[1, 2])[..10],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
     Fraction::from_binary(
         oid::NUMERIC,
         &numeric(1, NUMERIC_POS, 0, &[1, 2])[..11],
-        &TypeRegistry::default(),
+        &ConnContext::default(),
     )
     .unwrap_err();
 }
@@ -535,19 +535,19 @@ fn encode_terminating_denominators() {
 fn encode_failure_leaves_buffer_untouched() {
     let mut buf = vec![0xAA];
     Fraction::new(1_u64, 3_u64)
-        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
         .unwrap_err();
     for target_oid in [oid::INT8, oid::FLOAT8, oid::TEXT] {
         Fraction::nan()
-            .encode(target_oid, &mut buf, &TypeRegistry::default())
+            .encode(target_oid, &mut buf, &ConnContext::default())
             .unwrap_err();
         Fraction::new(1_u64, 2_u64)
-            .encode(target_oid, &mut buf, &TypeRegistry::default())
+            .encode(target_oid, &mut buf, &ConnContext::default())
             .unwrap_err();
     }
     assert_eq!(buf, [0xAA]);
     Fraction::new(1_u64, 2_u64)
-        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(
         buf,
@@ -579,7 +579,7 @@ fn binary_decode_ndigits_exceeds_digit_bytes() {
             let mut bytes = numeric(0, NUMERIC_POS, 0, digits);
             bytes[..2].copy_from_slice(&ndigits.to_be_bytes());
             assert!(matches!(
-                Fraction::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err(),
+                Fraction::from_binary(oid::NUMERIC, &bytes, &ConnContext::default()).unwrap_err(),
                 ValueDecodeError {
                     oid: oid::NUMERIC,
                     reason: ConversionReason::Malformed(_),
@@ -587,7 +587,7 @@ fn binary_decode_ndigits_exceeds_digit_bytes() {
                 }
             ));
             assert!(matches!(
-                BigFraction::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default())
+                BigFraction::from_binary(oid::NUMERIC, &bytes, &ConnContext::default())
                     .unwrap_err(),
                 ValueDecodeError {
                     oid: oid::NUMERIC,
@@ -603,28 +603,28 @@ fn binary_decode_ndigits_exceeds_digit_bytes() {
 fn binary_decode_32768_digit_groups() {
     let bytes = numeric(i16::MAX, NUMERIC_NEG, 0, &[9999; 0x8000]);
     assert_eq!(
-        BigFraction::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap(),
+        BigFraction::from_binary(oid::NUMERIC, &bytes, &ConnContext::default()).unwrap(),
         BigFraction::new_neg(
             BigUint::parse_bytes("9".repeat(0x8000 * 4).as_bytes(), 10).unwrap(),
             BigUint::from(1_u8)
         )
     );
-    Fraction::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err();
+    Fraction::from_binary(oid::NUMERIC, &bytes, &ConnContext::default()).unwrap_err();
 }
 
 fn assert_big_fraction_encodes_like_text(text: &str) {
     let fraction =
-        BigFraction::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default()).unwrap();
+        BigFraction::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap();
     let mut buf = Vec::new();
     fraction
-        .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+        .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
         .unwrap();
     assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
     let mut from_text = Vec::new();
     encode_numeric_text(text.as_bytes(), &mut from_text).unwrap();
     assert_eq!(buf, from_text, "{text}");
     let decoded =
-        BigFraction::from_binary(oid::NUMERIC, &buf[4..], &TypeRegistry::default()).unwrap();
+        BigFraction::from_binary(oid::NUMERIC, &buf[4..], &ConnContext::default()).unwrap();
     assert_eq!(decoded, fraction, "{text}");
 }
 
@@ -678,17 +678,17 @@ fn encode_scale_and_weight_boundaries() {
     let ten = BigUint::from(10_u8);
     let mut smallest = Vec::new();
     BigFraction::new(BigUint::one(), two.pow(DSCALE_MAX))
-        .encode(oid::NUMERIC, &mut smallest, &TypeRegistry::default())
+        .encode(oid::NUMERIC, &mut smallest, &ConnContext::default())
         .unwrap();
     assert_eq!(smallest[10..12], 0x3FFF_u16.to_be_bytes());
     assert_eq!(
-        BigFraction::from_binary(oid::NUMERIC, &smallest[4..], &TypeRegistry::default()).unwrap(),
+        BigFraction::from_binary(oid::NUMERIC, &smallest[4..], &ConnContext::default()).unwrap(),
         BigFraction::new(BigUint::one(), two.pow(DSCALE_MAX))
     );
 
     let mut largest = Vec::new();
     BigFraction::new(ten.pow(INTEGER_DIGITS_MAX - 1), BigUint::one())
-        .encode(oid::NUMERIC, &mut largest, &TypeRegistry::default())
+        .encode(oid::NUMERIC, &mut largest, &ConnContext::default())
         .unwrap();
     assert_eq!(largest[4..], numeric(i16::MAX, NUMERIC_POS, 0, &[1000]));
 
@@ -700,7 +700,7 @@ fn encode_scale_and_weight_boundaries() {
     ] {
         let mut buf = vec![0xAA];
         let error = fraction
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap_err();
         assert!(matches!(
             error.reason,
@@ -724,7 +724,7 @@ fn encode_exact_bytes_and_appends() {
         Fraction::new(u64::MAX, 1_u64),
     ] {
         fraction
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap();
     }
     let mut expected = vec![0xAA];

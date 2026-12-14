@@ -4,6 +4,7 @@ mod tests;
 
 use std::sync::{Arc, LazyLock};
 
+use crate::conn_context::ConnContext;
 use crate::conversion::{FromRow, PgArray, ToWireValue};
 use crate::error::{Error, RowDecodeError, ValueEncodeError};
 use crate::protocol::backend::query::{DataRow, FieldDescription};
@@ -221,7 +222,7 @@ WITH RECURSIVE named(oid) AS (
 pub(crate) struct TypeNames<'a>(pub(crate) &'a [&'a str]);
 
 impl ToWireValue for TypeNames<'_> {
-    fn natural_oid(_registry: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::TEXT_ARRAY)
     }
 
@@ -229,7 +230,7 @@ impl ToWireValue for TypeNames<'_> {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _registry: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::TEXT_ARRAY => {
@@ -371,16 +372,16 @@ impl<'a> FromRow<'a> for CatalogRow {
     fn from_row_text(
         cols: &[FieldDescription],
         row: DataRow<'a>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, RowDecodeError> {
-        CatalogColumns::from_row_text(cols, row, types).map(Self::from)
+        CatalogColumns::from_row_text(cols, row, context).map(Self::from)
     }
 
     fn from_row_binary(
         cols: &[FieldDescription],
         row: DataRow<'a>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<Self, RowDecodeError> {
-        CatalogColumns::from_row_binary(cols, row, types).map(Self::from)
+        CatalogColumns::from_row_binary(cols, row, context).map(Self::from)
     }
 }

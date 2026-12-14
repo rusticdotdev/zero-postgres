@@ -3,7 +3,7 @@
 //! Used by `prepare_batch` to prepare multiple statements in a single round-trip.
 
 use crate::buffer_set::BufferSet;
-use crate::conversion::TypeRegistry;
+use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::protocol::backend::{
     ErrorResponse, NoData, ParameterDescription, ParseComplete, RawMessage, ReadyForQuery, msg_type,
@@ -78,7 +78,7 @@ impl BatchPrepareStateMachine {
 
 impl StateMachine for BatchPrepareStateMachine {
     /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _registry: &TypeRegistry) -> Result<Action> {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         // Initial state: write buffer was pre-filled by constructor
         if self.state == State::Initial {
             self.state = State::Processing;

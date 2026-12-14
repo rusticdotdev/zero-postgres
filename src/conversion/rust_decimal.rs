@@ -6,7 +6,7 @@ use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::encode_numeric_unscaled;
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 const NUMERIC_POS: u16 = 0x0000;
 const NUMERIC_NEG: u16 = 0x4000;
@@ -29,7 +29,7 @@ fn decode_digit(oid: Oid, bytes: [u8; 2]) -> Result<i128, ValueDecodeError> {
 }
 
 impl FromWireValue<'_> for Decimal {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -51,7 +51,7 @@ impl FromWireValue<'_> for Decimal {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::NUMERIC {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -183,7 +183,7 @@ impl FromWireValue<'_> for Decimal {
 }
 
 impl ToWireValue for Decimal {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::NUMERIC)
     }
 
@@ -191,7 +191,7 @@ impl ToWireValue for Decimal {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::NUMERIC => {
@@ -219,19 +219,19 @@ mod tests {
 
     #[test]
     fn decimal_text_decode() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"123.45", &TypeRegistry::default()).unwrap();
+        let dec = Decimal::from_text(oid::NUMERIC, b"123.45", &ConnContext::default()).unwrap();
         assert_eq!(dec, Decimal::from_str("123.45").unwrap());
     }
 
     #[test]
     fn decimal_text_negative() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"-999.999", &TypeRegistry::default()).unwrap();
+        let dec = Decimal::from_text(oid::NUMERIC, b"-999.999", &ConnContext::default()).unwrap();
         assert_eq!(dec, Decimal::from_str("-999.999").unwrap());
     }
 
     #[test]
     fn decimal_zero() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"0", &TypeRegistry::default()).unwrap();
+        let dec = Decimal::from_text(oid::NUMERIC, b"0", &ConnContext::default()).unwrap();
         assert_eq!(dec, Decimal::ZERO);
     }
 
@@ -241,9 +241,9 @@ mod tests {
         let mut buf = Vec::new();
         original
             .encode(
-                Decimal::natural_oid(&TypeRegistry::default()).unwrap(),
+                Decimal::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         assert_eq!(buf[..4], 14_i32.to_be_bytes());
@@ -256,9 +256,9 @@ mod tests {
         let mut buf = Vec::new();
         original
             .encode(
-                Decimal::natural_oid(&TypeRegistry::default()).unwrap(),
+                Decimal::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         assert_eq!(buf, [0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -270,9 +270,9 @@ mod tests {
         let mut buf = Vec::new();
         original
             .encode(
-                Decimal::natural_oid(&TypeRegistry::default()).unwrap(),
+                Decimal::natural_oid(&ConnContext::default()).unwrap(),
                 &mut buf,
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap();
         assert_eq!(buf[4..], numeric(0, NUMERIC_NEG, 3, &[123, 4560]));
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn decimal_nan_text() {
-        let result = Decimal::from_text(oid::NUMERIC, b"NaN", &TypeRegistry::default());
+        let result = Decimal::from_text(oid::NUMERIC, b"NaN", &ConnContext::default());
         result.unwrap_err();
     }
 
@@ -300,7 +300,7 @@ mod tests {
         Decimal::from_binary(
             oid::NUMERIC,
             &numeric(weight, sign, dscale, digits),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap()
     }
@@ -308,7 +308,7 @@ mod tests {
     fn encoded(decimal: &Decimal) -> Vec<u8> {
         let mut buf = Vec::new();
         decimal
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap();
         assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
         buf.split_off(4)
@@ -406,7 +406,7 @@ mod tests {
             numeric(i16::MIN, NUMERIC_POS, 0, &[1]),
             numeric(39, NUMERIC_POS, 0, &[9999; 40]),
         ] {
-            Decimal::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default()).unwrap_err();
+            Decimal::from_binary(oid::NUMERIC, &bytes, &ConnContext::default()).unwrap_err();
         }
     }
 
@@ -416,7 +416,7 @@ mod tests {
             let error = Decimal::from_binary(
                 oid::NUMERIC,
                 &numeric(1, NUMERIC_POS, 0, &digits),
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap_err();
             assert!(
@@ -431,7 +431,7 @@ mod tests {
         Decimal::from_binary(
             oid::NUMERIC,
             &numeric(0, NUMERIC_POS, 0, &[10000]),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap_err();
     }
@@ -442,7 +442,7 @@ mod tests {
             for digits in [&[][..], &[1], &[1; 0x7FFF]] {
                 let mut bytes = numeric(0, NUMERIC_POS, 0, digits);
                 bytes[..2].copy_from_slice(&ndigits.to_be_bytes());
-                let error = Decimal::from_binary(oid::NUMERIC, &bytes, &TypeRegistry::default())
+                let error = Decimal::from_binary(oid::NUMERIC, &bytes, &ConnContext::default())
                     .unwrap_err();
                 assert!(matches!(
                     &error.reason,
@@ -458,7 +458,7 @@ mod tests {
             let error = Decimal::from_binary(
                 oid::NUMERIC,
                 &numeric(i16::MAX, sign, 0, &[9999; 0x8000]),
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap_err();
             assert!(matches!(
@@ -480,7 +480,7 @@ mod tests {
             Decimal::from_binary(
                 oid::NUMERIC,
                 &numeric(0, sign, 0, &[]),
-                &TypeRegistry::default(),
+                &ConnContext::default(),
             )
             .unwrap_err();
         }
@@ -488,24 +488,24 @@ mod tests {
 
     #[test]
     fn decimal_binary_decode_invalid_input() {
-        Decimal::from_binary(oid::NUMERIC, &[], &TypeRegistry::default()).unwrap_err();
-        Decimal::from_binary(oid::NUMERIC, &[0; 7], &TypeRegistry::default()).unwrap_err();
+        Decimal::from_binary(oid::NUMERIC, &[], &ConnContext::default()).unwrap_err();
+        Decimal::from_binary(oid::NUMERIC, &[0; 7], &ConnContext::default()).unwrap_err();
         Decimal::from_binary(
             oid::NUMERIC,
             &numeric(0, NUMERIC_POS, 0, &[1])[..9],
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap_err();
         Decimal::from_binary(
             oid::NUMERIC,
             &numeric(1, NUMERIC_POS, 0, &[1, 2])[..10],
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap_err();
         Decimal::from_binary(
             oid::INT4,
             &numeric(0, NUMERIC_POS, 0, &[1]),
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap_err();
     }
@@ -533,8 +533,7 @@ mod tests {
         for (weight, sign, dscale, digits, text) in cases {
             let binary = decoded(weight, sign, dscale, digits);
             let text_decoded =
-                Decimal::from_text(oid::NUMERIC, text.as_bytes(), &TypeRegistry::default())
-                    .unwrap();
+                Decimal::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap();
             assert_eq!(binary, text_decoded);
             assert_eq!(binary.scale(), text_decoded.scale(), "{}", text);
             assert_eq!(binary.to_string(), text);
@@ -577,13 +576,13 @@ mod tests {
             b"\xFF",
         ] {
             assert!(
-                Decimal::from_text(oid::NUMERIC, text, &TypeRegistry::default()).is_err(),
+                Decimal::from_text(oid::NUMERIC, text, &ConnContext::default()).is_err(),
                 "accepted {:?}",
                 text
             );
         }
-        Decimal::from_text(oid::INT4, b"1", &TypeRegistry::default()).unwrap_err();
-        Decimal::from_text(oid::FLOAT8, b"1", &TypeRegistry::default()).unwrap_err();
+        Decimal::from_text(oid::INT4, b"1", &ConnContext::default()).unwrap_err();
+        Decimal::from_text(oid::FLOAT8, b"1", &ConnContext::default()).unwrap_err();
     }
 
     #[test]
@@ -592,7 +591,7 @@ mod tests {
             Decimal::from_text(
                 oid::NUMERIC,
                 b"79228162514264337593543950335",
-                &TypeRegistry::default()
+                &ConnContext::default()
             )
             .unwrap(),
             Decimal::MAX
@@ -601,7 +600,7 @@ mod tests {
             Decimal::from_text(
                 oid::NUMERIC,
                 b"-79228162514264337593543950335",
-                &TypeRegistry::default()
+                &ConnContext::default()
             )
             .unwrap(),
             Decimal::MIN
@@ -609,12 +608,12 @@ mod tests {
         let tiny = Decimal::from_text(
             oid::NUMERIC,
             b"0.0000000000000000000000000001",
-            &TypeRegistry::default(),
+            &ConnContext::default(),
         )
         .unwrap();
         assert_eq!(tiny.scale(), 28);
         assert_eq!(tiny.mantissa(), 1);
-        let scaled = Decimal::from_text(oid::NUMERIC, b"1.500", &TypeRegistry::default()).unwrap();
+        let scaled = Decimal::from_text(oid::NUMERIC, b"1.500", &ConnContext::default()).unwrap();
         assert_eq!(scaled.scale(), 3);
     }
 
@@ -632,7 +631,7 @@ mod tests {
             let decimal = Decimal::from_str(text).unwrap();
             assert_eq!(encoded_numeric_string(&decimal), text);
             let decoded =
-                Decimal::from_binary(oid::NUMERIC, &encoded(&decimal), &TypeRegistry::default())
+                Decimal::from_binary(oid::NUMERIC, &encoded(&decimal), &ConnContext::default())
                     .unwrap();
             assert_eq!(decoded, decimal);
             assert_eq!(decoded.scale(), decimal.scale());
@@ -644,7 +643,7 @@ mod tests {
         let mut buf = Vec::new();
         for target_oid in [oid::INT8, oid::FLOAT8, oid::TEXT] {
             Decimal::ONE
-                .encode(target_oid, &mut buf, &TypeRegistry::default())
+                .encode(target_oid, &mut buf, &ConnContext::default())
                 .unwrap_err();
         }
         assert!(buf.is_empty());
@@ -653,7 +652,7 @@ mod tests {
     #[test]
     fn decimal_natural_oid() {
         assert_eq!(
-            Decimal::natural_oid(&TypeRegistry::default()),
+            Decimal::natural_oid(&ConnContext::default()),
             Some(oid::NUMERIC)
         );
     }
@@ -669,7 +668,7 @@ mod tests {
             false => text.as_str(),
         };
         assert_eq!(numeric_to_string(&value).unwrap(), expected_text);
-        let decoded = Decimal::from_binary(oid::NUMERIC, &value, &TypeRegistry::default()).unwrap();
+        let decoded = Decimal::from_binary(oid::NUMERIC, &value, &ConnContext::default()).unwrap();
         assert_eq!(decoded, decimal, "{text}");
         assert_eq!(decoded.scale(), decimal.scale(), "{text}");
     }
@@ -686,7 +685,7 @@ mod tests {
                 let value = encoded(&zero);
                 assert_eq!(value, numeric(0, NUMERIC_POS, scale as u16, &[]));
                 let decoded =
-                    Decimal::from_binary(oid::NUMERIC, &value, &TypeRegistry::default()).unwrap();
+                    Decimal::from_binary(oid::NUMERIC, &value, &ConnContext::default()).unwrap();
                 assert!(decoded.is_zero());
                 assert_eq!(decoded.scale(), scale);
             }
@@ -803,19 +802,19 @@ mod tests {
         let mut buf = vec![0xAA];
         for target_oid in [oid::INT8, oid::FLOAT8, oid::TEXT] {
             Decimal::MAX
-                .encode(target_oid, &mut buf, &TypeRegistry::default())
+                .encode(target_oid, &mut buf, &ConnContext::default())
                 .unwrap_err();
         }
         assert_eq!(buf, [0xAA]);
         Decimal::from_str("-1.5")
             .unwrap()
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap();
         Decimal::MAX
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap();
         Decimal::ZERO
-            .encode(oid::NUMERIC, &mut buf, &TypeRegistry::default())
+            .encode(oid::NUMERIC, &mut buf, &ConnContext::default())
             .unwrap();
         let mut expected = vec![0xAA];
         for value in [

@@ -7,13 +7,13 @@ mod tests;
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::{FromWireValue, ToWireValue, TypeRegistry};
+use super::{ConnContext, FromWireValue, ToWireValue};
 
 impl<'a> FromWireValue<'a> for &'a [u8] {
     fn from_text(
         oid: Oid,
         bytes: &'a [u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -33,7 +33,7 @@ impl<'a> FromWireValue<'a> for &'a [u8] {
     fn from_binary(
         oid: Oid,
         bytes: &'a [u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -43,7 +43,7 @@ impl<'a> FromWireValue<'a> for &'a [u8] {
 }
 
 impl FromWireValue<'_> for Vec<u8> {
-    fn from_text(oid: Oid, bytes: &[u8], _types: &TypeRegistry) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
@@ -58,7 +58,7 @@ impl FromWireValue<'_> for Vec<u8> {
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         if oid != oid::BYTEA {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
@@ -68,7 +68,7 @@ impl FromWireValue<'_> for Vec<u8> {
 }
 
 impl ToWireValue for [u8] {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::BYTEA)
     }
 
@@ -76,7 +76,7 @@ impl ToWireValue for [u8] {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
             oid::BYTEA => {
@@ -90,7 +90,7 @@ impl ToWireValue for [u8] {
 }
 
 impl ToWireValue for Vec<u8> {
-    fn natural_oid(_types: &TypeRegistry) -> Option<Oid> {
+    fn natural_oid(_context: &ConnContext) -> Option<Oid> {
         Some(oid::BYTEA)
     }
 
@@ -98,9 +98,9 @@ impl ToWireValue for Vec<u8> {
         &self,
         target_oid: Oid,
         buf: &mut Vec<u8>,
-        types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
-        self.as_slice().encode(target_oid, buf, types)
+        self.as_slice().encode(target_oid, buf, context)
     }
 }
 

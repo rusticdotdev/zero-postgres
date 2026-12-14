@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use crate::buffer_pool::PooledBufferSet;
+use crate::conn_context::ConnContext;
 use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
@@ -38,12 +39,11 @@ pub struct Conn {
     pub(crate) stream: Stream,
     pub(crate) buffer_set: PooledBufferSet,
     backend_key: Option<BackendKeyData>,
-    server_params: ReportedParameters,
     pub(crate) transaction_status: TransactionStatus,
     pub(crate) is_broken: bool,
     pub(crate) client_connection_id: u64,
     async_message_handler: Option<Box<dyn AsyncMessageHandler>>,
-    pub(crate) type_registry: Arc<TypeRegistry>,
+    pub(crate) context: ConnContext,
 }
 
 impl Conn {
@@ -162,12 +162,14 @@ impl Conn {
             stream,
             buffer_set,
             backend_key: state_machine.backend_key().cloned(),
-            server_params: state_machine.take_server_params(),
             transaction_status,
             is_broken: false,
             client_connection_id: next_object_id(),
             async_message_handler: None,
-            type_registry: Arc::clone(&options.type_registry),
+            context: ConnContext::new(
+                Arc::clone(&options.type_registry),
+                state_machine.take_server_params(),
+            ),
         })
     }
 
@@ -185,7 +187,7 @@ impl Conn {
 
     /// Get server parameters.
     pub fn server_params(&self) -> &ReportedParameters {
-        &self.server_params
+        self.context.server_params()
     }
 
     /// Get the current transaction status.
@@ -242,7 +244,7 @@ impl Conn {
                 .into_statement()
                 .check_client_connection_id(self.client_connection_id)?,
             params,
-            &self.type_registry,
+            &self.context,
         )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
@@ -252,11 +254,11 @@ impl Conn {
     }
 
     pub fn set_type_registry(&mut self, type_registry: Arc<TypeRegistry>) {
-        self.type_registry = type_registry;
+        self.context.set_registry(type_registry);
     }
 
     pub fn type_registry(&self) -> &TypeRegistry {
-        &self.type_registry
+        self.context.registry()
     }
 
     pub fn load_all_types(&mut self) -> Result<TypeRegistry> {
@@ -290,7 +292,7 @@ impl Conn {
             handler.handle(&async_message);
         }
         if let AsyncMessage::ParameterChanged { name, value } = async_message {
-            self.server_params.set(name, value);
+            self.context.set_server_param(name, value);
         }
     }
 
@@ -364,8 +366,8 @@ impl Conn {
     }
 
     #[cfg(feature = "lowlevel")]
-    pub fn buffer_set_and_type_registry(&mut self) -> (&mut crate::BufferSet, &TypeRegistry) {
-        (&mut self.buffer_set, &self.type_registry)
+    pub fn buffer_set_and_context(&mut self) -> (&mut crate::BufferSet, &ConnContext) {
+        (&mut self.buffer_set, &self.context)
     }
 
     fn drive_state_machine<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
@@ -381,7 +383,7 @@ impl Conn {
         let conn: &mut Self = &mut guard;
         let mut pending_error: Option<Error> = None;
         loop {
-            let action = state_machine.step(&mut conn.buffer_set, &conn.type_registry)?;
+            let action = state_machine.step(&mut conn.buffer_set, &conn.context)?;
 
             match action {
                 Action::WriteAndReadByte => {
@@ -650,7 +652,7 @@ impl Conn {
                 .into_statement()
                 .check_client_connection_id(self.client_connection_id)?,
             &params,
-            &self.type_registry,
+            &self.context,
         )?;
         let result = self.drive(&mut state_machine);
         merge_handler_error(result, state_machine.take_handler_error())
@@ -870,15 +872,12 @@ impl Conn {
             .check_client_connection_id(self.client_connection_id)?;
 
         let (param_oids, stmt_name) = match statement {
-            Statement::Sql(_) => (
-                params_list[0].natural_oids(&self.type_registry)?,
-                String::new(),
-            ),
+            Statement::Sql(_) => (params_list[0].natural_oids(&self.context)?, String::new()),
             Statement::Prepared(stmt) => (stmt.param_oids.clone(), stmt.wire_name()),
         };
 
         for chunk in params_list.chunks(chunk_size) {
-            let types = &self.type_registry;
+            let context = &self.context;
             self.buffer_set.write_buffer.clear();
 
             // For raw SQL, send Parse each chunk (reuses unnamed statement)
@@ -899,7 +898,7 @@ impl Conn {
                     effective_stmt_name,
                     params,
                     &param_oids,
-                    types,
+                    context,
                 )?;
                 write_execute(&mut self.buffer_set.write_buffer, "", 0)?;
             }
@@ -1092,7 +1091,7 @@ impl Conn {
                 .into_statement()
                 .check_client_connection_id(self.client_connection_id)?,
             params,
-            &self.type_registry,
+            &self.context,
         )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)

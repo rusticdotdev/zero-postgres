@@ -1,11 +1,11 @@
 #![allow(clippy::panic, clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use super::*;
+use crate::conn_context::ConnContext;
 #[cfg(feature = "lowlevel")]
 use crate::handler::ForEachHandler;
 use crate::handler::{CollectHandler, ExtendedHandler};
 use crate::protocol::backend::query::{DataRow, RowDescription};
-use crate::type_registry::TypeRegistry;
 
 async fn get_conn() -> Result<Conn> {
     let db_url = std::env::var("DATABASE_URL")
@@ -24,7 +24,7 @@ async fn bind<S: IntoStatement, P: ToParams>(
         portal,
         statement.into_statement(),
         &params,
-        &conn.type_registry,
+        &conn.context,
     )?;
     conn.drive(&mut state_machine).await
 }
@@ -85,7 +85,7 @@ impl ExtendedHandler for ProtocolBugHandler {
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _registry: &TypeRegistry,
+        _context: &ConnContext,
     ) -> std::result::Result<(), Error> {
         Err(Error::ProtocolBug("from handler".into()))
     }
