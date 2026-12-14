@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::Error;
 use crate::protocol::types::oid;
 use crate::type_registry::CatalogRow;
 
@@ -81,27 +82,31 @@ fn server_major_version_keeps_server_params() {
 #[test]
 fn set_server_param_updates_server_major_version() {
     let mut context = context_with_version(Some("15.4"));
-    context.set_server_param("server_version", "16.2");
+    context.set_server_param("server_version", "16.2").unwrap();
     assert_eq!(context.server_major_version(), Some(16));
     assert_eq!(
         context.server_params().server_version.as_deref(),
         Some("16.2")
     );
 
-    context.set_server_param(String::from("server_version"), String::from("19devel"));
+    context
+        .set_server_param(String::from("server_version"), String::from("19devel"))
+        .unwrap();
     assert_eq!(context.server_major_version(), Some(19));
 
-    context.set_server_param("server_version", "devel");
+    context.set_server_param("server_version", "devel").unwrap();
     assert_eq!(context.server_major_version(), None);
 
-    context.set_server_param("server_version", "");
+    context.set_server_param("server_version", "").unwrap();
     assert_eq!(context.server_major_version(), None);
 
-    context.set_server_param("server_version", "14.11");
+    context.set_server_param("server_version", "14.11").unwrap();
     assert_eq!(context.server_major_version(), Some(14));
 
     let mut default_context = ConnContext::default();
-    default_context.set_server_param("server_version", "17beta1");
+    default_context
+        .set_server_param("server_version", "17beta1")
+        .unwrap();
     assert_eq!(default_context.server_major_version(), Some(17));
 }
 
@@ -116,7 +121,7 @@ fn set_server_param_unrelated_keeps_server_major_version() {
         ("server_version_num", "160000"),
         ("custom_param", "16.0"),
     ] {
-        context.set_server_param(name, value);
+        context.set_server_param(name, value).unwrap();
         assert_eq!(context.server_major_version(), Some(15), "{name}");
     }
     assert_eq!(
@@ -133,7 +138,9 @@ fn set_server_param_unrelated_keeps_server_major_version() {
     );
 
     let mut default_context = ConnContext::default();
-    default_context.set_server_param("application_name", "15.4");
+    default_context
+        .set_server_param("application_name", "15.4")
+        .unwrap();
     assert_eq!(default_context.server_major_version(), None);
 }
 
@@ -170,7 +177,41 @@ fn clone_keeps_server_major_version_and_registry() {
     assert_eq!(cloned.server_major_version(), Some(15));
     assert_eq!(cloned.registry().oid_by_name("mood"), Some(20085));
 
-    cloned.set_server_param("server_version", "16.0");
+    cloned.set_server_param("server_version", "16.0").unwrap();
     assert_eq!(cloned.server_major_version(), Some(16));
     assert_eq!(context.server_major_version(), Some(15));
+}
+
+#[test]
+fn set_server_param_rejection_keeps_server_major_version() {
+    let mut context = context_with_version(Some("15.4"));
+    context.set_server_param("DateStyle", "ISO, MDY").unwrap();
+    context.set_server_param("client_encoding", "UTF8").unwrap();
+    for (name, value) in [
+        ("DateStyle", "German, DMY"),
+        ("DateStyle", "SQL, MDY"),
+        ("client_encoding", "LATIN1"),
+        ("client_encoding", "SQL_ASCII"),
+    ] {
+        let result = context.set_server_param(name, value);
+        let expected = format!("{name} {value}");
+        assert!(
+            matches!(&result, Err(Error::Unsupported(message)) if *message == expected),
+            "{result:?}"
+        );
+        assert_eq!(context.server_major_version(), Some(15), "{name}");
+        assert_eq!(
+            context.server_params(),
+            &ReportedParameters {
+                client_encoding: Some("UTF8".to_owned()),
+                date_style: Some("ISO, MDY".to_owned()),
+                server_version: Some("15.4".to_owned()),
+                ..ReportedParameters::default()
+            },
+            "{name}"
+        );
+    }
+
+    context.set_server_param("server_version", "16.2").unwrap();
+    assert_eq!(context.server_major_version(), Some(16));
 }

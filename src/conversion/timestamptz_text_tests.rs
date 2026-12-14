@@ -89,7 +89,7 @@ fn rejects_other_datestyles() {
         assert!(
             matches!(
                 parse_timestamptz_usecs(text.as_bytes()),
-                Err(reason) if reason.to_string() == "timestamptz text is not in the DateStyle ISO format"
+                Err(reason) if reason.to_string() == "invalid timestamptz"
             ),
             "{text}"
         );

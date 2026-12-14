@@ -4,6 +4,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use crate::error::Result;
 use crate::reported_parameters::ReportedParameters;
 use crate::type_registry::{EMPTY_TYPE_REGISTRY, TypeRegistry};
 
@@ -40,13 +41,14 @@ impl ConnContext {
         self.registry = registry;
     }
 
-    pub(crate) fn set_server_param<N, V>(&mut self, name: N, value: V)
+    pub(crate) fn set_server_param<N, V>(&mut self, name: N, value: V) -> Result<()>
     where
         N: AsRef<str> + Into<String>,
         V: AsRef<str> + Into<String>,
     {
-        self.server_params.set(name, value);
+        self.server_params.set(name, value)?;
         self.server_major_version = major_version(&self.server_params);
+        Ok(())
     }
 }
 

@@ -299,6 +299,9 @@ pub enum Error {
     #[error("Incompatible server: {0}")]
     IncompatibleServer(String),
 
+    #[error("Unsupported: {0}")]
+    Unsupported(String),
+
     /// Protocol error (malformed message, unexpected response, etc.)
     #[error("Protocol bug: {0}")]
     ProtocolBug(String),
@@ -478,6 +481,7 @@ impl Error {
             | Error::Tls(_)
             | Error::ClientSideAuth(_)
             | Error::IncompatibleServer(_)
+            | Error::Unsupported(_)
             | Error::ProtocolBug(_)
             | Error::ConnectionBroken => true,
         }

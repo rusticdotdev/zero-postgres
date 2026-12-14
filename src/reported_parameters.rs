@@ -1,3 +1,9 @@
+#[cfg(test)]
+#[path = "reported_parameters_tests.rs"]
+mod tests;
+
+use crate::error::{Error, Result};
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportedParameters {
     pub application_name: Option<String>,
@@ -19,15 +25,27 @@ pub struct ReportedParameters {
 }
 
 impl ReportedParameters {
-    pub(crate) fn set<N, V>(&mut self, name: N, value: V)
+    pub(crate) fn set<N, V>(&mut self, name: N, value: V) -> Result<()>
     where
         N: AsRef<str> + Into<String>,
         V: AsRef<str> + Into<String>,
     {
         match name.as_ref() {
             "application_name" => self.application_name = Some(value.into()),
-            "client_encoding" => self.client_encoding = Some(value.into()),
-            "DateStyle" => self.date_style = Some(value.into()),
+            "client_encoding" => match value.as_ref() {
+                "UTF8" | "UNICODE" => self.client_encoding = Some(value.into()),
+                client_encoding => {
+                    return Err(Error::Unsupported(format!(
+                        "client_encoding {client_encoding}"
+                    )));
+                }
+            },
+            "DateStyle" => match value.as_ref().split_once(',') {
+                Some(("ISO", _)) => self.date_style = Some(value.into()),
+                _ => {
+                    return Err(Error::Unsupported(format!("DateStyle {}", value.as_ref())));
+                }
+            },
             "default_transaction_read_only" => {
                 self.default_transaction_read_only = parse_bool(value.as_ref())
             }
@@ -55,6 +73,7 @@ impl ReportedParameters {
                 }
             }
         }
+        Ok(())
     }
 }
 

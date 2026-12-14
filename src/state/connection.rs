@@ -640,7 +640,7 @@ impl<'a> ConnectionStateMachine<'a> {
             }
             msg_type::PARAMETER_STATUS => {
                 let param = ParameterStatus::parse(payload)?;
-                self.server_params.set(param.name, param.value);
+                self.server_params.set(param.name, param.value)?;
                 Ok(Action::ReadMessage)
             }
             msg_type::READY_FOR_QUERY => {
@@ -2806,5 +2806,103 @@ mod tests {
             Ok(Action::ReadyForQuery(TransactionStatus::Idle))
         ));
         assert_eq!(machine.state, State::Finished);
+    }
+
+    fn parameter_status_payload(name: &str, value: &str) -> Vec<u8> {
+        let mut payload = name.as_bytes().to_vec();
+        payload.push(0);
+        payload.extend_from_slice(value.as_bytes());
+        payload.push(0);
+        payload
+    }
+
+    #[test]
+    fn startup_parameter_status_accepts_iso_date_style_and_utf8_client_encoding() {
+        let options = Opts::default();
+        let mut machine = auth_machine(&options);
+        machine.state = State::WaitingReady;
+        let mut buffer_set = BufferSet::new();
+        for (name, value) in [
+            ("server_version", "16.2"),
+            ("DateStyle", "ISO, DMY"),
+            ("client_encoding", "UTF8"),
+            ("DateStyle", "ISO, YMD"),
+            ("client_encoding", "UNICODE"),
+        ] {
+            let action = feed(
+                &mut machine,
+                &mut buffer_set,
+                msg_type::PARAMETER_STATUS,
+                &parameter_status_payload(name, value),
+            );
+            assert!(
+                matches!(action, Ok(Action::ReadMessage)),
+                "{name}: {action:?}"
+            );
+            assert_eq!(machine.state, State::WaitingReady);
+        }
+        let action = feed(
+            &mut machine,
+            &mut buffer_set,
+            msg_type::READY_FOR_QUERY,
+            b"I",
+        );
+        assert!(matches!(
+            action,
+            Ok(Action::ReadyForQuery(TransactionStatus::Idle))
+        ));
+        assert_eq!(
+            machine.take_server_params(),
+            ReportedParameters {
+                client_encoding: Some("UNICODE".to_owned()),
+                date_style: Some("ISO, YMD".to_owned()),
+                server_version: Some("16.2".to_owned()),
+                ..ReportedParameters::default()
+            }
+        );
+    }
+
+    #[test]
+    fn startup_parameter_status_rejects_unsupported_values() {
+        for (name, value) in [
+            ("DateStyle", "German, DMY"),
+            ("DateStyle", "SQL, MDY"),
+            ("DateStyle", "Postgres, MDY"),
+            ("client_encoding", "LATIN1"),
+            ("client_encoding", "SQL_ASCII"),
+        ] {
+            let options = Opts::default();
+            let mut machine = auth_machine(&options);
+            machine.state = State::WaitingReady;
+            let mut buffer_set = BufferSet::new();
+            feed(
+                &mut machine,
+                &mut buffer_set,
+                msg_type::PARAMETER_STATUS,
+                &parameter_status_payload("server_version", "16.2"),
+            )
+            .unwrap();
+            let err = feed(
+                &mut machine,
+                &mut buffer_set,
+                msg_type::PARAMETER_STATUS,
+                &parameter_status_payload(name, value),
+            )
+            .unwrap_err();
+            let expected = format!("{name} {value}");
+            assert!(
+                matches!(&err, Error::Unsupported(message) if *message == expected),
+                "{name} {value}: {err:?}"
+            );
+            assert!(err.is_connection_broken());
+            assert_ne!(machine.state, State::Finished);
+            assert_eq!(
+                machine.take_server_params(),
+                ReportedParameters {
+                    server_version: Some("16.2".to_owned()),
+                    ..ReportedParameters::default()
+                }
+            );
+        }
     }
 }

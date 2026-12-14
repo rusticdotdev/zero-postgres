@@ -12,14 +12,12 @@ const SECS_PER_DAY: i64 = 86_400;
 
 const PG_EPOCH_UNIX_DAYS: i64 = 10_957;
 
-const NOT_DATESTYLE_ISO: ConversionReason =
-    ConversionReason::Malformed("timestamptz text is not in the DateStyle ISO format");
-
 pub(super) fn parse_timestamptz_usecs(bytes: &[u8]) -> Result<i64, ConversionReason> {
     match bytes {
         b"infinity" | b"-infinity" => Err(ConversionReason::OutOfRange("infinite timestamptz")),
         _ => {
-            let (seconds, microsecond) = parse_finite(bytes).ok_or(NOT_DATESTYLE_ISO)?;
+            let (seconds, microsecond) =
+                parse_finite(bytes).ok_or(ConversionReason::Malformed("invalid timestamptz"))?;
             seconds
                 .checked_mul(USECS_PER_SEC)
                 .and_then(|usecs| usecs.checked_add(i64::from(microsecond)))

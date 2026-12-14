@@ -326,20 +326,22 @@ impl Conn {
         self.async_message_handler = None;
     }
 
-    fn handle_async_message(&mut self, async_message: AsyncMessage) {
+    fn handle_async_message(&mut self, async_message: AsyncMessage) -> Result<()> {
         if let Some(handler) = &mut self.async_message_handler {
             handler(&async_message);
         }
-        if let AsyncMessage::ParameterChanged { name, value } = async_message {
-            self.context.set_server_param(name, value);
+        match async_message {
+            AsyncMessage::ParameterChanged { name, value } => {
+                self.context.set_server_param(name, value)
+            }
+            AsyncMessage::Notification { .. } | AsyncMessage::Notice(_) => Ok(()),
         }
     }
 
     pub(crate) fn handle_raw_async_message(&mut self) -> Result<()> {
         let msg = RawMessage::new(self.buffer_set.type_byte, &self.buffer_set.read_buffer);
         let async_message = AsyncMessage::parse(&msg)?;
-        self.handle_async_message(async_message);
-        Ok(())
+        self.handle_async_message(async_message)
     }
 
     /// Ping the server with an empty query to check connection aliveness.
@@ -438,7 +440,7 @@ impl Conn {
                     ));
                 }
                 Action::HandleAsyncMessageAndReadMessage(async_msg) => {
-                    conn.handle_async_message(async_msg);
+                    conn.handle_async_message(async_msg)?;
                     read_next_message(
                         &mut conn.stream,
                         &mut conn.buffer_set,
