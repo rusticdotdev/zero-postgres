@@ -661,7 +661,7 @@ mod tests {
         let value = encoded(&decimal);
         let text = decimal.to_string();
         let mut from_text = Vec::new();
-        encode_numeric_text(text.as_bytes(), &mut from_text).unwrap();
+        encode_numeric_text(text.as_bytes(), &mut from_text, None).unwrap();
         assert_eq!(value, from_text[4..], "{text}");
         let expected_text = match decimal.is_zero() {
             true => text.trim_start_matches('-'),

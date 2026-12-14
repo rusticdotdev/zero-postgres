@@ -59,6 +59,19 @@ fn server_outcome(conn: &mut Conn, literal: &str, target: &str) -> Result<Outcom
     }
 }
 
+fn numeric_in_since_16(conn: &mut Conn) -> Result<bool, Error> {
+    let row: Option<(bool,)> =
+        conn.query_first("SELECT current_setting('server_version_num')::int4 >= 160000")?;
+    Ok(row == Some((true,)))
+}
+
+fn text_since_16(conn: &mut Conn, text: &str) -> Result<Outcome, Error> {
+    match numeric_in_since_16(conn)? {
+        true => Ok(Outcome::Text(text.to_string())),
+        false => Ok(Outcome::ClientError("22P02".to_string())),
+    }
+}
+
 fn assert_conn_usable(conn: &mut Conn) -> Result<(), Error> {
     let row: Option<(i32,)> = conn.exec_first("SELECT $1::int4 + 1", (41_i32,))?;
     assert_eq!(row, Some((42,)), "connection unusable after an error");
@@ -202,10 +215,14 @@ fn str_binds_to_numeric_parameter() -> Result<(), Error> {
     for stmt in [&typed, &inferred] {
         let row: Option<(String,)> = conn.exec_first(stmt, ("123.4500",))?;
         assert_eq!(row, Some(("123.4500".to_string(),)));
-        let row: Option<(String,)> = conn.exec_first(stmt, ("-1_000e-2",))?;
-        assert_eq!(row, Some(("-10.00".to_string(),)));
-        let row: Option<(String,)> = conn.exec_first(stmt, (String::from("0x7FFF"),))?;
-        assert_eq!(row, Some(("32767".to_string(),)));
+        assert_eq!(
+            client_outcome(&mut conn, stmt, ("-1_000e-2",))?,
+            text_since_16(&mut conn, "-10.00")?
+        );
+        assert_eq!(
+            client_outcome(&mut conn, stmt, (String::from("0x7FFF"),))?,
+            text_since_16(&mut conn, "32767")?
+        );
         let row: Option<(String,)> = conn.exec_first(stmt, (Some("NaN"),))?;
         assert_eq!(row, Some(("NaN".to_string(),)));
         let row: Option<(Option<String>,)> = conn.exec_first(stmt, (None::<&str>,))?;
@@ -244,8 +261,15 @@ fn str_numeric_errors_keep_connection_usable() -> Result<(), Error> {
 #[test]
 fn str_numeric_raw_sql_uses_server_cast() -> Result<(), Error> {
     let mut conn = get_conn()?;
-    let row: Option<(String,)> = conn.exec_first("SELECT $1::numeric::text", (" 1_0.50 ",))?;
-    assert_eq!(row, Some(("10.50".to_string(),)));
+    let result = conn.exec_first::<(String,), _, _>("SELECT $1::numeric::text", (" 1_0.50 ",));
+    match numeric_in_since_16(&mut conn)? {
+        true => assert_eq!(result?, Some(("10.50".to_string(),))),
+        false => assert_eq!(
+            result.as_ref().err().and_then(Error::sqlstate_code),
+            Some("22P02"),
+            "{result:?}"
+        ),
+    }
     let err = conn
         .exec_first::<(String,), _, _>("SELECT $1::numeric::text", ("abc",))
         .err();
@@ -1330,7 +1354,7 @@ fn numeric_arrays_match_server() -> Result<(), Error> {
         &mut conn,
         &stmt,
         PgArray::new(&[strings.len()], &[1], strings.to_vec())?,
-        &format!("{{{}}}", "1.50,-0,NaN,Infinity,1000,31,0.001,12345.6789"),
+        &format!("{{{}}}", strings.join(",")),
         &mut mismatches,
     )?;
     check_array(
@@ -1497,7 +1521,7 @@ fn zero_and_many_parameters_with_numeric() -> Result<(), Error> {
                 None::<&str>,
                 i16::MIN,
                 "",
-                "-0x10",
+                " -1.6e1 ",
             ),
         )?;
         assert_eq!(
@@ -1590,8 +1614,8 @@ fn exec_batch_with_numeric_str() -> Result<(), Error> {
         &insert,
         &[
             ("1.25", "1.25"),
-            ("1_000", "-0.05"),
-            ("NaN", "0x10"),
+            ("1e3", "-0.05"),
+            ("NaN", "1.6e1"),
             ("-0", " 7 "),
         ],
     )?;

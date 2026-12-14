@@ -621,7 +621,7 @@ fn assert_big_fraction_encodes_like_text(text: &str) {
         .unwrap();
     assert_eq!(buf[..4], ((buf.len() - 4) as i32).to_be_bytes());
     let mut from_text = Vec::new();
-    encode_numeric_text(text.as_bytes(), &mut from_text).unwrap();
+    encode_numeric_text(text.as_bytes(), &mut from_text, None).unwrap();
     assert_eq!(buf, from_text, "{text}");
     let decoded =
         BigFraction::from_binary(oid::NUMERIC, &buf[4..], &ConnContext::default()).unwrap();

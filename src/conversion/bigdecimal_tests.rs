@@ -428,7 +428,7 @@ fn assert_encodes_like_text(decimal: &BigDecimal) {
     let value = encoded(decimal);
     let text = decimal.to_plain_string();
     let mut from_text = Vec::new();
-    encode_numeric_text(text.as_bytes(), &mut from_text).unwrap();
+    encode_numeric_text(text.as_bytes(), &mut from_text, None).unwrap();
     assert_eq!(value, from_text[4..], "{text}");
     let decoded = BigDecimal::from_binary(oid::NUMERIC, &value, &ConnContext::default()).unwrap();
     assert_eq!(&decoded, decimal, "{text}");

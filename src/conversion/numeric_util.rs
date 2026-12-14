@@ -1,4 +1,5 @@
 use core::fmt::Write;
+use core::num::IntErrorKind;
 
 use arrayvec::ArrayString;
 
@@ -641,16 +642,17 @@ struct DecimalDigits {
 fn decimal_digits_with_underscores(
     text: &[u8],
     mut value: u64,
+    numeric_in_since_16: bool,
 ) -> Result<DecimalDigits, ConversionReason> {
     let mut end = 0;
     let mut underscores = 0;
     loop {
-        match text.get(end) {
-            Some(digit @ b'0'..=b'9') => {
+        match (text.get(end), numeric_in_since_16) {
+            (Some(digit @ b'0'..=b'9'), _) => {
                 value = value.wrapping_mul(10).wrapping_add(u64::from(digit - b'0'));
                 end += 1;
             }
-            Some(b'_') => match text.get(end + 1) {
+            (Some(b'_'), true) => match text.get(end + 1) {
                 Some(b'0'..=b'9') => {
                     underscores += 1;
                     end += 1;
@@ -701,20 +703,56 @@ fn numeric_exponent(text: &[u8]) -> Result<(i64, &[u8]), ConversionReason> {
     }
 }
 
+fn numeric_exponent_strtol(text: &[u8]) -> Result<(i64, &[u8]), ConversionReason> {
+    const EXPONENT_BOUND: i64 = (i32::MAX / 2) as i64;
+
+    let after_spaces = &text[text
+        .iter()
+        .position(|byte| !is_c_space(byte))
+        .unwrap_or(text.len())..];
+    let sign_length = match after_spaces {
+        [b'+' | b'-', ..] => 1,
+        _ => 0,
+    };
+    let digit_count = after_spaces[sign_length..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let (number, rest) = after_spaces.split_at(sign_length + digit_count);
+    let exponent = core::str::from_utf8(number)
+        .map_err(|_error| ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX))?
+        .parse::<i64>()
+        .map_err(|error| match error.kind() {
+            IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
+                ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW)
+            }
+            _ => ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX),
+        })?;
+    match exponent >= EXPONENT_BOUND || exponent <= -EXPONENT_BOUND {
+        true => Err(ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW)),
+        false => Ok((exponent, rest)),
+    }
+}
+
 fn encode_numeric_decimal_text<'a>(
     negative: bool,
     text: &'a [u8],
+    numeric_in_since_16: bool,
     buf: &mut Vec<u8>,
 ) -> Result<(&'a [u8], Result<(), ConversionReason>), ConversionReason> {
     const ALIGNED_DECIMAL_DIGITS_MAX: usize = 19;
     const ALIGNED_EXPONENT_MAX: u64 = 100_000;
 
-    let integer_digits = decimal_digits_with_underscores(text, 0)?;
+    let integer_digits = decimal_digits_with_underscores(text, 0, numeric_in_since_16)?;
     let (integer, after_integer) = text.split_at(integer_digits.end);
     let (fraction, fraction_digits, after_fraction) = match after_integer {
         [b'.', b'_', ..] => return Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX)),
         [b'.', after_point @ ..] => {
-            let digits = decimal_digits_with_underscores(after_point, integer_digits.value)?;
+            let digits = decimal_digits_with_underscores(
+                after_point,
+                integer_digits.value,
+                numeric_in_since_16,
+            )?;
             let (fraction, after_fraction) = after_point.split_at(digits.end);
             (fraction, digits, after_fraction)
         }
@@ -732,8 +770,11 @@ fn encode_numeric_decimal_text<'a>(
     if integer_digits.count + fraction_digits.count == 0 {
         return Err(ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX));
     }
-    let (exponent, rest) = match after_fraction {
-        [b'e' | b'E', after_exponent_mark @ ..] => numeric_exponent(after_exponent_mark)?,
+    let (exponent, rest) = match (after_fraction, numeric_in_since_16) {
+        ([b'e' | b'E', after_exponent_mark @ ..], true) => numeric_exponent(after_exponent_mark)?,
+        ([b'e' | b'E', after_exponent_mark @ ..], false) => {
+            numeric_exponent_strtol(after_exponent_mark)?
+        }
         _ => (0, after_fraction),
     };
     let dweight = integer_digits.count as i64 - 1 + exponent;
@@ -856,7 +897,12 @@ fn encode_numeric_non_decimal_integer_text<'a>(
     Ok(&text[end..])
 }
 
-pub(super) fn encode_numeric_text(text: &[u8], buf: &mut Vec<u8>) -> Result<(), ConversionReason> {
+pub(super) fn encode_numeric_text(
+    text: &[u8],
+    buf: &mut Vec<u8>,
+    server_major_version: Option<u32>,
+) -> Result<(), ConversionReason> {
+    let numeric_in_since_16 = server_major_version.is_none_or(|major| major >= 16);
     let start = buf.len();
     let numstart = &text[text
         .iter()
@@ -867,20 +913,22 @@ pub(super) fn encode_numeric_text(text: &[u8], buf: &mut Vec<u8>) -> Result<(), 
         [b'-', unsigned @ ..] => (true, unsigned),
         unsigned => (false, unsigned),
     };
-    let (rest, encoded) = match unsigned {
-        [b'0', b'x' | b'X', digits @ ..] => (
+    let (rest, encoded) = match (unsigned, numeric_in_since_16) {
+        ([b'0', b'x' | b'X', digits @ ..], true) => (
             encode_numeric_non_decimal_integer_text(negative, digits, 16, buf)?,
             Ok(()),
         ),
-        [b'0', b'o' | b'O', digits @ ..] => (
+        ([b'0', b'o' | b'O', digits @ ..], true) => (
             encode_numeric_non_decimal_integer_text(negative, digits, 8, buf)?,
             Ok(()),
         ),
-        [b'0', b'b' | b'B', digits @ ..] => (
+        ([b'0', b'b' | b'B', digits @ ..], true) => (
             encode_numeric_non_decimal_integer_text(negative, digits, 2, buf)?,
             Ok(()),
         ),
-        [b'0'..=b'9' | b'.', ..] => encode_numeric_decimal_text(negative, unsigned, buf)?,
+        ([b'0'..=b'9' | b'.', ..], _) => {
+            encode_numeric_decimal_text(negative, unsigned, numeric_in_since_16, buf)?
+        }
         _ => {
             let infinity = match negative {
                 true => NUMERIC_NINF,
@@ -1720,7 +1768,7 @@ mod tests {
 
     fn encoded_text_with_prefix(text: &[u8]) -> (Vec<u8>, Result<(), ConversionReason>) {
         let mut buf = PREFIX.to_vec();
-        let result = encode_numeric_text(text, &mut buf);
+        let result = encode_numeric_text(text, &mut buf, None);
         if result.is_err() {
             assert_eq!(buf, PREFIX, "{:?}", String::from_utf8_lossy(text));
         }
@@ -2531,17 +2579,17 @@ mod tests {
     #[test]
     fn encode_numeric_text_appends() {
         let mut buf = PREFIX.to_vec();
-        encode_numeric_text(b"1.5", &mut buf).unwrap();
-        encode_numeric_text(b"-0x10", &mut buf).unwrap();
-        encode_numeric_text(b"NaN", &mut buf).unwrap();
-        encode_numeric_text(b"1e4", &mut buf).unwrap();
-        encode_numeric_text(b"1_0", &mut buf).unwrap();
-        encode_numeric_text(b"1.5x", &mut buf).unwrap_err();
-        encode_numeric_text(b"0x1g", &mut buf).unwrap_err();
-        encode_numeric_text(b"0x1_", &mut buf).unwrap_err();
-        encode_numeric_text(b"1e131072", &mut buf).unwrap_err();
-        encode_numeric_text(b"1_0x", &mut buf).unwrap_err();
-        encode_numeric_text(b"infx", &mut buf).unwrap_err();
+        encode_numeric_text(b"1.5", &mut buf, None).unwrap();
+        encode_numeric_text(b"-0x10", &mut buf, None).unwrap();
+        encode_numeric_text(b"NaN", &mut buf, None).unwrap();
+        encode_numeric_text(b"1e4", &mut buf, None).unwrap();
+        encode_numeric_text(b"1_0", &mut buf, None).unwrap();
+        encode_numeric_text(b"1.5x", &mut buf, None).unwrap_err();
+        encode_numeric_text(b"0x1g", &mut buf, None).unwrap_err();
+        encode_numeric_text(b"0x1_", &mut buf, None).unwrap_err();
+        encode_numeric_text(b"1e131072", &mut buf, None).unwrap_err();
+        encode_numeric_text(b"1_0x", &mut buf, None).unwrap_err();
+        encode_numeric_text(b"infx", &mut buf, None).unwrap_err();
         let mut expected = PREFIX.to_vec();
         for value in [
             numeric(0, NUMERIC_POS, 1, &[1, 5000]),
@@ -2761,5 +2809,295 @@ mod tests {
                 }
             }
         }
+    }
+
+    const SERVERS_BEFORE_16: [Option<u32>; 3] = [Some(15), Some(14), Some(0)];
+    const SERVERS_SINCE_16: [Option<u32>; 4] = [None, Some(16), Some(18), Some(u32::MAX)];
+
+    fn encoded_text_for_server(
+        text: &[u8],
+        server_major_version: Option<u32>,
+    ) -> Result<Vec<u8>, String> {
+        let mut buf = PREFIX.to_vec();
+        match (
+            encode_numeric_text(text, &mut buf, server_major_version),
+            buf == PREFIX,
+        ) {
+            (Ok(()), _) => Ok(checked_payload(buf)),
+            (Err(reason), true) => Err(format!("{reason:?}")),
+            (Err(reason), false) => Err(format!("{reason:?} and bytes left in the buffer")),
+        }
+    }
+
+    fn malformed() -> Result<Vec<u8>, String> {
+        Err(format!(
+            "{:?}",
+            ConversionReason::Malformed(NUMERIC_INVALID_SYNTAX)
+        ))
+    }
+
+    fn overflow() -> Result<Vec<u8>, String> {
+        Err(format!(
+            "{:?}",
+            ConversionReason::OutOfRange(NUMERIC_VALUE_OVERFLOW)
+        ))
+    }
+
+    fn assert_encoded_for_servers(
+        text: &[u8],
+        servers: &[Option<u32>],
+        expected: &Result<Vec<u8>, String>,
+    ) {
+        for &server_major_version in servers {
+            assert_eq!(
+                &encoded_text_for_server(text, server_major_version),
+                expected,
+                "{:?} on {server_major_version:?}",
+                String::from_utf8_lossy(text)
+            );
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_grammar_shared_before_and_since_16() {
+        for text in [
+            "0",
+            "-0",
+            "+0",
+            "1",
+            "-1",
+            "+1",
+            "1.5",
+            "-1.5",
+            "+1.5",
+            "0.0",
+            "000123.4500",
+            ".5",
+            "-.5",
+            "5.",
+            "-5.",
+            "1e5",
+            "1E5",
+            "1e+5",
+            "1E-3",
+            "-2.5e-3",
+            ".5e1",
+            "5.e-1",
+            "1e0",
+            "1e-0",
+            "1e0005",
+            "1e00000000000000000000001",
+            "0e1073741822",
+            "1e100000",
+            "1e-16383",
+            "0e-16383",
+            "123456789012345678901234567890.123456789012345678901234567890",
+            "0.000000000000000000000000000000000001",
+            " 1.5",
+            "1.5 ",
+            " \t\n\x0b\x0c\r-1.5e2 \t\n\x0b\x0c\r",
+            "NaN",
+            "nan",
+            " NaN ",
+            "Infinity",
+            "+Infinity",
+            "-Infinity",
+            "inf",
+            "+inf",
+            "-inf",
+            "INF",
+            "-InFiNiTy",
+            "",
+            " ",
+            "+",
+            "-",
+            ".",
+            "..",
+            "1..5",
+            "--1",
+            "+-1",
+            "e5",
+            ".e5",
+            "1e",
+            "1E",
+            "1e+",
+            "1e-",
+            "1e ",
+            "1e + 5",
+            "1e +",
+            "1e\t",
+            "1e+-5",
+            "1e1.5",
+            "1e1e1",
+            "1ee1",
+            "1 2",
+            "1 e5",
+            "- 1",
+            "1.5x",
+            "abc",
+            "1,5",
+            "_1",
+            "1_",
+            "1__0",
+            "1._5",
+            "0x",
+            "0xg",
+            "0x_",
+            "0x1_",
+            "0x1.5",
+            "0b2",
+            "0o8",
+            "infx",
+            "Inf.",
+            "\u{a0}1",
+            "1\u{a0}",
+            "1\x00",
+            "1e\x005",
+            "1e\u{a0}5",
+            "1e\u{85}5",
+            "1e\x1c5",
+            "1e131072",
+            "1e-16384",
+            "0e-16384",
+            "1e1073741822x",
+            "0e-1073741822",
+        ] {
+            let expected = encoded_text_for_server(text.as_bytes(), None);
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_BEFORE_16, &expected);
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_SINCE_16, &expected);
+        }
+        for bytes in [&b"\xff"[..], b"1\xff", b"1e\xff", b"1e5\xff", b"1e\xa05"] {
+            let expected = encoded_text_for_server(bytes, None);
+            assert_eq!(expected, malformed(), "{bytes:?}");
+            assert_encoded_for_servers(bytes, &SERVERS_BEFORE_16, &expected);
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_underscores_and_radix_prefixes_since_16() {
+        let cases = [
+            ("1_000", "1000"),
+            ("-1_000", "-1000"),
+            ("1_0e1", "100"),
+            ("1.5_5", "1.55"),
+            ("1_000.000_1", "1000.0001"),
+            ("1e1_0", "1e10"),
+            ("1e-0_1", "1e-1"),
+            ("0x1F", "31"),
+            ("0X1f", "31"),
+            ("-0x10", "-16"),
+            ("+0x10", "16"),
+            ("0x_1F", "31"),
+            ("0o17", "15"),
+            ("0O17", "15"),
+            ("0b101", "5"),
+            ("0B1_01", "5"),
+            (" 0x10 ", "16"),
+            ("0x0", "0"),
+            ("0b0", "0"),
+        ];
+        for (text, plain) in cases {
+            let expected = encoded_text_for_server(plain.as_bytes(), Some(15));
+            assert!(expected.is_ok(), "{plain}");
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_SINCE_16, &expected);
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_BEFORE_16, &malformed());
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_strtol_exponent_before_16() {
+        let cases = [
+            ("1e 5", "1e5"),
+            ("1e\t5", "1e5"),
+            ("1e\n3", "1e3"),
+            ("1e\x0b5", "1e5"),
+            ("1e\x0c5", "1e5"),
+            ("1e\r5", "1e5"),
+            ("1e \t\n\x0b\x0c\r5", "1e5"),
+            ("1e +5", "1e5"),
+            ("1e -2", "1e-2"),
+            ("1E  -3", "1e-3"),
+            ("-1.5e -1", "-0.15"),
+            (".5e 1", "5"),
+            ("5.e -1", "0.5"),
+            ("1e 5 ", "1e5"),
+            (" 1e 5 ", "1e5"),
+            ("1e 0", "1"),
+            ("1e -0", "1"),
+            ("1e 0005", "1e5"),
+            ("1e 00000000000000000000001", "10"),
+            ("1e 1073741822x", "invalid"),
+            ("0e 1073741822", "0"),
+        ];
+        for (text, plain) in cases {
+            let expected = match plain {
+                "invalid" => malformed(),
+                _ => {
+                    let expected = encoded_text_for_server(plain.as_bytes(), None);
+                    assert!(expected.is_ok(), "{plain}");
+                    expected
+                }
+            };
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_BEFORE_16, &expected);
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_SINCE_16, &malformed());
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_exponent_bound_before_16() {
+        let zero = encoded_text_for_server(b"0", None);
+        let cases = [
+            ("0e1073741823", overflow(), zero.clone()),
+            ("0e+1073741823", overflow(), zero.clone()),
+            ("0e-1073741823", overflow(), overflow()),
+            ("0e1073741824", overflow(), overflow()),
+            ("0e-1073741824", overflow(), overflow()),
+            ("1e1073741823", overflow(), overflow()),
+            ("1e-1073741823", overflow(), overflow()),
+            ("1e1073741822", overflow(), overflow()),
+            ("1e-1073741822", overflow(), overflow()),
+            ("1e1073741823x", overflow(), malformed()),
+            ("0e-1073741823x", overflow(), malformed()),
+            ("1e 1073741823", overflow(), malformed()),
+            ("1e2147483648", overflow(), overflow()),
+            ("1e9223372036854775807", overflow(), overflow()),
+            ("1e-9223372036854775808", overflow(), overflow()),
+            ("1e9223372036854775808", overflow(), overflow()),
+            ("1e99999999999999999999", overflow(), overflow()),
+            ("1e-99999999999999999999", overflow(), overflow()),
+            ("0e99999999999999999999", overflow(), overflow()),
+            ("1e99999999999999999999x", overflow(), overflow()),
+            ("1e 99999999999999999999", overflow(), malformed()),
+        ];
+        for (text, before_16, since_16) in cases {
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_BEFORE_16, &before_16);
+            assert_encoded_for_servers(text.as_bytes(), &SERVERS_SINCE_16, &since_16);
+        }
+    }
+
+    #[test]
+    fn encode_numeric_text_appends_before_16() {
+        let mut buf = PREFIX.to_vec();
+        encode_numeric_text(b"1.5", &mut buf, Some(15)).unwrap();
+        encode_numeric_text(b"1e -2", &mut buf, Some(15)).unwrap();
+        encode_numeric_text(b"1_0", &mut buf, Some(15)).unwrap_err();
+        encode_numeric_text(b"0x10", &mut buf, Some(15)).unwrap_err();
+        encode_numeric_text(b"1e1073741823", &mut buf, Some(15)).unwrap_err();
+        encode_numeric_text(b"1e1073741823x", &mut buf, Some(15)).unwrap_err();
+        encode_numeric_text(b"1e1073741822", &mut buf, Some(15)).unwrap_err();
+        encode_numeric_text(b"1e 5x", &mut buf, Some(15)).unwrap_err();
+        encode_numeric_text(b"-inf", &mut buf, Some(15)).unwrap();
+        encode_numeric_text(b"1e 4", &mut buf, Some(15)).unwrap();
+        let mut expected = PREFIX.to_vec();
+        for value in [
+            numeric(0, NUMERIC_POS, 1, &[1, 5000]),
+            numeric(-1, NUMERIC_POS, 2, &[100]),
+            numeric(0, NUMERIC_NINF, 0, &[]),
+            numeric(1, NUMERIC_POS, 0, &[1]),
+        ] {
+            expected.extend_from_slice(&(value.len() as i32).to_be_bytes());
+            expected.extend_from_slice(&value);
+        }
+        assert_eq!(buf, expected);
     }
 }

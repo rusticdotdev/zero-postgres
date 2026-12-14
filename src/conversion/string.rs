@@ -138,8 +138,10 @@ impl ToWireValue for str {
                 buf.extend_from_slice(bytes);
                 Ok(())
             }
-            oid::NUMERIC => encode_numeric_text(self.as_bytes(), buf)
-                .map_err(|reason| ValueEncodeError::new::<str>(target_oid, reason)),
+            oid::NUMERIC => {
+                encode_numeric_text(self.as_bytes(), buf, context.server_major_version())
+                    .map_err(|reason| ValueEncodeError::new::<str>(target_oid, reason))
+            }
             oid::JSONB => encode_with_version(JSONB_VERSION, self, buf),
             oid::JSONPATH => encode_with_version(JSONPATH_VERSION, self, buf),
             _ => encode_for_non_builtin_oid(self, target_oid, buf, context),

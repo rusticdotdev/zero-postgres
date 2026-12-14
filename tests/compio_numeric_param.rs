@@ -20,14 +20,30 @@ async fn str_and_float_bind_to_numeric() -> Result<(), Error> {
     let stmt = conn.prepare("SELECT $1::numeric::text").await?;
     assert_eq!(stmt.param_oids, vec![oid::NUMERIC]);
 
+    let numeric_in_since_16: Option<(bool,)> = conn
+        .query_first("SELECT current_setting('server_version_num')::int4 >= 160000")
+        .await?;
+    let numeric_in_since_16 = numeric_in_since_16 == Some((true,));
     for (input, expected) in [
-        ("1_000.50", "1000.50"),
-        (" -0x1F ", "-31"),
-        ("1.5e-3", "0.0015"),
-        ("-inf", "-Infinity"),
+        ("1_000.50", numeric_in_since_16.then_some("1000.50")),
+        (" -0x1F ", numeric_in_since_16.then_some("-31")),
+        ("1.5e-3", Some("0.0015")),
+        ("-inf", Some("-Infinity")),
     ] {
-        let row: Option<(String,)> = conn.exec_first(&stmt, (input,)).await?;
-        assert_eq!(row, Some((expected.to_string(),)), "input {input:?}");
+        let result = conn.exec_first::<(String,), _, _>(&stmt, (input,)).await;
+        match expected {
+            Some(expected) => {
+                assert_eq!(result?, Some((expected.to_string(),)), "input {input:?}");
+            }
+            None => assert!(
+                matches!(
+                    &result,
+                    Err(Error::Encode(ParamsEncodeError::Parameter { source, .. }))
+                        if matches!(source.reason, ConversionReason::Malformed(_))
+                ),
+                "input {input:?}: {result:?}"
+            ),
+        }
     }
     let row: Option<(String,)> = conn.exec_first(&stmt, (0.1_f64,)).await?;
     assert_eq!(row, Some(("0.1".to_string(),)));
@@ -59,7 +75,7 @@ async fn str_and_float_bind_to_numeric() -> Result<(), Error> {
 
     let row: Option<(String,)> = conn.exec_first(&stmt, ("2.50",)).await?;
     assert_eq!(row, Some(("2.50".to_string(),)));
-    let array = PgArray::new(&[3], &[1], vec!["1.5", "NaN", "0x10"])?;
+    let array = PgArray::new(&[3], &[1], vec!["1.5", "NaN", "1.6e1"])?;
     let array_stmt = conn.prepare("SELECT $1::numeric[]::text").await?;
     assert_eq!(array_stmt.param_oids, vec![oid::NUMERIC_ARRAY]);
     let row: Option<(String,)> = conn.exec_first(&array_stmt, (array,)).await?;
