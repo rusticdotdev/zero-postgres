@@ -5,6 +5,69 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.13.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.12.0...v0.13.0) - 2026-12-15
+
+### Important Changes
+- `crate::Error` is refactored to a different set of errors.
+- APIs that accept user closures now return `Result<T, UserError>` instead of `Result<T, crate::Error>`.
+- `encode()/decode()` now accepts `ConnContext` which contains the required server information. For example, a NUMERIC value starting with '0x' is only supported since PG16. This can be checked by reading the server version from the context.
+- `Opts::upgrade_to_unix_socket` is removed for simplicity.
+- Every server message length is checked against the pre-defined size. This prevents a DDOS during authentication and prevents OOM during query against a wrongly implemented pg server.
+
+### <!-- 1 -->Bug fixes
+- [**breaking**] reject date/time conversions that need the session's TimeZone
+- [**breaking**] reject a non-ISO DateStyle and a non-UTF8 client_encoding
+- parse NUMERIC text parameters by the server version
+- [**breaking**] remove upgrade_to_unix_socket
+- [**breaking**] reject prepared statements and portals used on another connection
+- [**breaking**] reject frontend messages over the server's length limits
+- decode timestamptz text as UTC and reject non-ISO DateStyle
+- [**breaking**] accept non-UTF-8 passwords and apply SASLprep to SCRAM passwords
+- reject more than 65535 parameters instead of truncating the count
+- reject a Bind whose parameter count differs from the statement
+- return an error instead of panicking on truncated backend messages
+- tighten the server message length limit for each message type
+- validate the server message length before allocation
+- avoid compio pipeline deadlock when requests or results exceed socket buffers
+- flush pending TLS records in tokio pipeline reads
+- avoid pipeline deadlock when requests or results exceed socket buffers
+- [**breaking**] flush instead of sync when reading pipeline results
+- mark the connection broken when a transaction closure panics or is cancelled
+- route pipeline I/O through Conn::drive
+- keep the connection usable after a portal or pipeline error
+- handle EmptyQueryResponse when executing a portal
+- [**breaking**] keep the connection usable after an exec_portal bind error
+- [**breaking**] keep the connection usable after a prepare_batch server error
+- [**breaking**] return ConnectionBroken on a broken connection and keep it usable after a decode error
+- append to the compio read buffer instead of overwriting it
+
+### <!-- 2 -->Performance
+- skip SSLRequest on Unix socket connections
+- parse TIME text with a hand-written parser and range-check binary TIME
+- move backend parser error construction to a cold function
+
+### <!-- 3 -->Documentation
+- fix broken rustdoc links and declare required features for TLS examples
+- clarify if int32 is signed or unsigned in the wire-protocol doc
+- note the missing trailing-byte check in RowDescription::parse
+- fix outdated docstrings
+- remove extra sentences from transaction return value
+- describe transaction return value
+- move wire protocol link to user guide references
+
+### <!-- 9 -->Other
+- send NUMERIC and XML parameters in binary format
+- [**breaking**] refactor!: pass ConnContext to conversion traits and handlers
+- test: add async type-loading and f32 NUMERIC midpoint tests
+- refactor: remove unused PipelineSendStateMachine
+- refactor: drop broken checks that duplicate the drive guard
+- [**breaking**] refactor!: read pipeline results in order without tickets
+- [**breaking**] refactor!: classify Error by the nature of the failure
+- [**breaking**] refactor!: remove lowlevel_bind and lowlevel_execute
+- [**breaking**] refactor!: replace lowlevel_sync with SyncStateMachine
+- [**breaking**] refactor!: clean up unused lowlevel_* methods
+- refactor: remove drive_batch
+
 ## [v0.12.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.11.0...v0.12.0) - 2026-12-02
 
 ### Highlights
