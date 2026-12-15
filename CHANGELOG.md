@@ -7,18 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.13.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.12.0...v0.13.0) - 2026-12-15
 
-### <!-- 0 -->New features
-- [**breaking**] send NUMERIC and XML parameters in binary format
-- [**breaking**] return the closure's error type from APIs that take a user closure
-- [**breaking**] accept String statements and take pipeline statements by value
+### Important Changes
+- `crate::Error` is refactored to a different set of errors.
+- APIs that accept user closures now return `Result<T, UserError>` instead of `Result<T, crate::Error>`.
+- `encode()/decode()` now accepts `ConnContext` which contains the required server information. For example, a NUMERIC value starting with '0x' is only supported since PG16. This can be checked by reading the server version from the context.
+- `Opts::upgrade_to_unix_socket` is removed for simplicity.
+- Every server message length is checked against the pre-defined size. This prevents a DDOS during authentication and prevents OOM during query against a wrongly implemented pg server.
 
 ### <!-- 1 -->Bug fixes
-- [**breaking**] reject date/time conversions that need the session TimeZone
+- [**breaking**] reject date/time conversions that need the session's TimeZone
 - [**breaking**] reject a non-ISO DateStyle and a non-UTF8 client_encoding
 - parse NUMERIC text parameters by the server version
 - [**breaking**] remove upgrade_to_unix_socket
 - [**breaking**] reject prepared statements and portals used on another connection
-- reject NUMERIC digit groups above 9999 in the rust_decimal decoder
 - [**breaking**] reject frontend messages over the server's length limits
 - decode timestamptz text as UTC and reject non-ISO DateStyle
 - [**breaking**] accept non-UTF-8 passwords and apply SASLprep to SCRAM passwords
@@ -47,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### <!-- 3 -->Documentation
 - fix broken rustdoc links and declare required features for TLS examples
-- clarify if int32 is signed or unsigned
+- clarify if int32 is signed or unsigned in the wire-protocol doc
 - note the missing trailing-byte check in RowDescription::parse
 - fix outdated docstrings
 - remove extra sentences from transaction return value
@@ -55,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - move wire protocol link to user guide references
 
 ### <!-- 9 -->Other
+- send NUMERIC and XML parameters in binary format
 - [**breaking**] refactor!: pass ConnContext to conversion traits and handlers
 - test: add async type-loading and f32 NUMERIC midpoint tests
 - refactor: remove unused PipelineSendStateMachine
