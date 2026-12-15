@@ -291,8 +291,24 @@ impl TryFrom<&Url> for Opts {
             ..Opts::default()
         };
 
-        for (key, value) in url.query_pairs() {
+        let raw_values = url
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| pair.split_once('=').map_or("", |(_, value)| value));
+
+        for ((key, value), raw_value) in url.query_pairs().zip(raw_values) {
             match key.as_ref() {
+                "socket" => {
+                    opts.socket = Some(percent_decode(raw_value)?);
+                }
+                "user" => {
+                    opts.user = percent_decode(raw_value)?;
+                }
+                "password" => {
+                    opts.password = Some(percent_encoding::percent_decode_str(raw_value).collect());
+                }
                 "tls_mode" => {
                     opts.tls_mode = match value.to_ascii_lowercase().as_str() {
                         "insecure" => TlsMode::Insecure,
@@ -409,6 +425,34 @@ mod tests {
         assert_eq!(opts.user.as_str(), "alice");
         assert_eq!(opts.password.as_deref(), Some(b"secret".as_slice()));
         assert_eq!(opts.database.as_deref(), Some("db"));
+    }
+
+    #[test]
+    fn parses_socket_and_credentials_from_query() {
+        let opts = Opts::try_from(
+            "pg:///db?user=al%40ice&password=p+s%26%A0&&socket=/run/a+b/.s.PGSQL.5432&application_name=my+app",
+        )
+        .unwrap();
+        assert_eq!(opts.user, "al@ice");
+        assert_eq!(opts.password.as_deref(), Some(b"p+s&\xA0".as_slice()));
+        assert_eq!(opts.socket.as_deref(), Some("/run/a+b/.s.PGSQL.5432"));
+        assert_eq!(opts.application_name.as_deref(), Some("my app"));
+        assert_eq!(opts.database.as_deref(), Some("db"));
+        assert!(opts.params.is_empty());
+    }
+
+    #[test]
+    fn query_credentials_override_userinfo() {
+        let opts =
+            Opts::try_from("pg://alice:secret@localhost/db?user=bob&password=hunter2").unwrap();
+        assert_eq!(opts.user, "bob");
+        assert_eq!(opts.password.as_deref(), Some(b"hunter2".as_slice()));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_in_query_user_and_socket() {
+        Opts::try_from("pg:///db?user=%FF").unwrap_err();
+        Opts::try_from("pg:///db?socket=%FF").unwrap_err();
     }
 
     #[test]
