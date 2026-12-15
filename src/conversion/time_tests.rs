@@ -1,5 +1,7 @@
 use super::*;
 use crate::conversion::timestamptz_text::tests::SERVER_TIMESTAMPS;
+use crate::conversion::{PgArray, PgRange};
+use core::ops::Bound;
 
 #[test]
 fn date_text() {
@@ -103,41 +105,102 @@ fn timestamp_text() {
     assert_eq!(ts.second(), 45);
 }
 
+fn assert_decode_type_mismatch<T>(result: Result<T, ValueDecodeError>, oid: Oid, input: &[u8])
+where
+    T: core::fmt::Debug,
+{
+    let error = result.unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::TypeMismatch("type mismatch")
+        ),
+        "{input:?}: {error}"
+    );
+    assert_eq!(error.oid, oid, "{input:?}");
+    assert_eq!(error.rust_type, core::any::type_name::<T>(), "{input:?}");
+}
+
 #[test]
-fn timestamptz_text_is_utc() {
+fn primitive_datetime_decode_rejects_timestamptz() {
     let context = ConnContext::default();
-    let expected = time::macros::datetime!(2024-01-15 16:00:45.123456);
-    for text in [
-        "2024-01-15 16:00:45.123456+00",
-        "2024-01-16 01:00:45.123456+09",
-        "2024-01-15 10:30:45.123456-05:30",
-    ] {
-        assert_eq!(
-            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
-                .unwrap(),
-            expected,
-            "{text}"
+    for (text, binary) in SERVER_TIMESTAMPS {
+        assert_decode_type_mismatch(
+            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context),
+            oid::TIMESTAMPTZ,
+            text.as_bytes(),
         );
-        assert_eq!(
-            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context).unwrap(),
-            expected.assume_utc(),
-            "{text}"
+        assert_decode_type_mismatch(
+            time::PrimitiveDateTime::from_binary(oid::TIMESTAMPTZ, &binary.to_be_bytes(), &context),
+            oid::TIMESTAMPTZ,
+            &binary.to_be_bytes(),
         );
     }
-    assert_eq!(
-        time::PrimitiveDateTime::from_text(
+    for text in [
+        &b"2024-01-15 10:30:45"[..],
+        b"2024-01-15 10:30:45.123456+00",
+        b"infinity",
+        b"-infinity",
+        b"",
+        b"not a timestamp",
+        b"2024-01-15 10:30:45\0+00",
+        b"\xff\xfe",
+    ] {
+        assert_decode_type_mismatch(
+            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text, &context),
             oid::TIMESTAMPTZ,
-            b"2024-01-15 16:00:45.123456+00",
+            text,
+        );
+    }
+    for binary in [
+        &0_i64.to_be_bytes()[..],
+        &i64::MAX.to_be_bytes(),
+        &i64::MIN.to_be_bytes(),
+        &[],
+        &[0; 7],
+        &[0; 9],
+    ] {
+        assert_decode_type_mismatch(
+            time::PrimitiveDateTime::from_binary(oid::TIMESTAMPTZ, binary, &context),
+            oid::TIMESTAMPTZ,
+            binary,
+        );
+    }
+
+    let expected = time::macros::datetime!(2024-01-15 10:30:45.123456);
+    assert_eq!(
+        time::PrimitiveDateTime::from_text(oid::TIMESTAMP, b"2024-01-15 10:30:45.123456", &context)
+            .unwrap(),
+        expected
+    );
+    assert_eq!(
+        time::PrimitiveDateTime::from_binary(
+            oid::TIMESTAMP,
+            &758_629_845_123_456_i64.to_be_bytes(),
             &context
         )
         .unwrap(),
-        time::PrimitiveDateTime::from_binary(
-            oid::TIMESTAMPTZ,
-            &758_649_645_123_456_i64.to_be_bytes(),
-            &context
-        )
-        .unwrap()
+        expected
     );
+}
+
+#[test]
+fn offset_datetime_decode_rejects_timestamp() {
+    let context = ConnContext::default();
+    for text in [&b"2024-01-15 10:30:45"[..], b"2024-01-15 10:30:45+00", b""] {
+        assert_decode_type_mismatch(
+            time::OffsetDateTime::from_text(oid::TIMESTAMP, text, &context),
+            oid::TIMESTAMP,
+            text,
+        );
+    }
+    for binary in [&0_i64.to_be_bytes()[..], &i64::MAX.to_be_bytes(), &[0; 7]] {
+        assert_decode_type_mismatch(
+            time::OffsetDateTime::from_binary(oid::TIMESTAMP, binary, &context),
+            oid::TIMESTAMP,
+            binary,
+        );
+    }
 }
 
 #[test]
@@ -361,52 +424,311 @@ fn signed_duration_encode_errors() {
 fn encode_sub_microsecond_errors() {
     use time::macros::{datetime, time};
 
+    let context = ConnContext::default();
     let mut buf = Vec::new();
+    let assert_precision_loss = |result: Result<(), ValueEncodeError>| {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error.reason, ConversionReason::PrecisionLoss(_)),
+            "{error}"
+        );
+    };
 
-    time!(10:30:45.123456789)
-        .encode(oid::TIME, &mut buf, &ConnContext::default())
-        .unwrap_err();
+    assert_precision_loss(time!(10:30:45.123456789).encode(oid::TIME, &mut buf, &context));
     time!(10:30:45.123456)
-        .encode(oid::TIME, &mut buf, &ConnContext::default())
+        .encode(oid::TIME, &mut buf, &context)
         .unwrap();
 
-    datetime!(2024-01-15 10:30:45.000000001)
-        .encode(oid::TIMESTAMP, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    datetime!(2024-01-15 10:30:45.000000001)
-        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
-        .unwrap_err();
+    assert_precision_loss(datetime!(2024-01-15 10:30:45.000000001).encode(
+        oid::TIMESTAMP,
+        &mut buf,
+        &context,
+    ));
+    assert_precision_loss(datetime!(1969-07-20 20:17:40.999999999).encode(
+        oid::TIMESTAMP,
+        &mut buf,
+        &context,
+    ));
     datetime!(2024-01-15 10:30:45.000001)
-        .encode(oid::TIMESTAMP, &mut buf, &ConnContext::default())
+        .encode(oid::TIMESTAMP, &mut buf, &context)
         .unwrap();
 
-    datetime!(2024-01-15 10:30:45.000000999 +09:00)
-        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    datetime!(1950-01-15 10:30:45.000000999 UTC)
-        .encode(oid::TIMESTAMP, &mut buf, &ConnContext::default())
-        .unwrap_err();
+    assert_precision_loss(datetime!(2024-01-15 10:30:45.000000999 +09:00).encode(
+        oid::TIMESTAMPTZ,
+        &mut buf,
+        &context,
+    ));
+    assert_precision_loss(datetime!(1950-01-15 10:30:45.000000999 UTC).encode(
+        oid::TIMESTAMPTZ,
+        &mut buf,
+        &context,
+    ));
     datetime!(1950-01-15 10:30:45.000001 UTC)
-        .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
+        .encode(oid::TIMESTAMPTZ, &mut buf, &context)
         .unwrap();
+}
+
+fn assert_encode_type_mismatch<Rejecting, T: ToWireValue>(value: &T, target_oid: Oid) {
+    let context = ConnContext::default();
+    let mut buf = vec![0xAA];
+    let error = value.encode(target_oid, &mut buf, &context).unwrap_err();
+    assert!(
+        matches!(
+            error.reason,
+            ConversionReason::TypeMismatch("type mismatch")
+        ),
+        "{error}"
+    );
+    assert_eq!(error.target_oid, target_oid);
+    assert_eq!(error.rust_type, core::any::type_name::<Rejecting>());
+    assert_eq!(buf, [0xAA]);
+}
+
+fn encoded<T: ToWireValue>(value: &T, target_oid: Oid) -> Vec<u8> {
+    let mut buf = Vec::new();
+    value
+        .encode(target_oid, &mut buf, &ConnContext::default())
+        .unwrap();
+    buf
+}
+
+#[test]
+fn primitive_datetime_encode_rejects_timestamptz() {
+    use time::macros::datetime;
+
+    for datetime in [
+        datetime!(2024-01-15 10:30:45),
+        datetime!(2024-01-15 10:30:45.123456),
+        datetime!(1969-07-20 20:17:40),
+        datetime!(2000-01-01 00:00:00),
+        time::PrimitiveDateTime::MIN,
+        time::PrimitiveDateTime::MAX,
+        datetime!(2024-01-15 10:30:45.000000001),
+        datetime!(2024-01-15 10:30:45.999999999),
+    ] {
+        assert_encode_type_mismatch::<time::PrimitiveDateTime, _>(&datetime, oid::TIMESTAMPTZ);
+        assert_encode_type_mismatch::<time::PrimitiveDateTime, _>(
+            &Some(datetime),
+            oid::TIMESTAMPTZ,
+        );
+    }
+    assert_eq!(
+        encoded(&datetime!(2024-01-15 10:30:45.123456), oid::TIMESTAMP),
+        [
+            &8_i32.to_be_bytes()[..],
+            &758_629_845_123_456_i64.to_be_bytes()
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn offset_datetime_encode_rejects_timestamp() {
+    use time::macros::datetime;
+
+    for datetime in [
+        datetime!(2024-01-15 10:30:45.123456 UTC),
+        datetime!(2024-01-15 19:30:45.123456 +09:00),
+        datetime!(1970-01-01 00:00:00 UTC),
+        datetime!(2000-01-01 00:00:00 UTC),
+        datetime!(1950-01-15 10:30:45.000001 -05:30),
+        time::PrimitiveDateTime::MIN.assume_utc(),
+        time::PrimitiveDateTime::MAX.assume_utc(),
+        datetime!(2024-01-15 10:30:45.000000999 +09:00),
+        datetime!(1950-01-15 10:30:45.000000999 UTC),
+    ] {
+        assert_encode_type_mismatch::<time::OffsetDateTime, _>(&datetime, oid::TIMESTAMP);
+        assert_encode_type_mismatch::<time::OffsetDateTime, _>(&Some(datetime), oid::TIMESTAMP);
+    }
+    assert_eq!(
+        encoded(
+            &datetime!(2024-01-15 19:30:45.123456 +09:00),
+            oid::TIMESTAMPTZ
+        ),
+        [
+            &8_i32.to_be_bytes()[..],
+            &758_629_845_123_456_i64.to_be_bytes()
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn time_zone_crossing_rejected_through_array() {
+    use time::macros::datetime;
+
+    let context = ConnContext::default();
+    let sub_microsecond_datetimes = PgArray::new(
+        &[2],
+        &[1],
+        vec![
+            datetime!(2024-01-15 10:30:45),
+            datetime!(2024-01-15 10:30:45.000000001),
+        ],
+    )
+    .unwrap();
+    let datetimes = PgArray::new(&[1], &[1], vec![datetime!(2024-01-15 10:30:45)]).unwrap();
+    let offset_datetimes =
+        PgArray::new(&[1], &[1], vec![datetime!(1970-01-01 00:00:00 UTC)]).unwrap();
+    let mut buf = vec![0xAA];
+    for (result, target_oid) in [
+        (
+            sub_microsecond_datetimes.encode(oid::TIMESTAMPTZ_ARRAY, &mut buf, &context),
+            oid::TIMESTAMPTZ,
+        ),
+        (
+            datetimes.encode(oid::TIMESTAMPTZ_ARRAY, &mut buf, &context),
+            oid::TIMESTAMPTZ,
+        ),
+        (
+            offset_datetimes.encode(oid::TIMESTAMP_ARRAY, &mut buf, &context),
+            oid::TIMESTAMP,
+        ),
+    ] {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::TypeMismatch("type mismatch")
+            ),
+            "{error}"
+        );
+        assert_eq!(error.target_oid, target_oid);
+    }
+    assert_eq!(buf, [0xAA]);
+
+    let encoded_datetimes = encoded(&datetimes, oid::TIMESTAMP_ARRAY);
+    let encoded_offset_datetimes = encoded(&offset_datetimes, oid::TIMESTAMPTZ_ARRAY);
+    assert_eq!(
+        PgArray::<time::PrimitiveDateTime>::from_binary(
+            oid::TIMESTAMP_ARRAY,
+            &encoded_datetimes[4..],
+            &context
+        )
+        .unwrap(),
+        datetimes
+    );
+    for error in [
+        PgArray::<time::PrimitiveDateTime>::from_binary(
+            oid::TIMESTAMPTZ_ARRAY,
+            &encoded_offset_datetimes[4..],
+            &context,
+        )
+        .unwrap_err(),
+        PgArray::<time::PrimitiveDateTime>::from_text(
+            oid::TIMESTAMPTZ_ARRAY,
+            b"{\"1970-01-01 00:00:00+00\"}",
+            &context,
+        )
+        .unwrap_err(),
+        PgArray::<time::OffsetDateTime>::from_binary(
+            oid::TIMESTAMP_ARRAY,
+            &encoded_datetimes[4..],
+            &context,
+        )
+        .unwrap_err(),
+        PgArray::<time::OffsetDateTime>::from_text(
+            oid::TIMESTAMP_ARRAY,
+            b"{\"2024-01-15 10:30:45\"}",
+            &context,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::TypeMismatch("type mismatch")
+            ),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn time_zone_crossing_rejected_through_range() {
+    use time::macros::datetime;
+
+    let context = ConnContext::default();
+    let start = datetime!(2024-01-15 10:30:45);
+    let end = datetime!(2024-01-16 10:30:45);
+    let mut buf = vec![0xAA];
+    for error in [
+        (start..end).encode(oid::TSTZRANGE, &mut buf, &context),
+        (start..).encode(oid::TSTZRANGE, &mut buf, &context),
+        (..=end).encode(oid::TSTZRANGE, &mut buf, &context),
+        (start..=end).encode(oid::TSTZRANGE, &mut buf, &context),
+        PgRange::NonEmpty {
+            lower: Bound::Unbounded,
+            upper: Bound::Excluded(end),
+        }
+        .encode(oid::TSTZRANGE, &mut buf, &context),
+        (start.assume_utc()..end.assume_utc()).encode(oid::TSRANGE, &mut buf, &context),
+    ] {
+        let error = error.unwrap_err();
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::TypeMismatch("type mismatch")
+            ),
+            "{error}"
+        );
+    }
+    assert_eq!(buf, [0xAA]);
+
+    let datetime_range = encoded(&(start..end), oid::TSRANGE);
+    let offset_datetime_range = encoded(&(start.assume_utc()..end.assume_utc()), oid::TSTZRANGE);
+    for error in [
+        PgRange::<time::PrimitiveDateTime>::from_binary(
+            oid::TSTZRANGE,
+            &offset_datetime_range[4..],
+            &context,
+        )
+        .unwrap_err(),
+        PgRange::<time::PrimitiveDateTime>::from_text(
+            oid::TSTZRANGE,
+            b"[\"2024-01-15 10:30:45+00\",\"2024-01-16 10:30:45+00\")",
+            &context,
+        )
+        .unwrap_err(),
+        PgRange::<time::OffsetDateTime>::from_binary(oid::TSRANGE, &datetime_range[4..], &context)
+            .unwrap_err(),
+        PgRange::<time::OffsetDateTime>::from_text(
+            oid::TSRANGE,
+            b"[\"2024-01-15 10:30:45\",\"2024-01-16 10:30:45\")",
+            &context,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                error.reason,
+                ConversionReason::TypeMismatch("type mismatch")
+            ),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        PgRange::<time::PrimitiveDateTime>::from_binary(
+            oid::TSRANGE,
+            &datetime_range[4..],
+            &context
+        )
+        .unwrap(),
+        PgRange::NonEmpty {
+            lower: Bound::Included(start),
+            upper: Bound::Excluded(end),
+        }
+    );
 }
 
 #[test]
 fn timestamptz_text_matches_binary() {
     let context = ConnContext::default();
     for (text, binary) in SERVER_TIMESTAMPS {
-        let binary = binary.to_be_bytes();
         assert_eq!(
             time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
                 .map_err(|error| error.reason.to_string()),
-            time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &context)
-                .map_err(|error| error.reason.to_string()),
-            "{text}"
-        );
-        assert_eq!(
-            time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
-                .map_err(|error| error.reason.to_string()),
-            time::PrimitiveDateTime::from_binary(oid::TIMESTAMPTZ, &binary, &context)
+            time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &binary.to_be_bytes(), &context)
                 .map_err(|error| error.reason.to_string()),
             "{text}"
         );

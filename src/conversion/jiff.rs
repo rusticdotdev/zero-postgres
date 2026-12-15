@@ -141,21 +141,14 @@ impl ToWireValue for Time {
 }
 
 impl FromWireValue<'_> for DateTime {
-    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
-        match oid {
-            oid::TIMESTAMP => {
-                let s = simdutf8::compat::from_utf8(bytes)
-                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-                DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", s)
-                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
-            }
-            oid::TIMESTAMPTZ => {
-                let usecs = parse_timestamptz_usecs(bytes)
-                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
-                Self::from_binary(oid, &usecs.to_be_bytes(), context)
-            }
-            _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
+    fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        if oid != oid::TIMESTAMP {
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
+        let s = simdutf8::compat::from_utf8(bytes)
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
+        DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", s)
+            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
     }
 
     fn from_binary(
@@ -163,7 +156,7 @@ impl FromWireValue<'_> for DateTime {
         bytes: &[u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        if !matches!(oid, oid::TIMESTAMP | oid::TIMESTAMPTZ) {
+        if oid != oid::TIMESTAMP {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
         let arr: [u8; 8] = bytes.try_into().map_err(|_unhelpful_err| {
@@ -190,7 +183,7 @@ impl ToWireValue for DateTime {
         _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
-            oid::TIMESTAMP | oid::TIMESTAMPTZ => {
+            oid::TIMESTAMP => {
                 if self.subsec_nanosecond() % 1000 != 0 {
                     return Err(ValueEncodeError::precision_loss::<Self>(
                         target_oid,
@@ -249,7 +242,7 @@ impl ToWireValue for Timestamp {
         _context: &ConnContext,
     ) -> Result<(), ValueEncodeError> {
         match target_oid {
-            oid::TIMESTAMP | oid::TIMESTAMPTZ => {
+            oid::TIMESTAMPTZ => {
                 if self.subsec_nanosecond() % 1000 != 0 {
                     return Err(ValueEncodeError::precision_loss::<Self>(
                         target_oid,

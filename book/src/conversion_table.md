@@ -33,8 +33,8 @@
 | `jiff::civil::Date`, `time::Date` | `date` | `jiff::civil::Date`, `time::Date` |
 | `jiff::civil::Time`, `time::Time` | `time` (`TIME WITHOUT TIME ZONE`) | `jiff::civil::Time`, `time::Time` |
 |  | `timetz` (`TIME WITH TIME ZONE`)<br>⚠️ [Avoid `timetz`; prefer `timestamptz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timetz) |  |
-| `jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`; prefer `timestamptz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
-| `std::time::SystemTime`,<br>`jiff::civil::DateTime`,<br>`jiff::Timestamp`,<br>`jiff::ZonedDateTime`,<br>`time::PrimitiveDateTime`,<br>`time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
+| `jiff::civil::DateTime`,<br>`time::PrimitiveDateTime` | `timestamp` (`TIMESTAMP WITHOUT TIME ZONE`)<br>⚠️ [Avoid `timestamp`; prefer `timestamptz`](https://wiki.postgresql.org/wiki/Don%27t_Do_This#Don.27t_use_timestamp_.28without_time_zone.29) | `jiff::civil::DateTime`, `time::PrimitiveDateTime` |
+| `std::time::SystemTime`,<br>`jiff::Timestamp`,<br>`jiff::ZonedDateTime`,<br>`time::OffsetDateTime` | `timestamptz` (`TIMESTAMP WITH TIME ZONE`) | same as query parameter |
 | `Interval`,<br>`std::time::Duration`,<br>`jiff::Span`,<br>`jiff::SignedDuration`,<br>`time::SignedDuration` | `interval` | same as query parameter |
 
 ## UUID, JSON, XML
