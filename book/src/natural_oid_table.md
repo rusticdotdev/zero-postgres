@@ -1,5 +1,7 @@
 # Natural OID Table
 
+Read [Data Types](data_types.md) to understand what a natural OID is.
+
 | Rust | PG name (typname) | oid |
 |---|---|---|
 | `bool` | `bool` | `16` |
