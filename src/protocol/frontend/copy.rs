@@ -1,6 +1,7 @@
 //! COPY protocol frontend messages.
 
-use crate::error::Result;
+use crate::consts::LARGE_MESSAGE_LIMIT_FROM_CLIENT;
+use crate::error::{Error, Result};
 use crate::protocol::codec::MessageBuilder;
 
 /// Write a CopyData message.
@@ -8,6 +9,28 @@ pub fn write_copy_data(buf: &mut Vec<u8>, data: &[u8]) -> Result<()> {
     let mut msg = MessageBuilder::new(buf, super::msg_type::COPY_DATA)?;
     msg.write_bytes(data);
     msg.finish()
+}
+
+pub fn begin_copy_data(buf: &mut Vec<u8>) {
+    buf.push(super::msg_type::COPY_DATA);
+    buf.extend_from_slice(&[0, 0, 0, 0]);
+}
+
+pub fn end_copy_data(message: &mut [u8]) -> Result<()> {
+    let content_length = message.len().saturating_sub(1);
+    match (
+        message.split_first_chunk_mut::<5>(),
+        u32::try_from(content_length),
+    ) {
+        (Some(([_, length @ ..], _)), Ok(len)) if len <= LARGE_MESSAGE_LIMIT_FROM_CLIENT => {
+            *length = len.to_be_bytes();
+            Ok(())
+        }
+        (None, _) => Err(Error::ProtocolBug("CopyData message was not begun".into())),
+        (Some(_), _) => Err(Error::InvalidUsage(format!(
+            "message length {content_length} exceeds the server limit {LARGE_MESSAGE_LIMIT_FROM_CLIENT}"
+        ))),
+    }
 }
 
 /// Write a CopyDone message.
@@ -27,7 +50,6 @@ pub fn write_copy_fail(buf: &mut Vec<u8>, error_message: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
 
     #[test]
     fn copy_data() {

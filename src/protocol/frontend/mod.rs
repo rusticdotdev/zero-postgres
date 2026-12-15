@@ -10,7 +10,7 @@ pub use auth::{
     write_gss_response, write_md5_password, write_password, write_sasl_initial_response,
     write_sasl_response,
 };
-pub use copy::{write_copy_data, write_copy_done, write_copy_fail};
+pub use copy::{begin_copy_data, end_copy_data, write_copy_data, write_copy_done, write_copy_fail};
 // Re-export shared copy types for convenience
 pub use super::copy::{CopyData, CopyDone};
 pub use extended::{

@@ -6,6 +6,7 @@
 pub mod action;
 pub mod batch_prepare;
 pub mod connection;
+pub mod copy;
 pub mod extended;
 pub mod pipeline;
 pub mod simple_query;

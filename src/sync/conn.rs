@@ -23,6 +23,7 @@ use crate::protocol::types::TransactionStatus;
 use crate::reported_parameters::ReportedParameters;
 use crate::state::action::{Action, AsyncMessage};
 use crate::state::connection::ConnectionStateMachine;
+use crate::state::copy::{CopyInStateMachine, CopyOutStateMachine};
 use crate::state::extended::{
     BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
 };
@@ -31,6 +32,7 @@ use crate::state::{StateMachine, merge_handler_error};
 use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
+use super::copy::{CopyIn, CopyOut};
 use super::stream::Stream;
 use super::unnamed_portal::UnnamedPortal;
 
@@ -529,6 +531,40 @@ impl Conn {
     {
         let mut handler = crate::handler::ForEachHandler::<T, F>::new(f);
         self.query(sql, &mut handler)
+    }
+
+    pub fn copy_in<F, E>(&mut self, sql: &str, f: F) -> std::result::Result<u64, E>
+    where
+        F: FnOnce(&mut CopyIn<'_>) -> std::result::Result<(), E>,
+        E: From<Error>,
+    {
+        let state_machine = CopyInStateMachine::new(&mut self.buffer_set, sql)?;
+        let mut guard = self.mark_broken_on_drop()?;
+        let mut copy = CopyIn::new(&mut guard, state_machine);
+        let result = match copy.start() {
+            Ok(()) => {
+                let closure_result = f(&mut copy);
+                let finish_result = copy.finish(closure_result.is_ok());
+                merge_handler_error(finish_result, closure_result.err())
+            }
+            Err(error) => Err(error.into()),
+        };
+        std::mem::DropGuard::dismiss(guard);
+        result
+    }
+
+    pub fn copy_out<F, E>(&mut self, sql: &str, f: F) -> std::result::Result<u64, E>
+    where
+        F: FnOnce(&mut CopyOut<'_>) -> std::result::Result<(), E>,
+        E: From<Error>,
+    {
+        let state_machine = CopyOutStateMachine::new(&mut self.buffer_set, sql)?;
+        let mut guard = self.mark_broken_on_drop()?;
+        let mut copy = CopyOut::new(&mut guard, state_machine);
+        let closure_result = f(&mut copy);
+        let finish_result = copy.finish();
+        std::mem::DropGuard::dismiss(guard);
+        merge_handler_error(finish_result, closure_result.err())
     }
 
     /// Close the connection gracefully.
