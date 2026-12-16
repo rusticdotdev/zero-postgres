@@ -237,7 +237,7 @@ fn pipeline_large_results_sync(opts: Opts) -> Result<PipelineResults, Error> {
         for _ in 0..PIPELINE_STATEMENT_COUNT {
             p.exec(PIPELINE_QUERY, (PIPELINE_VALUE_LENGTH as i32,))?;
         }
-        p.sync()?;
+        p.sync();
         let mut values = Vec::with_capacity(PIPELINE_STATEMENT_COUNT);
         for _ in 0..PIPELINE_STATEMENT_COUNT {
             values.push(p.read_collect()?);
@@ -259,7 +259,7 @@ fn pipeline_large_results_tokio(opts: Opts) -> Result<PipelineResults, Error> {
                 for _ in 0..PIPELINE_STATEMENT_COUNT {
                     p.exec(PIPELINE_QUERY, (PIPELINE_VALUE_LENGTH as i32,))?;
                 }
-                p.sync().await?;
+                p.sync();
                 let mut values = Vec::with_capacity(PIPELINE_STATEMENT_COUNT);
                 for _ in 0..PIPELINE_STATEMENT_COUNT {
                     values.push(p.read_collect().await?);
@@ -280,7 +280,7 @@ fn pipeline_large_results_compio(opts: Opts) -> Result<PipelineResults, Error> {
                 for _ in 0..PIPELINE_STATEMENT_COUNT {
                     p.exec(PIPELINE_QUERY, (PIPELINE_VALUE_LENGTH as i32,))?;
                 }
-                p.sync().await?;
+                p.sync();
                 let mut values = Vec::with_capacity(PIPELINE_STATEMENT_COUNT);
                 for _ in 0..PIPELINE_STATEMENT_COUNT {
                     values.push(p.read_collect().await?);

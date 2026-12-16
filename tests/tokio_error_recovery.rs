@@ -193,9 +193,9 @@ async fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() ->
     let (insert, rows) = conn
         .pipeline(async |p| {
             p.exec("INSERT INTO tokio_deferred_child VALUES (1)", ())?;
-            p.sync().await?;
+            p.sync();
             p.exec(&stmt, (5_i32,))?;
-            p.sync().await?;
+            p.sync();
             let insert = p.read_drop().await;
             let rows = p.read_collect::<(i32,)>().await;
             Ok::<_, Error>((insert, rows))
@@ -334,7 +334,7 @@ async fn pipeline_encode_error_keeps_connection_usable() -> Result<(), Error> {
         .pipeline(async |p| {
             let encode = p.exec(&stmt, (i64::MAX,)).map(|_| ());
             p.exec(&stmt, (2_i32,))?;
-            p.sync().await?;
+            p.sync();
             let rows = p.read_collect::<(i32,)>().await?;
             Ok::<_, Error>((encode, rows))
         })

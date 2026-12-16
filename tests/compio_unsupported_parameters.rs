@@ -176,7 +176,7 @@ async fn unsupported_set_in_pipeline_breaks_connection() -> Result<(), Error> {
         .pipeline(async |p| {
             p.exec("SET DateStyle = 'German, DMY'", ())?;
             p.exec("SELECT $1::int", (1_i32,))?;
-            p.sync().await?;
+            p.sync();
             p.read_drop().await?;
             let rows: Vec<(i32,)> = p.read_collect().await?;
             Ok::<_, Error>(rows)

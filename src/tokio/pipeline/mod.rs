@@ -18,7 +18,7 @@
 //!     p.exec(&stmts[0], (false,))?;
 //!     p.exec("SELECT COUNT(*) FROM users", ())?;
 //!
-//!     p.sync().await?;
+//!     p.sync();
 //!
 //!     // Read results in order with different methods
 //!     let active: Vec<(i32, String)> = p.read_collect().await?;
@@ -150,7 +150,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// let (r1, r2) = conn.pipeline(async |p| {
     ///     p.exec(&stmt, (1,))?;
     ///     p.exec("SELECT COUNT(*) FROM users", ())?;
-    ///     p.sync().await?;
+    ///     p.sync();
     ///
     ///     let r1: Vec<(i32, String)> = p.read_collect().await?;
     ///     let r2: Option<(i64,)> = p.read_first().await?;
@@ -219,21 +219,19 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     ///
     /// This forces the server to send all pending responses without establishing
     /// a transaction boundary. Called automatically by read methods when needed.
-    pub async fn flush(&mut self) -> Result<()> {
+    pub fn flush(&mut self) {
         if self.flush_needed {
             write_flush(&mut self.conn.buffer_set.write_buffer);
             self.flush_needed = false;
         }
-        Ok(())
     }
 
     /// Queue a SYNC message to establish a transaction boundary.
     ///
     /// After calling sync, you must read all queued operations in order.
     /// The ReadyForQuery message will be consumed automatically after reading.
-    pub async fn sync(&mut self) -> Result<()> {
+    pub fn sync(&mut self) {
         self.queue_sync();
-        Ok(())
     }
 
     fn queue_sync(&mut self) {
@@ -304,7 +302,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             return Err(Error::InvalidUsage("no queued statement to read".into()));
         }
 
-        self.flush().await?;
+        self.flush();
 
         if let Some(error) = self.drain_pending_syncs().await? {
             return Err(error);

@@ -1068,7 +1068,7 @@ impl Conn {
     ///     p.exec(&stmts[0], (false,))?;
     ///     p.exec("SELECT COUNT(*) FROM users", ())?;
     ///
-    ///     p.sync().await?;
+    ///     p.sync();
     ///
     ///     // Read results in order with different methods
     ///     let active: Vec<(i32, String)> = p.read_collect().await?;

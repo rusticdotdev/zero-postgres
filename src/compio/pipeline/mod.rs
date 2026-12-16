@@ -171,18 +171,16 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     }
 
     /// Queue a FLUSH message to trigger server response.
-    pub async fn flush(&mut self) -> Result<()> {
+    pub fn flush(&mut self) {
         if self.flush_needed {
             write_flush(&mut self.conn.buffer_set.write_buffer);
             self.flush_needed = false;
         }
-        Ok(())
     }
 
     /// Queue a SYNC message to establish a transaction boundary.
-    pub async fn sync(&mut self) -> Result<()> {
+    pub fn sync(&mut self) {
         self.queue_sync();
-        Ok(())
     }
 
     fn queue_sync(&mut self) {
@@ -251,7 +249,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             return Err(Error::InvalidUsage("no queued statement to read".into()));
         }
 
-        self.flush().await?;
+        self.flush();
 
         if let Some(error) = self.drain_pending_syncs().await? {
             return Err(error);

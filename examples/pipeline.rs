@@ -51,8 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.exec(&stmts[0], (false,))?;
             p.exec(&stmts[1], ())?;
 
-            // Send sync to flush all commands
-            p.sync()?;
+            p.sync();
 
             // Read results in the order they were queued
             let active: Vec<(i32, String)> = p.read_collect()?;
@@ -86,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.exec("SELECT name FROM users WHERE id = $1", (1_i32,))?;
             p.exec("SELECT name FROM users WHERE id = $1", (2_i32,))?;
 
-            p.sync()?;
+            p.sync();
 
             let names: Vec<(String,)> = p.read_collect()?;
             let alice: Option<(String,)> = p.read_first()?;
@@ -116,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.exec("SELECT COUNT(*) FROM users WHERE active = $1", (true,))?;
             p.exec(&stmt, (2_i32,))?;
 
-            p.sync()?;
+            p.sync();
 
             let all: Vec<(i32, String)> = p.read_collect()?;
             let active_count: Option<(i64,)> = p.read_first()?;

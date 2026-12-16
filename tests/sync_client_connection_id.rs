@@ -142,7 +142,7 @@ fn foreign_statement_rejected_by_pipeline() -> Result<(), Error> {
         assert!(matches!(p.exec(&stmt_a, ()), Err(Error::InvalidUsage(_))));
         assert_eq!(p.pending_count(), 0);
         p.exec(&stmt_b, ())?;
-        p.sync()?;
+        p.sync();
         p.read_collect::<(i32,)>()
     })?;
     assert_eq!(rows, vec![(2,)]);

@@ -320,7 +320,7 @@ impl Conn {
     /// let (id1, id2) = conn.pipeline(|p| {
     ///     p.exec(&stmt, ("alice",))?;
     ///     p.exec(&stmt, ("bob",))?;
-    ///     p.sync()?;
+    ///     p.sync();
     ///
     ///     let id1: Option<(i32,)> = p.read_first()?;
     ///     let id2: Option<(i32,)> = p.read_first()?;

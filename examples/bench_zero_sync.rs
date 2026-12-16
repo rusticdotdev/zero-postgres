@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )?;
                 }
 
-                p.sync()?;
+                p.sync();
 
                 for _ in chunk {
                     p.read_drop()?;

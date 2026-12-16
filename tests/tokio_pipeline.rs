@@ -36,7 +36,7 @@ async fn pipeline_exec() -> Result<(), Error> {
     let result = conn
         .pipeline(async |p| {
             p.exec("SELECT $1::int as num, $2::text as txt", (42, "hello"))?;
-            p.sync().await?;
+            p.sync();
             let rows: Vec<(i32, String)> = p.read_collect().await?;
             Ok::<_, Error>(rows)
         })
@@ -58,7 +58,7 @@ async fn pipeline_multiple_execs() -> Result<(), Error> {
             p.exec("SELECT $1::int", (2,))?;
             p.exec("SELECT $1::int", (3,))?;
 
-            p.sync().await?;
+            p.sync();
 
             let r1: Vec<(i32,)> = p.read_collect().await?;
             let r2: Vec<(i32,)> = p.read_collect().await?;
@@ -82,7 +82,7 @@ async fn pipeline_no_rows() -> Result<(), Error> {
     let result: Vec<(i32,)> = conn
         .pipeline(async |p| {
             p.exec("SELECT 1 WHERE false", ())?;
-            p.sync().await?;
+            p.sync();
             p.read_collect().await
         })
         .await?;
@@ -99,7 +99,7 @@ async fn pipeline_multiple_rows() -> Result<(), Error> {
     let result: Vec<(i32,)> = conn
         .pipeline(async |p| {
             p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())?;
-            p.sync().await?;
+            p.sync();
             p.read_collect().await
         })
         .await?;
@@ -120,7 +120,7 @@ async fn pipeline_with_prepared() -> Result<(), Error> {
             p.exec(&stmt, (5,))?;
             p.exec(&stmt, (10,))?;
 
-            p.sync().await?;
+            p.sync();
 
             let r1: Vec<(i32,)> = p.read_collect().await?;
             let r2: Vec<(i32,)> = p.read_collect().await?;
@@ -171,7 +171,7 @@ async fn pipeline_sql_error() -> Result<(), Error> {
         .pipeline(async |p| {
             p.exec("SELECT 1/0", ())?;
 
-            p.sync().await?;
+            p.sync();
 
             let result: Result<Vec<(i32,)>, _> = p.read_collect().await;
             assert!(result.is_err());
@@ -201,7 +201,7 @@ async fn pipeline_aborted_state() -> Result<(), Error> {
             p.exec("SELECT 1/0", ())?;
             p.exec("SELECT 2", ())?;
 
-            p.sync().await?;
+            p.sync();
 
             let r1: Vec<(i32,)> = p.read_collect().await?;
             assert_eq!(r1, vec![(1,)]);
@@ -246,7 +246,7 @@ async fn pipeline_insert() -> Result<(), Error> {
             (2, "bob"),
         )?;
 
-        p.sync().await?;
+        p.sync();
 
         p.read_drop().await?;
         p.read_drop().await?;
@@ -287,7 +287,7 @@ async fn pipeline_insert_returning() -> Result<(), Error> {
                 ("bob",),
             )?;
 
-            p.sync().await?;
+            p.sync();
 
             let r1: Vec<(i32,)> = p.read_collect().await?;
             let r2: Vec<(i32,)> = p.read_collect().await?;
@@ -308,7 +308,7 @@ async fn pipeline_empty() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
     conn.pipeline(async |p| {
-        p.sync().await?;
+        p.sync();
         Ok::<_, Error>(())
     })
     .await?;
@@ -329,7 +329,7 @@ async fn pipeline_pending_count() -> Result<(), Error> {
         p.exec("SELECT 2", ())?;
         assert_eq!(p.pending_count(), 2);
 
-        p.sync().await?;
+        p.sync();
 
         let _: Vec<(i32,)> = p.read_collect().await?;
         assert_eq!(p.pending_count(), 1);
@@ -351,7 +351,7 @@ async fn pipeline_read_first() -> Result<(), Error> {
     let result = conn
         .pipeline(async |p| {
             p.exec("SELECT 42::int", ())?;
-            p.sync().await?;
+            p.sync();
             p.read_first::<(i32,)>().await
         })
         .await?;
@@ -368,7 +368,7 @@ async fn pipeline_read_first_empty() -> Result<(), Error> {
     let result = conn
         .pipeline(async |p| {
             p.exec("SELECT 1 WHERE false", ())?;
-            p.sync().await?;
+            p.sync();
             p.read_first::<(i32,)>().await
         })
         .await?;
@@ -533,7 +533,7 @@ async fn pipeline_explicit_flush() -> Result<(), Error> {
             p.exec("SELECT $1::int", (1,))?;
             p.exec("SELECT $1::int", (2,))?;
 
-            p.flush().await?;
+            p.flush();
 
             let r1: Vec<(i32,)> = p.read_collect().await?;
             let r2: Vec<(i32,)> = p.read_collect().await?;
@@ -590,7 +590,7 @@ async fn pipeline_continue_after_error_batch() -> Result<(), Error> {
             let result3: Result<Vec<(i32,)>, _> = p.read_collect().await;
             result3.unwrap_err();
 
-            p.sync().await?;
+            p.sync();
             p.exec("SELECT $1::int", (4,))?;
             p.exec("SELECT $1::int", (5,))?;
 
@@ -698,7 +698,7 @@ async fn pipeline_read_handler_panic_marks_connection_broken() -> Result<(), Err
 
     let panicked = catch_unwind(conn.pipeline(async |p| {
         p.exec("SELECT generate_series(1, 3)", ())?;
-        p.flush().await?;
+        p.flush();
         p.read(&mut PanicHandler).await
     }))
     .await;
@@ -728,12 +728,12 @@ async fn pipeline_cleanup_sends_sync_for_flushed_statements() -> Result<(), Erro
 
     conn.pipeline(async |p| {
         p.exec("SELECT 1", ())?;
-        p.sync().await?;
+        p.sync();
         p.exec(
             "INSERT INTO _pipeline_cleanup_sync_test_async VALUES (1)",
             (),
         )?;
-        p.flush().await?;
+        p.flush();
         Ok::<_, Error>(())
     })
     .await?;
@@ -761,7 +761,7 @@ async fn pipeline_cleanup_after_unread_failed_statement_with_sync() -> Result<()
         conn.pipeline(async |p| {
             p.exec("SELECT 1/0", ())?;
             p.exec("SELECT 2", ())?;
-            p.sync().await?;
+            p.sync();
             Ok::<_, Error>(())
         }),
     )
@@ -805,7 +805,7 @@ async fn pipeline_sync_before_any_statement() -> Result<(), Error> {
 
     let rows = conn
         .pipeline(async |p| {
-            p.sync().await?;
+            p.sync();
             p.exec("SELECT 5", ())?;
             p.read_collect::<(i32,)>().await
         })
@@ -815,10 +815,10 @@ async fn pipeline_sync_before_any_statement() -> Result<(), Error> {
     assert!(!conn.is_broken());
     let rows = conn
         .pipeline(async |p| {
-            p.sync().await?;
-            p.sync().await?;
+            p.sync();
+            p.sync();
             p.exec("SELECT 6", ())?;
-            p.sync().await?;
+            p.sync();
             p.read_collect::<(i32,)>().await
         })
         .await?;
@@ -835,10 +835,10 @@ async fn pipeline_failed_statement_read_after_flush() -> Result<(), Error> {
         Duration::from_secs(5),
         conn.pipeline(async |p| {
             p.exec("SELECT 1/0", ())?;
-            p.flush().await?;
+            p.flush();
             let failed = p.read_drop().await;
             let aborted_after_error = p.is_aborted();
-            p.sync().await?;
+            p.sync();
             p.exec("SELECT 6", ())?;
             let rows = p.read_collect::<(i32,)>().await?;
             Ok::<_, Error>((failed, aborted_after_error, rows, p.is_aborted()))
@@ -890,7 +890,7 @@ async fn pipeline_read_calls_result_start_like_exec() -> Result<(), Error> {
                 (),
             )?;
             p.exec(&insert, (3_i32,))?;
-            p.sync().await?;
+            p.sync();
             let mut counts: [CallCounts; 4] = Default::default();
             for count in &mut counts {
                 p.read(count).await?;
@@ -924,7 +924,7 @@ async fn pipeline_unfinished_closure_marks_connection_broken() -> Result<(), Err
         Duration::from_millis(100),
         conn.pipeline(async |p| {
             p.exec("SELECT 1", ())?;
-            p.flush().await?;
+            p.flush();
             p.read_drop().await?;
             tokio::time::sleep(Duration::from_secs(10)).await;
             Ok::<_, Error>(())
@@ -983,7 +983,7 @@ async fn pipeline_sync_commits_before_later_failure() -> Result<(), Error> {
                 (),
             )?;
             p.read_drop().await?;
-            p.sync().await?;
+            p.sync();
             p.exec("SELECT 1/0", ())?;
             Ok::<_, Error>(p.read_drop().await)
         })
@@ -1013,7 +1013,7 @@ async fn pipeline_stays_aborted_until_sync() -> Result<(), Error> {
             p.exec("SELECT 1", ())?;
             let skipped = p.read_collect::<(i32,)>().await;
             let aborted_before_sync = p.is_aborted();
-            p.sync().await?;
+            p.sync();
             p.exec("SELECT 2", ())?;
             let rows = p.read_collect::<(i32,)>().await?;
             Ok::<_, Error>((failed, skipped, aborted_before_sync, rows, p.is_aborted()))
@@ -1049,7 +1049,7 @@ async fn pipeline_sync_with_results_larger_than_socket_buffers() -> Result<(), E
             for _ in 0..STATEMENT_COUNT {
                 p.exec("SELECT repeat('x', $1::int)", (VALUE_LENGTH as i32,))?;
             }
-            p.sync().await?;
+            p.sync();
             let mut values = Vec::with_capacity(STATEMENT_COUNT);
             for _ in 0..STATEMENT_COUNT {
                 let rows: Vec<(String,)> = p.read_collect().await?;
@@ -1088,7 +1088,7 @@ async fn pipeline_sync_with_requests_larger_than_socket_buffers() -> Result<(), 
                     (id as i32, &payload),
                 )?;
             }
-            p.sync().await?;
+            p.sync();
             for _ in 0..STATEMENT_COUNT {
                 p.read_drop().await?;
             }

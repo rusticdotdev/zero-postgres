@@ -16,8 +16,7 @@ let (active_users, count) = conn.pipeline(|p| {
     p.exec(&stmts[0], (true,))?;
     p.exec(&stmts[1], ())?;
 
-    // Sync sends all queued operations
-    p.sync()?;
+    p.sync();
 
     // Read results in order
     let active_users: Vec<(i32, String)> = p.read_collect()?;

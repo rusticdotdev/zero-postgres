@@ -169,7 +169,7 @@ fn unsupported_set_in_pipeline_breaks_connection() -> Result<(), Error> {
     let result = conn.pipeline(|p| {
         p.exec("SET DateStyle = 'German, DMY'", ())?;
         p.exec("SELECT $1::int", (1_i32,))?;
-        p.sync()?;
+        p.sync();
         p.read_drop()?;
         let rows: Vec<(i32,)> = p.read_collect()?;
         Ok::<_, Error>(rows)

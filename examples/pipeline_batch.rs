@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p.exec(&insert_stmt, (*name, *price, *qty))?;
             }
 
-            p.sync()?;
+            p.sync();
 
             // Read all insert results
             let mut ids = Vec::new();
@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p.exec(&update_stmt, (1.10, id))?;
             }
 
-            p.sync()?;
+            p.sync();
 
             let mut updated = 0;
             for _ in 1..=50 {
@@ -129,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p.exec(&stmts[2], (100, 2))?;
             p.exec(&stmts[3], ())?;
 
-            p.sync()?;
+            p.sync();
 
             // Read results
             let id1: Option<(i32,)> = p.read_first()?;
@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 p.exec(&insert_stmt, (name, i as f64 * 1.99, i))?;
             }
 
-            p.sync()?;
+            p.sync();
             for _ in 1..=50 {
                 p.read_drop()?;
             }
