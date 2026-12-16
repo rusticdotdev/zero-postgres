@@ -55,6 +55,14 @@ impl FromWireValue<'_> for Vec<u8> {
         .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],

@@ -370,12 +370,13 @@ fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     Ok(range)
 }
 
-fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
+fn take_bound_from_text<'text, Target: ?Sized, T>(
     included: bool,
     oid: Oid,
     element_oid: Oid,
-    unread: &mut &'a [u8],
+    unread: &mut &'text [u8],
     context: &ConnContext,
+    decode_bound: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
 ) -> Result<Bound<T>, ValueDecodeError> {
     let value = if let Some(quoted) = unread.strip_prefix(b"\"") {
         let (value, rest) = memchr::memchr(b'"', quoted)
@@ -400,7 +401,7 @@ fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
         }
         value
     };
-    let value = T::from_text(element_oid, value, context)?;
+    let value = decode_bound(element_oid, value, context)?;
     Ok(if included {
         Bound::Included(value)
     } else {
@@ -408,10 +409,11 @@ fn take_bound_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
     })
 }
 
-fn range_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
+fn range_from_text<'text, Target: ?Sized, T>(
     oid: Oid,
-    text: &'a [u8],
+    text: &'text [u8],
     context: &ConnContext,
+    decode_bound: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
 ) -> Result<PgRange<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<Target>(oid, message);
     let element_oid = element_oid_of_range(oid)
@@ -428,13 +430,25 @@ fn range_from_text<'a, Target: ?Sized, T: FromWireValue<'a>>(
         _ => return Err(malformed("range has no enclosing brackets")),
     };
     let mut unread = between_brackets;
-    let lower =
-        take_bound_from_text::<Target, T>(lower_included, oid, element_oid, &mut unread, context)?;
+    let lower = take_bound_from_text::<Target, T>(
+        lower_included,
+        oid,
+        element_oid,
+        &mut unread,
+        context,
+        &decode_bound,
+    )?;
     unread = unread
         .strip_prefix(b",")
         .ok_or_else(|| malformed("range has no comma between bounds"))?;
-    let upper =
-        take_bound_from_text::<Target, T>(upper_included, oid, element_oid, &mut unread, context)?;
+    let upper = take_bound_from_text::<Target, T>(
+        upper_included,
+        oid,
+        element_oid,
+        &mut unread,
+        context,
+        &decode_bound,
+    )?;
     if !unread.is_empty() {
         return Err(malformed("range has more than two bounds"));
     }
@@ -447,7 +461,15 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgRange<T> {
         bytes: &'a [u8],
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        range_from_text::<Self, T>(oid, bytes, context)
+        range_from_text::<Self, T>(oid, bytes, context, T::from_text)
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        range_from_text::<Self, T>(oid, bytes, context, T::from_unescaped_text)
     }
 
     fn from_binary(
@@ -467,8 +489,27 @@ macro_rules! impl_range_decode {
                 bytes: &'a [u8],
                 context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
-                Self::try_from(range_from_text::<Self, T>(oid, bytes, context)?)
-                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
+                Self::try_from(range_from_text::<Self, T>(
+                    oid,
+                    bytes,
+                    context,
+                    T::from_text,
+                )?)
+                .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
+            }
+
+            fn from_unescaped_text(
+                oid: Oid,
+                bytes: &[u8],
+                context: &ConnContext,
+            ) -> Result<Self, ValueDecodeError> {
+                Self::try_from(range_from_text::<Self, T>(
+                    oid,
+                    bytes,
+                    context,
+                    T::from_unescaped_text,
+                )?)
+                .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }
 
             fn from_binary(

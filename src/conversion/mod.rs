@@ -79,6 +79,17 @@ pub trait FromWireValue<'a>: Sized {
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError>;
 
+    fn from_unescaped_text(
+        oid: Oid,
+        _bytes: &[u8],
+        _context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Err(ValueDecodeError::malformed::<Self>(
+            oid,
+            "array element with an escaped character is not supported",
+        ))
+    }
+
     /// Decode from binary format bytes.
     ///
     /// Binary format uses PostgreSQL's internal representation. Integers are
@@ -155,6 +166,14 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for Option<T> {
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         T::from_text(oid, bytes, context).map(Some)
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        T::from_unescaped_text(oid, bytes, context).map(Some)
     }
 
     fn from_binary(

@@ -95,6 +95,14 @@ impl FromWireValue<'_> for Interval {
         ))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -151,6 +159,14 @@ impl FromWireValue<'_> for SystemTime {
         let usecs = parse_timestamptz_usecs(bytes)
             .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
         Self::from_binary(oid, &usecs.to_be_bytes(), context)
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
@@ -227,6 +243,14 @@ impl FromWireValue<'_> for Duration {
             oid,
             ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
         ))
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

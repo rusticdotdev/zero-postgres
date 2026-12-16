@@ -89,6 +89,14 @@ impl FromWireValue<'_> for String {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],

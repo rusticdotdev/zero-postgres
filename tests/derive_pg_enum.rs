@@ -753,6 +753,27 @@ fn array_of_enum_round_trip() -> TestResult {
 }
 
 #[test]
+fn array_of_enum_decodes_escaped_text() -> TestResult {
+    let context = mood_context();
+    let array = <PgArray<Option<Mood>>>::from_text(
+        MOOD_ARRAY_OID,
+        br#"{"\Happy",Sad,NULL,"O\k"}"#,
+        &context,
+    )?;
+    assert_eq!(
+        array.elements(),
+        &[Some(Mood::Happy), Some(Mood::Sad), None, Some(Mood::Ok)]
+    );
+
+    let result = <PgArray<Mood>>::from_text(MOOD_ARRAY_OID, br#"{"Ha\"ppy"}"#, &context);
+    assert!(
+        matches!(&result, Err(ValueDecodeError { oid: MOOD_OID, reason: ConversionReason::Malformed(message), .. }) if message.starts_with("unknown label")),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn non_strict_decodes_any_oid_with_any_registry() -> TestResult {
     let empty = ConnContext::default();
     let mood = mood_context();

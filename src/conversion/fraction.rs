@@ -83,6 +83,14 @@ where
         reduced_fraction(oid, sign, numerator, power_of_ten(scale))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],

@@ -38,6 +38,14 @@ impl FromWireValue<'_> for Date {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid date"))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -91,6 +99,14 @@ impl FromWireValue<'_> for Time {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
         Time::strptime("%H:%M:%S%.f", s)
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid time"))
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
@@ -149,6 +165,14 @@ impl FromWireValue<'_> for DateTime {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
         DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", s)
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
@@ -210,6 +234,14 @@ impl FromWireValue<'_> for Timestamp {
         Self::from_binary(oid, &usecs.to_be_bytes(), context)
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -267,6 +299,14 @@ impl FromWireValue<'_> for ZonedDateTime {
         Timestamp::from_text(oid, bytes, context)
             .map(|timestamp| timestamp.to_zoned_datetime(TimeZone::UTC))
             .map_err(|error| ValueDecodeError::new::<Self>(oid, error.reason))
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
@@ -350,6 +390,14 @@ impl FromWireValue<'_> for Span {
         ))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -414,6 +462,14 @@ impl FromWireValue<'_> for SignedDuration {
             oid,
             ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
         ))
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

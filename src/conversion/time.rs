@@ -24,6 +24,14 @@ impl FromWireValue<'_> for time::Date {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid date"))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -99,6 +107,14 @@ impl FromWireValue<'_> for time::Time {
             .map_err(|_unhelpful_err| ValueDecodeError::out_of_range::<Self>(oid, TIME_PAST_24)),
             _ => Err(ValueDecodeError::malformed::<Self>(oid, TIME_TEXT_FORMAT)),
         }
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
@@ -185,6 +201,14 @@ impl FromWireValue<'_> for time::PrimitiveDateTime {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
     }
 
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
+    }
+
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -246,6 +270,14 @@ impl FromWireValue<'_> for time::OffsetDateTime {
         let usecs = parse_timestamptz_usecs(bytes)
             .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))?;
         Self::from_binary(oid, &usecs.to_be_bytes(), context)
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
@@ -323,6 +355,14 @@ impl FromWireValue<'_> for time::SignedDuration {
             oid,
             ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
         ))
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

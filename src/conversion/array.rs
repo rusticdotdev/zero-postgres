@@ -313,26 +313,73 @@ fn take_start_indices_from_text(
     Ok((start_indices, start_index_count))
 }
 
-fn take_element_from_text<'a, T: FromWireValue<'a>>(
+fn unescape_quoted_element<'text>(
+    quoted: &'text [u8],
+    first_backslash: usize,
+    unescaped: &mut Vec<u8>,
+) -> Result<&'text [u8], ConversionReason> {
+    unescaped.clear();
+    let mut unread = quoted;
+    let mut run_length = Some(first_backslash);
+    while let Some((run, rest)) = run_length.and_then(|length| unread.split_at_checked(length)) {
+        unescaped.extend_from_slice(run);
+        match rest.split_first() {
+            Some((b'"', after_closing_quote)) => return Ok(after_closing_quote),
+            Some((_backslash, after_backslash)) => unread = after_backslash,
+            None => break,
+        }
+        run_length = unread
+            .get(1..)
+            .and_then(|after_escaped| memchr::memchr2(b'"', b'\\', after_escaped))
+            .map(|position| position + 1);
+    }
+    Err(ConversionReason::Malformed(
+        "array element has no closing quote",
+    ))
+}
+
+#[inline(never)]
+fn take_escaped_element_from_text<'a, 'text, T: FromWireValue<'a>>(
     oid: Oid,
     element_oid: Oid,
-    unread: &mut &'a [u8],
+    quoted: &'text [u8],
+    first_backslash: usize,
+    unread: &mut &'text [u8],
+    unescaped: &mut Vec<u8>,
     context: &ConnContext,
 ) -> Result<T, ValueDecodeError> {
+    *unread = unescape_quoted_element(quoted, first_backslash, unescaped)
+        .map_err(|reason| ValueDecodeError::new::<PgArray<T>>(oid, reason))?;
+    T::from_unescaped_text(element_oid, unescaped, context)
+}
+
+fn take_element_from_text<'a, 'text, T: FromWireValue<'a>>(
+    oid: Oid,
+    element_oid: Oid,
+    unread: &mut &'text [u8],
+    unescaped: &mut Vec<u8>,
+    context: &ConnContext,
+    decode_element: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
+) -> Result<T, ValueDecodeError> {
     if let Some(quoted) = unread.strip_prefix(b"\"") {
-        let (value, rest) = memchr::memchr(b'"', quoted)
-            .and_then(|closing_quote| quoted.split_at_checked(closing_quote))
+        let (value, rest) = memchr::memchr2(b'"', b'\\', quoted)
+            .and_then(|position| quoted.split_at_checked(position))
             .ok_or_else(|| {
                 ValueDecodeError::malformed::<PgArray<T>>(oid, "array element has no closing quote")
             })?;
-        if memchr::memchr(b'\\', value).is_some() {
-            return Err(ValueDecodeError::malformed::<PgArray<T>>(
+        let Some(after_closing_quote) = rest.strip_prefix(b"\"") else {
+            return take_escaped_element_from_text(
                 oid,
-                "array element with an escaped character is not supported",
-            ));
-        }
-        *unread = rest.get(1..).unwrap_or_default();
-        return T::from_text(element_oid, value, context);
+                element_oid,
+                quoted,
+                value.len(),
+                unread,
+                unescaped,
+                context,
+            );
+        };
+        *unread = after_closing_quote;
+        return decode_element(element_oid, value, context);
     }
     let (value, rest) =
         unread.split_at(memchr::memchr2(b',', b'}', unread).unwrap_or(unread.len()));
@@ -340,14 +387,15 @@ fn take_element_from_text<'a, T: FromWireValue<'a>>(
     if value.eq_ignore_ascii_case(b"NULL") {
         T::from_null(element_oid)
     } else {
-        T::from_text(element_oid, value, context)
+        decode_element(element_oid, value, context)
     }
 }
 
-fn array_from_text<'a, T: FromWireValue<'a>>(
+fn array_from_text<'a, 'text, T: FromWireValue<'a>>(
     oid: Oid,
-    text: &'a [u8],
+    text: &'text [u8],
     context: &ConnContext,
+    decode_element: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
 ) -> Result<PgArray<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<PgArray<T>>(oid, message);
     let element_oid = element_oid_of_array(oid)
@@ -362,6 +410,7 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
     let mut shape = [0; MAX_DIMENSIONS];
     let mut axis_length_is_known = [false; MAX_DIMENSIONS];
     let mut item_counts = [0_usize; MAX_DIMENSIONS];
+    let mut unescaped = Vec::new();
     let mut elements = Vec::new();
     loop {
         match unread.split_first() {
@@ -406,7 +455,9 @@ fn array_from_text<'a, T: FromWireValue<'a>>(
                     oid,
                     element_oid,
                     &mut unread,
+                    &mut unescaped,
                     context,
+                    &decode_element,
                 )?);
             }
             None => return Err(malformed("array has no closing }")),
@@ -447,7 +498,15 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgArray<T> {
         bytes: &'a [u8],
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        array_from_text(oid, bytes, context)
+        array_from_text(oid, bytes, context, T::from_text)
+    }
+
+    fn from_unescaped_text(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        array_from_text(oid, bytes, context, T::from_unescaped_text)
     }
 
     fn from_binary(

@@ -535,6 +535,16 @@ fn expand_pg_enum(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> 
                 )
             }
 
+            fn from_unescaped_text(
+                __oid: ::zero_postgres::protocol::types::Oid,
+                __bytes: &[u8],
+                __context: &::zero_postgres::conversion::ConnContext,
+            ) -> ::core::result::Result<Self, ::zero_postgres::ValueDecodeError> {
+                <Self as ::zero_postgres::conversion::FromWireValue<'_>>::from_text(
+                    __oid, __bytes, __context,
+                )
+            }
+
             fn from_binary(
                 __oid: ::zero_postgres::protocol::types::Oid,
                 __bytes: &[u8],
