@@ -18,7 +18,7 @@ fn run(mut opts: Opts) -> Result<()> {
     let registry2: TypeRegistry = conn.load_types(&["vector"])?;
 
     opts.type_registry = Arc::new(registry1);
-    let pool = Pool::new(opts);
+    let pool = Pool::new(opts)?;
     run_app(pool);
     Ok(())
 }

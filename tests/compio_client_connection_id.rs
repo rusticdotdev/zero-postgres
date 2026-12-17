@@ -268,7 +268,7 @@ async fn pool_check_in_invalidates_statement() -> Result<(), Error> {
     let mut opts = test_opts()?;
     opts.pool_max_concurrency = Some(1);
     opts.pool_max_idle_conn = 1;
-    let pool = Pool::new(opts);
+    let pool = Pool::new(opts)?;
 
     let mut conn = pool.get().await?;
     let connection_id = conn.connection_id();

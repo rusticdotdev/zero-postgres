@@ -19,7 +19,7 @@ fn test_opts() -> Result<Opts, Error> {
 async fn pool_max_concurrency() -> Result<(), Error> {
     let mut opts = test_opts()?;
     opts.pool_max_concurrency = Some(1);
-    let pool = Pool::new(opts);
+    let pool = Pool::new(opts)?;
 
     let mut first = pool.get().await?;
     let acquired = Rc::new(Cell::new(false));
@@ -46,9 +46,17 @@ async fn pool_max_concurrency() -> Result<(), Error> {
 #[test]
 fn pool_drop_outside_runtime() -> Result<(), Error> {
     let runtime = compio::runtime::Runtime::new()?;
-    let pool = Pool::new(test_opts()?);
+    let pool = Pool::new(test_opts()?)?;
     let conn = runtime.block_on(pool.get())?;
     // Must not panic even though no runtime is current here.
     drop(conn);
+    Ok(())
+}
+
+#[test]
+fn zero_max_concurrency_is_rejected() -> Result<(), Error> {
+    let mut opts = test_opts()?;
+    opts.pool_max_concurrency = Some(0);
+    assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
     Ok(())
 }

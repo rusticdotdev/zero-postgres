@@ -9,5 +9,5 @@ Use `Opts.password_fn` or `Opts.oauth_bearer_token_fn` so that new connections g
 
 ```rust
 opts.password_fn = Some(Arc::new(|| Ok(current_token())));
-let pool = Pool::new(opts);
+let pool = Pool::new(opts)?;
 ```

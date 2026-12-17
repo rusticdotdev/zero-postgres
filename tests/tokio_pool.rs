@@ -18,9 +18,16 @@ fn pool_drop_outside_runtime() -> Result<(), Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let pool = Arc::new(Pool::new(test_opts()?));
+    let pool = Arc::new(Pool::new(test_opts()?)?);
     let conn = runtime.block_on(pool.get())?;
     // Must not panic even though no runtime is current here.
     drop(conn);
     Ok(())
+}
+
+#[test]
+fn zero_max_concurrency_is_rejected() {
+    let mut opts = test_opts().unwrap();
+    opts.pool_max_concurrency = Some(0);
+    assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
 }

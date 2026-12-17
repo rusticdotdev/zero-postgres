@@ -2,7 +2,7 @@ use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::opts::Opts;
 
 use super::Conn;
@@ -16,16 +16,22 @@ pub struct Pool {
 }
 
 impl Pool {
-    pub fn new(opts: Opts) -> Self {
-        let semaphore = opts
-            .pool_max_concurrency
-            .map(|n| Arc::new(Semaphore::new(n)));
-        Self {
+    pub fn new(opts: Opts) -> Result<Self> {
+        let semaphore = match opts.pool_max_concurrency {
+            Some(0) => {
+                return Err(Error::InvalidOpts(
+                    "pool_max_concurrency must be greater than 0".into(),
+                ));
+            }
+            Some(n) => Some(Arc::new(Semaphore::new(n))),
+            None => None,
+        };
+        Ok(Self {
             conns: Mutex::new(Vec::new()),
             max_idle: opts.pool_max_idle_conn,
             opts,
             semaphore,
-        }
+        })
     }
 
     pub fn get(self: &Arc<Self>) -> Result<PooledConn> {

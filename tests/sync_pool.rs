@@ -19,7 +19,7 @@ fn test_opts() -> Result<Opts, Error> {
 fn max_concurrency_limits_checked_out_conns() {
     let mut opts = test_opts().unwrap();
     opts.pool_max_concurrency = Some(2);
-    let pool = Arc::new(Pool::new(opts));
+    let pool = Arc::new(Pool::new(opts).unwrap());
     let active = AtomicUsize::new(0);
     thread::scope(|scope| {
         for _ in 0..8 {
@@ -41,8 +41,15 @@ fn failed_connect_releases_permit() {
     let mut opts = test_opts().unwrap();
     opts.port = 1;
     opts.pool_max_concurrency = Some(1);
-    let pool = Arc::new(Pool::new(opts));
+    let pool = Arc::new(Pool::new(opts).unwrap());
     // With a leaked permit, the second call would block forever.
     assert!(pool.get().is_err());
     assert!(pool.get().is_err());
+}
+
+#[test]
+fn zero_max_concurrency_is_rejected() {
+    let mut opts = test_opts().unwrap();
+    opts.pool_max_concurrency = Some(0);
+    assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
 }
