@@ -63,7 +63,6 @@ memchr = "2"
 simdutf8 = "0.1"
 url = "2"
 percent-encoding = "2"
-crossbeam-queue = "0.3"
 socket2 = { version = "0.6", features = ["all"] }
 rustix = { version = "1", default-features = false, features = ["event", "std"], optional = true }
 uuid = { version = "1", optional = true }

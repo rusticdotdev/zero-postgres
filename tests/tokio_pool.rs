@@ -31,3 +31,19 @@ fn zero_max_concurrency_is_rejected() {
     opts.pool_max_concurrency = Some(0);
     assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
 }
+
+#[tokio::test]
+async fn zero_max_idle_keeps_no_conns() {
+    let mut opts = test_opts().unwrap();
+    opts.pool_max_idle_conn = 0;
+    opts.pool_max_concurrency = Some(1);
+    let pool = Arc::new(Pool::new(opts).unwrap());
+
+    let first = pool.get().await.unwrap();
+    let first_id = first.connection_id();
+    drop(first);
+
+    // The only permit is released after check-in, so this waits for it.
+    let second = pool.get().await.unwrap();
+    assert_ne!(second.connection_id(), first_id);
+}

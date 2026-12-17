@@ -2980,7 +2980,6 @@ dependencies = [
  "bigdecimal",
  "bitvec",
  "compio",
- "crossbeam-queue",
  "derive_more",
  "diesel",
  "fraction",

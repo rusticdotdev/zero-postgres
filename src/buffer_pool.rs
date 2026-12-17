@@ -2,9 +2,7 @@
 
 use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, LazyLock};
-
-use crossbeam_queue::ArrayQueue;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use crate::BufferSet;
 
@@ -52,9 +50,11 @@ impl Drop for PooledBufferSet {
 }
 
 /// Buffer pool for reusing `BufferSet` instances across connections.
-#[derive(Debug)]
+#[derive(derive_more::Debug)]
 pub struct BufferPool {
-    buffer_sets: ArrayQueue<BufferSet>,
+    #[debug("..")]
+    buffer_sets: Mutex<Vec<BufferSet>>,
+    capacity: usize,
     /// When a buffer is returned to the pool, calls `Vec::shrink_to(soft_buffer_cap)`
     pub soft_buffer_cap: Option<usize>,
 }
@@ -63,15 +63,20 @@ impl BufferPool {
     /// Create a new buffer pool with the given capacity.
     pub fn new(capacity: usize) -> Self {
         Self {
-            buffer_sets: ArrayQueue::new(capacity),
+            buffer_sets: Mutex::new(Vec::with_capacity(capacity)),
+            capacity,
             soft_buffer_cap: None,
         }
     }
 
     /// Get a buffer set from the pool, or create a new one if empty.
     pub fn get_buffer_set(self: &Arc<Self>) -> PooledBufferSet {
-        let buffer_set = self.buffer_sets.pop().unwrap_or_default();
-        PooledBufferSet::new(Arc::clone(self), buffer_set)
+        let pooled = self
+            .buffer_sets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        PooledBufferSet::new(Arc::clone(self), pooled.unwrap_or_default())
     }
 
     /// Return a buffer set to the pool.
@@ -89,12 +94,33 @@ impl BufferPool {
         }
 
         // Ignore if pool is full
-        let _ = self.buffer_sets.push(buffer_set);
+        let mut buffer_sets = self
+            .buffer_sets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if buffer_sets.len() < self.capacity {
+            buffer_sets.push(buffer_set);
+        }
     }
 }
 
 impl Default for BufferPool {
     fn default() -> Self {
         Self::new(POOL_CAPACITY)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_at_most_capacity_buffer_sets() {
+        for capacity in [0, 1, 2] {
+            let pool = Arc::new(BufferPool::new(capacity));
+            let taken = [(); 3].map(|()| pool.get_buffer_set());
+            drop(taken);
+            assert_eq!(pool.buffer_sets.lock().unwrap().len(), capacity);
+        }
     }
 }
