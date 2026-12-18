@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.14.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.13.0...v0.14.0) - 2026-12-18
+
+### <!-- 0 -->New features
+- [**breaking**] retry connecting with backoff in the sync Pool::get
+- [**breaking**] ping at most two idle connections and retry connecting in Pool::get
+- [**breaking**] return Error::Timeout when a client timeout elapses
+- [**breaking**] return an error from Pool::new when pool_max_concurrency is 0
+- add copy_in and copy_out
+- support ?socket= in the connection string
+
+### <!-- 1 -->Bug fixes
+- stop retrying in the sync Pool::get after client_timeout.pool_get
+- accept zero capacity in the tokio Pool and BufferPool
+- decode text-format array elements with backslash escapes
+
+### <!-- 9 -->Other
+- [**breaking**] refactor!: make Pipeline::sync and Pipeline::flush plain functions
+
 ## [v0.13.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.12.0...v0.13.0) - 2026-12-15
 
 ### Important Changes
