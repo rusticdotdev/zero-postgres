@@ -1,6 +1,7 @@
 //! Tests for the tokio connection pool
 
 #![cfg(feature = "tokio")]
+#![allow(clippy::panic_in_result_fn)]
 
 use std::sync::Arc;
 
@@ -46,4 +47,33 @@ async fn zero_max_idle_keeps_no_conns() {
     // The only permit is released after check-in, so this waits for it.
     let second = pool.get().await.unwrap();
     assert_ne!(second.connection_id(), first_id);
+}
+
+#[tokio::test]
+async fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
+    let pool = Arc::new(Pool::new(test_opts()?)?);
+    let mut checked_out = Vec::new();
+    let mut backend_ids = Vec::new();
+    for _ in 0..3 {
+        let mut conn = pool.get().await?;
+        let backend_id: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()").await?;
+        backend_ids.extend(backend_id);
+        checked_out.push(conn);
+    }
+    drop(checked_out);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let mut killer = zero_postgres::tokio::Conn::new(test_opts()?).await?;
+    for backend_id in &backend_ids {
+        killer
+            .exec_drop("SELECT pg_terminate_backend($1, 5000)", backend_id)
+            .await?;
+    }
+
+    for _ in 0..2 {
+        let mut conn = pool.get().await?;
+        let row: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()").await?;
+        assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
+    }
+    Ok(())
 }

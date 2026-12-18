@@ -1,6 +1,7 @@
 //! Tests for the sync connection pool
 
 #![cfg(feature = "sync")]
+#![allow(clippy::panic_in_result_fn)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,4 +53,30 @@ fn zero_max_concurrency_is_rejected() {
     let mut opts = test_opts().unwrap();
     opts.pool_max_concurrency = Some(0);
     assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
+}
+
+#[test]
+fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
+    let pool = Arc::new(Pool::new(test_opts()?)?);
+    let mut checked_out = Vec::new();
+    let mut backend_ids = Vec::new();
+    for _ in 0..3 {
+        let mut conn = pool.get()?;
+        let backend_id: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()")?;
+        backend_ids.extend(backend_id);
+        checked_out.push(conn);
+    }
+    drop(checked_out);
+
+    let mut killer = zero_postgres::sync::Conn::new(test_opts()?)?;
+    for backend_id in &backend_ids {
+        killer.exec_drop("SELECT pg_terminate_backend($1, 5000)", backend_id)?;
+    }
+
+    for _ in 0..2 {
+        let mut conn = pool.get()?;
+        let row: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()")?;
+        assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
+    }
+    Ok(())
 }

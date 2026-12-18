@@ -54,6 +54,7 @@ pub struct ClientTimeout {
     pub tcp_keepalive_idle_secs: u32,
     pub tcp_keepalive_interval_secs: u32,
     pub tcp_keepalive_count: u32,
+    pub pool_get: Option<Duration>,
 }
 
 impl Default for ClientTimeout {
@@ -64,6 +65,7 @@ impl Default for ClientTimeout {
             tcp_keepalive_idle_secs: 1,
             tcp_keepalive_interval_secs: 1,
             tcp_keepalive_count: 5,
+            pool_get: Some(Duration::from_secs(30)),
         }
     }
 }
@@ -341,6 +343,9 @@ impl TryFrom<&Url> for Opts {
                 }
                 "client_timeout.query" => {
                     opts.client_timeout.query = parse_seconds(&key, &value)?;
+                }
+                "client_timeout.pool_get" => {
+                    opts.client_timeout.pool_get = parse_seconds(&key, &value)?;
                 }
                 "client_timeout.tcp_keepalive_idle_secs" => {
                     opts.client_timeout.tcp_keepalive_idle_secs = parse_positive(&key, &value)?;

@@ -3,6 +3,8 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -276,11 +278,156 @@ async fn compio_query_timeout_is_per_request() -> TestResult {
     server.join_on_compio().await
 }
 
+// ─── Pool Get Timeout ─────────────────────────────────────────────────────────
+
+const POOL_GET_TIMEOUT: Duration = Duration::from_millis(500);
+const MIN_CONNECT_ATTEMPTS: usize = 3;
+const PERMANENT_ERROR_BOUND: Duration = Duration::from_millis(50);
+
+struct ClosingServer {
+    port: u16,
+    accepted: Arc<AtomicUsize>,
+}
+
+impl ClosingServer {
+    fn spawn() -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&accepted);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        Ok(Self { port, accepted })
+    }
+
+    fn opts(&self) -> Opts {
+        Opts {
+            host: "127.0.0.1".into(),
+            port: self.port,
+            user: "u".into(),
+            client_timeout: ClientTimeout {
+                pool_get: Some(POOL_GET_TIMEOUT),
+                ..ClientTimeout::default()
+            },
+            ..Opts::default()
+        }
+    }
+
+    fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+}
+
+fn invalid_opts() -> Opts {
+    Opts {
+        host: String::new(),
+        user: "u".into(),
+        client_timeout: ClientTimeout {
+            pool_get: None,
+            ..ClientTimeout::default()
+        },
+        ..Opts::default()
+    }
+}
+
+fn assert_retried_until_deadline<T>(result: Result<T, Error>, elapsed: Duration, attempts: usize) {
+    assert_timed_out(result, elapsed, POOL_GET_TIMEOUT);
+    assert!(
+        attempts >= MIN_CONNECT_ATTEMPTS,
+        "only {attempts} connect attempts"
+    );
+}
+
+fn assert_failed_immediately<T>(result: Result<T, Error>, elapsed: Duration) {
+    let error = result.err();
+    assert!(
+        matches!(&error, Some(Error::InvalidOpts(_))),
+        "expected Error::InvalidOpts, got {error:?}"
+    );
+    assert!(
+        elapsed < PERMANENT_ERROR_BOUND,
+        "permanent error was retried: {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn tokio_pool_get_retries_until_deadline() -> TestResult {
+    let server = ClosingServer::spawn()?;
+    let pool = Arc::new(zero_postgres::tokio::Pool::new(server.opts())?);
+    let started = Instant::now();
+    let result = pool.get().await;
+    assert_retried_until_deadline(result, started.elapsed(), server.accepted());
+    Ok(())
+}
+
+#[compio::test]
+async fn compio_pool_get_retries_until_deadline() -> TestResult {
+    let server = ClosingServer::spawn()?;
+    let pool = zero_postgres::compio::Pool::new(server.opts())?;
+    let started = Instant::now();
+    let result = pool.get().await;
+    assert_retried_until_deadline(result, started.elapsed(), server.accepted());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tokio_pool_get_does_not_retry_invalid_opts() -> TestResult {
+    let pool = Arc::new(zero_postgres::tokio::Pool::new(invalid_opts())?);
+    let started = Instant::now();
+    let result = pool.get().await;
+    assert_failed_immediately(result, started.elapsed());
+    Ok(())
+}
+
+#[compio::test]
+async fn compio_pool_get_does_not_retry_invalid_opts() -> TestResult {
+    let pool = zero_postgres::compio::Pool::new(invalid_opts())?;
+    let started = Instant::now();
+    let result = pool.get().await;
+    assert_failed_immediately(result, started.elapsed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tokio_pool_get_times_out_waiting_for_permit() -> TestResult {
+    let server = FakeServer::unresponsive_after_startup()?;
+    let mut opts = server.opts();
+    opts.pool_max_concurrency = Some(1);
+    opts.client_timeout.pool_get = Some(TIMEOUT);
+    let pool = Arc::new(zero_postgres::tokio::Pool::new(opts)?);
+    let held = pool.get().await?;
+    let started = Instant::now();
+    let result = pool.get().await;
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    drop(held);
+    Ok(())
+}
+
+#[compio::test]
+async fn compio_pool_get_times_out_waiting_for_permit() -> TestResult {
+    let server = FakeServer::unresponsive_after_startup()?;
+    let mut opts = server.opts();
+    opts.pool_max_concurrency = Some(1);
+    opts.client_timeout.pool_get = Some(TIMEOUT);
+    let pool = zero_postgres::compio::Pool::new(opts)?;
+    let held = pool.get().await?;
+    let started = Instant::now();
+    let result = pool.get().await;
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    drop(held);
+    Ok(())
+}
+
 // ─── URL Parsing ──────────────────────────────────────────────────────────────
 
-const TIMEOUT_KEYS: [&str; 5] = [
+const TIMEOUT_KEYS: [&str; 6] = [
     "client_timeout.connect",
     "client_timeout.query",
+    "client_timeout.pool_get",
     "client_timeout.tcp_keepalive_idle_secs",
     "client_timeout.tcp_keepalive_interval_secs",
     "client_timeout.tcp_keepalive_count",
@@ -289,13 +436,17 @@ const TIMEOUT_KEYS: [&str; 5] = [
 #[test]
 fn url_parses_timeout_options() -> TestResult {
     let opts = Opts::try_from(
-        "postgres://u@localhost/db?client_timeout.connect=2.5&client_timeout.query=0&client_timeout.tcp_keepalive_idle_secs=30&client_timeout.tcp_keepalive_interval_secs=5&client_timeout.tcp_keepalive_count=3",
+        "postgres://u@localhost/db?client_timeout.connect=2.5&client_timeout.query=0&client_timeout.pool_get=0.5&client_timeout.tcp_keepalive_idle_secs=30&client_timeout.tcp_keepalive_interval_secs=5&client_timeout.tcp_keepalive_count=3",
     )?;
     assert_eq!(
         opts.client_timeout.connect,
         Some(Duration::from_millis(2500))
     );
     assert_eq!(opts.client_timeout.query, None);
+    assert_eq!(
+        opts.client_timeout.pool_get,
+        Some(Duration::from_millis(500))
+    );
     assert_eq!(opts.client_timeout.tcp_keepalive_idle_secs, 30);
     assert_eq!(opts.client_timeout.tcp_keepalive_interval_secs, 5);
     assert_eq!(opts.client_timeout.tcp_keepalive_count, 3);
@@ -312,6 +463,7 @@ fn url_parses_timeout_options() -> TestResult {
 fn assert_default_timeouts(opts: &Opts) {
     assert_eq!(opts.client_timeout.connect, Some(Duration::from_secs(5)));
     assert_eq!(opts.client_timeout.query, Some(Duration::from_secs(5)));
+    assert_eq!(opts.client_timeout.pool_get, Some(Duration::from_secs(30)));
     assert_eq!(opts.client_timeout.tcp_keepalive_idle_secs, 1);
     assert_eq!(opts.client_timeout.tcp_keepalive_interval_secs, 1);
     assert_eq!(opts.client_timeout.tcp_keepalive_count, 5);
@@ -323,6 +475,7 @@ fn default_timeout_options() -> TestResult {
     let client_timeout = ClientTimeout::default();
     assert_eq!(client_timeout.connect, Some(Duration::from_secs(5)));
     assert_eq!(client_timeout.query, Some(Duration::from_secs(5)));
+    assert_eq!(client_timeout.pool_get, Some(Duration::from_secs(30)));
     assert_eq!(client_timeout.tcp_keepalive_idle_secs, 1);
     assert_eq!(client_timeout.tcp_keepalive_interval_secs, 1);
     assert_eq!(client_timeout.tcp_keepalive_count, 5);
@@ -333,10 +486,11 @@ fn default_timeout_options() -> TestResult {
 #[test]
 fn url_last_timeout_option_wins() -> TestResult {
     let opts = Opts::try_from(
-        "postgres://u@localhost/db?client_timeout.connect=1&client_timeout.connect=0&client_timeout.query=0&client_timeout.query=0.25",
+        "postgres://u@localhost/db?client_timeout.connect=1&client_timeout.connect=0&client_timeout.query=0&client_timeout.query=0.25&client_timeout.pool_get=1&client_timeout.pool_get=0",
     )?;
     assert_eq!(opts.client_timeout.connect, None);
     assert_eq!(opts.client_timeout.query, Some(Duration::from_millis(250)));
+    assert_eq!(opts.client_timeout.pool_get, None);
     assert!(opts.params.is_empty(), "{:?}", opts.params);
     Ok(())
 }
@@ -349,6 +503,8 @@ fn url_rejects_invalid_timeout_options() {
         "client_timeout.connect=-1",
         "client_timeout.query=NaN",
         "client_timeout.query=inf",
+        "client_timeout.pool_get=abc",
+        "client_timeout.pool_get=-1",
         "client_timeout.tcp_keepalive_idle_secs=0",
         "client_timeout.tcp_keepalive_interval_secs=0",
         "client_timeout.tcp_keepalive_idle_secs=1.5",

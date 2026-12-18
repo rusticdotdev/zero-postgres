@@ -60,3 +60,32 @@ fn zero_max_concurrency_is_rejected() -> Result<(), Error> {
     assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
     Ok(())
 }
+
+#[compio::test]
+async fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
+    let pool = Pool::new(test_opts()?)?;
+    let mut checked_out = Vec::new();
+    let mut backend_ids = Vec::new();
+    for _ in 0..3 {
+        let mut conn = pool.get().await?;
+        let backend_id: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()").await?;
+        backend_ids.extend(backend_id);
+        checked_out.push(conn);
+    }
+    drop(checked_out);
+    compio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let mut killer = zero_postgres::compio::Conn::new(test_opts()?).await?;
+    for backend_id in &backend_ids {
+        killer
+            .exec_drop("SELECT pg_terminate_backend($1, 5000)", backend_id)
+            .await?;
+    }
+
+    for _ in 0..2 {
+        let mut conn = pool.get().await?;
+        let row: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()").await?;
+        assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
+    }
+    Ok(())
+}

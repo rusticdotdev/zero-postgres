@@ -8,6 +8,8 @@ use crate::opts::Opts;
 use super::Conn;
 use super::semaphore::{Permit, Semaphore};
 
+const MAX_IDLE_PINGS: usize = 2;
+
 pub struct Pool {
     opts: Opts,
     conns: Mutex<Vec<Conn>>,
@@ -36,21 +38,21 @@ impl Pool {
 
     pub fn get(self: &Arc<Self>) -> Result<PooledConn> {
         let permit = self.semaphore.as_ref().map(Semaphore::acquire);
-        let conn = loop {
-            let idle = self
-                .conns
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop();
-            match idle {
-                Some(mut c) => {
-                    if c.ping().is_ok() {
-                        break c;
-                    }
-                    // Connection dead, try next one
+        let conn = 'conn: {
+            for _ in 0..MAX_IDLE_PINGS {
+                let idle = self
+                    .conns
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .pop();
+                let Some(mut conn) = idle else {
+                    break;
+                };
+                if conn.ping().is_ok() {
+                    break 'conn conn;
                 }
-                None => break Conn::new(self.opts.clone())?,
             }
+            Conn::new(self.opts.clone())?
         };
         Ok(PooledConn {
             conn: ManuallyDrop::new(conn),
