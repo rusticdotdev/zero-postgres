@@ -10,7 +10,7 @@
 //! [User Guide](https://elbaro.github.io/zero-postgres/)
 
 // private
-#[cfg(any(feature = "tokio", feature = "compio"))]
+#[cfg(any(feature = "sync", feature = "tokio", feature = "compio"))]
 mod backoff;
 mod buffer_pool;
 mod buffer_set;

@@ -3,6 +3,7 @@
 #![cfg(feature = "sync")]
 #![allow(clippy::panic_in_result_fn)]
 
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -79,4 +80,84 @@ fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
         assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
     }
     Ok(())
+}
+
+// ─── Flaky Proxy ──────────────────────────────────────────────────────────────
+
+const REJECTED_CONNECTIONS: usize = 3;
+
+struct FlakyProxy {
+    port: u16,
+    accepted: Arc<AtomicUsize>,
+}
+
+impl FlakyProxy {
+    fn spawn(upstream_host: String, upstream_port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&accepted);
+        thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else {
+                    return;
+                };
+                if counter.fetch_add(1, Ordering::SeqCst) < REJECTED_CONNECTIONS {
+                    continue;
+                }
+                let Ok(server) = TcpStream::connect((upstream_host.as_str(), upstream_port)) else {
+                    return;
+                };
+                forward(client, server);
+            }
+        });
+        Ok(Self { port, accepted })
+    }
+
+    fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+}
+
+fn forward(client: TcpStream, server: TcpStream) {
+    let (Ok(mut client_reader), Ok(mut server_reader)) = (client.try_clone(), server.try_clone())
+    else {
+        return;
+    };
+    let (mut client_writer, mut server_writer) = (client, server);
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut client_reader, &mut server_writer);
+        let _ = server_writer.shutdown(Shutdown::Write);
+    });
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut server_reader, &mut client_writer);
+        let _ = client_writer.shutdown(Shutdown::Write);
+    });
+}
+
+#[test]
+fn get_retries_connect_until_success() {
+    let mut opts = test_opts().unwrap();
+    let proxy = FlakyProxy::spawn(opts.host.clone(), opts.port).unwrap();
+    opts.host = "127.0.0.1".into();
+    opts.port = proxy.port;
+    let pool = Arc::new(Pool::new(opts).unwrap());
+
+    let mut conn = pool.get().unwrap();
+    conn.query_drop("SELECT 1").unwrap();
+    assert_eq!(proxy.accepted(), REJECTED_CONNECTIONS + 1);
+}
+
+#[test]
+fn get_returns_invalid_opts_immediately() {
+    let mut opts = test_opts().unwrap();
+    opts.host = String::new();
+    opts.socket = None;
+    let pool = Arc::new(Pool::new(opts).unwrap());
+    let result = pool.get();
+    assert!(
+        matches!(&result.as_ref().err(), Some(Error::InvalidOpts(_))),
+        "expected Error::InvalidOpts, got {:?}",
+        result.err()
+    );
 }
