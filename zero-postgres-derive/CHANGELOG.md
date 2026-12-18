@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.5.1](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.5.0...derive-v0.5.1) - 2026-12-18
+
+### <!-- 1 -->Bug fixes
+- decode text-format array elements with backslash escapes
+
 ## [v0.5.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.4.0...derive-v0.5.0) - 2026-12-15
 
 ### <!-- 1 -->Bug fixes

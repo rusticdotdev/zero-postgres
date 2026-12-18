@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "zero-postgres"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "arrayvec",
  "base64",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "zero-postgres-derive"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proc-macro2",
  "quote",
