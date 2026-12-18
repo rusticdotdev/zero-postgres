@@ -290,6 +290,9 @@ pub enum Error {
     #[error("Network error: {0}")]
     Network(#[from] std::io::Error),
 
+    #[error("Timed out")]
+    Timeout,
+
     #[error("TLS error: {0}")]
     Tls(TlsError),
 
@@ -478,6 +481,7 @@ impl Error {
             | Error::ServerInconsistent(_) => false,
             Error::InvalidOpts(_)
             | Error::Network(_)
+            | Error::Timeout
             | Error::Tls(_)
             | Error::ClientSideAuth(_)
             | Error::IncompatibleServer(_)

@@ -1144,7 +1144,7 @@ pub(crate) async fn timeout<T, E: From<Error>>(
     };
     match tokio::time::timeout(duration, future).await {
         Ok(result) => result,
-        Err(_elapsed) => Err(Error::Network(std::io::ErrorKind::TimedOut.into()).into()),
+        Err(_elapsed) => Err(Error::Timeout.into()),
     }
 }
 

@@ -992,7 +992,7 @@ pub(crate) async fn timeout<T>(
     };
     match compio::time::timeout(duration, future).await {
         Ok(result) => result,
-        Err(_elapsed) => Err(Error::Network(std::io::ErrorKind::TimedOut.into())),
+        Err(_elapsed) => Err(Error::Timeout),
     }
 }
 
