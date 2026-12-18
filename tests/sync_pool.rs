@@ -7,6 +7,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use zero_postgres::sync::Pool;
 use zero_postgres::{Error, Opts};
@@ -43,6 +44,7 @@ fn failed_connect_releases_permit() {
     let mut opts = test_opts().unwrap();
     opts.port = 1;
     opts.pool_max_concurrency = Some(1);
+    opts.client_timeout.pool_get = Some(Duration::from_millis(200));
     let pool = Arc::new(Pool::new(opts).unwrap());
     // With a leaked permit, the second call would block forever.
     assert!(pool.get().is_err());

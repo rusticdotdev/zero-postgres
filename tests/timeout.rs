@@ -374,6 +374,17 @@ async fn compio_pool_get_retries_until_deadline() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "sync")]
+#[test]
+fn sync_pool_get_retries_until_deadline() -> TestResult {
+    let server = ClosingServer::spawn()?;
+    let pool = Arc::new(zero_postgres::sync::Pool::new(server.opts())?);
+    let started = Instant::now();
+    let result = pool.get();
+    assert_retried_until_deadline(result, started.elapsed(), server.accepted());
+    Ok(())
+}
+
 #[tokio::test]
 async fn tokio_pool_get_does_not_retry_invalid_opts() -> TestResult {
     let pool = Arc::new(zero_postgres::tokio::Pool::new(invalid_opts())?);

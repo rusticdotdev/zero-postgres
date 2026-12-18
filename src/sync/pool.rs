@@ -2,6 +2,7 @@ use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::Instant;
 
 use crate::backoff::{full_jitter, is_permanent};
 use crate::error::{Error, Result};
@@ -39,6 +40,7 @@ impl Pool {
     }
 
     pub fn get(self: &Arc<Self>) -> Result<PooledConn> {
+        let started = Instant::now();
         let permit = self.semaphore.as_ref().map(Semaphore::acquire);
         let conn = 'conn: {
             for _ in 0..MAX_IDLE_PINGS {
@@ -60,6 +62,10 @@ impl Pool {
                     Ok(conn) => break 'conn conn,
                     Err(error) if is_permanent(&error) => return Err(error),
                     Err(_) => {}
+                }
+                let pool_get = self.opts.client_timeout.pool_get;
+                if pool_get.is_some_and(|pool_get| started.elapsed() >= pool_get) {
+                    return Err(Error::Timeout);
                 }
                 thread::sleep(full_jitter(attempt));
                 attempt = attempt.saturating_add(1);
