@@ -309,10 +309,19 @@ fn parse_invalid_sqlstate_code_length() {
 
 #[test]
 fn parse_invalid_utf8() {
-    assert_protocol_bug(b"SERROR\0VERROR\0C42000\0M\xff\xfe\0\0");
-    assert_protocol_bug(b"SERROR\0VERROR\0C42000\0M\xc3\0\0");
-    assert_protocol_bug(b"SERROR\0VERROR\0C42000\0Mm\0D\xed\xa0\x80\0\0");
-    assert_protocol_bug(b"\xe9SERROR\0VERROR\0C42000\0Mm\0\0");
+    for bytes in [
+        &b"SERROR\0VERROR\0C42000\0M\xff\xfe\0\0"[..],
+        b"SERROR\0VERROR\0C42000\0M\xc3\0\0",
+        b"SERROR\0VERROR\0C42000\0Mm\0D\xed\xa0\x80\0\0",
+        b"\xe9SERROR\0VERROR\0C42000\0Mm\0\0",
+        b"SERROR\0VERROR\0C22P02\0Minvalid input syntax for type integer: \"\xe9\"\0\0",
+    ] {
+        let result = ServerError::parse(bytes);
+        assert!(
+            matches!(result, Err(Error::Unsupported(_))),
+            "{bytes:?} -> {result:?}"
+        );
+    }
 }
 
 #[test]

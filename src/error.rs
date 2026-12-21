@@ -83,8 +83,10 @@ fn range_in_payload(start: usize, value: &str) -> Result<Range<u32>> {
 
 impl ServerError {
     pub(crate) fn parse(payload: &[u8]) -> Result<Self> {
-        let payload = simdutf8::compat::from_utf8(payload).map_err(|e| {
-            Error::ProtocolBug(format!("error or notice response: invalid UTF-8: {e}"))
+        let payload = simdutf8::compat::from_utf8(payload).map_err(|_error| {
+            Error::Unsupported(
+                "client_encoding is not UTF8: the server sent an error or notice that is not valid UTF-8".to_string(),
+            )
         })?;
         let missing = |field: &str| {
             Error::ProtocolBug(format!("error or notice response has no {field} field"))
