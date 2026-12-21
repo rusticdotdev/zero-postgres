@@ -106,8 +106,11 @@ pub fn read_cstring(data: &[u8]) -> Result<(&[u8], &[u8])> {
 #[inline]
 pub fn read_cstr(data: &[u8]) -> Result<(&str, &[u8])> {
     let (bytes, rest) = read_cstring(data)?;
-    let s = simdutf8::compat::from_utf8(bytes)
-        .map_err(|e| Error::ProtocolBug(format!("read_cstr: invalid UTF-8: {e}")))?;
+    let s = simdutf8::compat::from_utf8(bytes).map_err(|_error| {
+        Error::Unsupported(
+            "client_encoding is not UTF8: the server sent text that is not valid UTF-8".to_string(),
+        )
+    })?;
     Ok((s, rest))
 }
 
@@ -267,6 +270,30 @@ impl<'a> MessageBuilder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_cstr_returns_text_and_rest() {
+        let (text, rest) = read_cstr(b"\xc3\xa9\0rest").unwrap();
+        assert_eq!(text, "\u{e9}");
+        assert_eq!(rest, b"rest");
+    }
+
+    #[test]
+    fn read_cstr_without_terminator_is_protocol_bug() {
+        let err = read_cstr(b"abc").err();
+        assert!(matches!(&err, Some(Error::ProtocolBug(_))), "{err:?}");
+    }
+
+    #[test]
+    fn read_cstr_with_invalid_utf8_is_unsupported() {
+        for bytes in [&b"\xe9\0"[..], b"abc\xff\0", b"\xc3\0"] {
+            let err = read_cstr(bytes).err();
+            assert!(
+                matches!(&err, Some(Error::Unsupported(_))),
+                "{bytes:?}: {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn unknown_message_type_is_protocol_bug() {

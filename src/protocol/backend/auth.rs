@@ -328,12 +328,11 @@ mod tests {
     fn negotiate_parse_rejects_malformed_payload_within_bound() {
         let mut no_terminator = negotiate_payload(0x0003_0000, 1, &[]);
         no_terminator.extend_from_slice(b"_pq_.x");
-        let cases: [(Vec<u8>, usize); 6] = [
+        let cases: [(Vec<u8>, usize); 5] = [
             (negotiate_payload(0x0003_0000, 2, &[b"_pq_.x"]), 2),
             (negotiate_payload(0x0003_0000, 1, &[]), 1),
             (negotiate_payload(0x0003_0000, 3, &[]), 3),
             (no_terminator, 1),
-            (negotiate_payload(0x0003_0000, 1, &[b"_pq_.\xFF"]), 1),
             (0x0003_0000i32.to_be_bytes().to_vec(), 0),
         ];
         for (payload, sent_option_count) in cases {
@@ -341,6 +340,13 @@ mod tests {
             assert!(matches!(err, Error::ProtocolBug(_)), "{payload:?}: {err}");
             assert!(!is_option_count_rejection(&err), "{payload:?}: {err}");
         }
+    }
+
+    #[test]
+    fn negotiate_parse_rejects_non_utf8_option_name() {
+        let payload = negotiate_payload(0x0003_0000, 1, &[b"_pq_.\xFF"]);
+        let err = NegotiateProtocolVersion::parse(&payload, 1).unwrap_err();
+        assert!(matches!(err, Error::Unsupported(_)), "{err}");
     }
 
     #[test]
