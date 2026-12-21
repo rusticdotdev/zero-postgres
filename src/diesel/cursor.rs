@@ -3,6 +3,7 @@ use std::sync::Arc;
 use diesel::QueryResult;
 
 use crate::conversion::ConnContext;
+use crate::error::{RowDecodeError, ValueDecodeError};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 
@@ -79,11 +80,21 @@ impl ExtendedHandler for CollectRawHandler {
 
     fn row(
         &mut self,
-        _cols: RowDescription<'_>,
+        cols: RowDescription<'_>,
         row: DataRow<'_>,
         _context: &ConnContext,
     ) -> crate::Result<()> {
-        let values: Vec<Option<Vec<u8>>> = row.iter().map(|v| v.map(|b| b.to_vec())).collect();
+        let mut reader = row.reader();
+        let mut values = Vec::with_capacity(cols.len());
+        for (index, field) in cols.iter().enumerate() {
+            let value = reader
+                .read_value()
+                .map_err(|reason| RowDecodeError::Column {
+                    index,
+                    source: ValueDecodeError::new::<Vec<u8>>(field.type_oid(), reason),
+                })?;
+            values.push(value.map(<[u8]>::to_vec));
+        }
         self.rows.push(values);
         Ok(())
     }

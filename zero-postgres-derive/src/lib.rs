@@ -157,10 +157,13 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
                 #(#option_decls)*
 
-                let mut __values = __row.iter();
+                let mut __reader = __row.reader();
 
                 for (__index, __field) in __cols.iter().enumerate() {
-                    let __value = __values.next().flatten();
+                    let __value = __reader.read_value().map_err(|__reason| ::zero_postgres::RowDecodeError::Column {
+                        index: __index,
+                        source: ::zero_postgres::ValueDecodeError::new::<Self>(__field.type_oid(), __reason),
+                    })?;
                     let __col_name = __field.name;
                     match __col_name {
                         #(#match_arms_text)*
@@ -180,10 +183,13 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
             ) -> ::core::result::Result<Self, ::zero_postgres::RowDecodeError> {
                 #(#option_decls)*
 
-                let mut __values = __row.iter();
+                let mut __reader = __row.reader();
 
                 for (__index, __field) in __cols.iter().enumerate() {
-                    let __value = __values.next().flatten();
+                    let __value = __reader.read_value().map_err(|__reason| ::zero_postgres::RowDecodeError::Column {
+                        index: __index,
+                        source: ::zero_postgres::ValueDecodeError::new::<Self>(__field.type_oid(), __reason),
+                    })?;
                     let __col_name = __field.name;
                     match __col_name {
                         #(#match_arms_binary)*

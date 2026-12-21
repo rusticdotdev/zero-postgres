@@ -3,7 +3,7 @@
 use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
-use crate::error::Result;
+use crate::error::{ConversionReason, Result};
 use crate::protocol::backend::protocol_bug;
 use crate::protocol::codec::read_cstr;
 use crate::protocol::types::{FormatCode, Oid};
@@ -157,11 +157,8 @@ impl<'a> DataRow<'a> {
         self.num_columns == 0
     }
 
-    /// Create an iterator over column values.
-    ///
-    /// Each item is `Option<&[u8]>` where `None` represents NULL.
-    pub fn iter(&self) -> DataRowIter<'a> {
-        DataRowIter {
+    pub fn reader(&self) -> DataRowReader<'a> {
+        DataRowReader {
             remaining: self.columns_data,
         }
     }
@@ -169,8 +166,12 @@ impl<'a> DataRow<'a> {
     /// Get a column value by index.
     ///
     /// Returns `None` if the column is NULL, `Some(bytes)` otherwise.
-    pub fn get(&self, index: usize) -> Option<Option<&'a [u8]>> {
-        self.iter().nth(index)
+    pub fn get(&self, index: usize) -> core::result::Result<Option<&'a [u8]>, ConversionReason> {
+        let mut reader = self.reader();
+        for _ in 0..index {
+            reader.read_value()?;
+        }
+        reader.read_value()
     }
 
     /// Get raw column data including length prefixes.
@@ -182,32 +183,32 @@ impl<'a> DataRow<'a> {
     }
 }
 
-/// Iterator over column values in a DataRow.
 #[derive(Debug, Clone)]
-pub struct DataRowIter<'a> {
+pub struct DataRowReader<'a> {
     remaining: &'a [u8],
 }
 
-impl<'a> Iterator for DataRowIter<'a> {
-    type Item = Option<&'a [u8]>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (len_bytes, remaining) = self.remaining.split_first_chunk::<4>()?;
-        self.remaining = remaining;
-        let len = i32::from_be_bytes(*len_bytes);
-
-        if len == -1 {
-            // NULL value
-            Some(None)
-        } else {
-            let len = len as usize;
-            if self.remaining.len() < len {
-                return None;
+impl<'a> DataRowReader<'a> {
+    pub fn read_value(&mut self) -> core::result::Result<Option<&'a [u8]>, ConversionReason> {
+        let (len, rest) = self
+            .remaining
+            .split_first_chunk::<4>()
+            .ok_or(ConversionReason::Malformed("DataRow: missing value"))?;
+        match i32::from_be_bytes(*len) {
+            -1 => {
+                self.remaining = rest;
+                Ok(None)
             }
-
-            let value;
-            (value, self.remaining) = self.remaining.split_at_checked(len)?;
-            Some(Some(value))
+            len => {
+                let len = usize::try_from(len).map_err(|_error| {
+                    ConversionReason::Malformed("DataRow: invalid value length")
+                })?;
+                let (value, rest) = rest
+                    .split_at_checked(len)
+                    .ok_or(ConversionReason::Malformed("DataRow: truncated value"))?;
+                self.remaining = rest;
+                Ok(Some(value))
+            }
         }
     }
 }
@@ -379,5 +380,119 @@ mod tests {
         let row = DataRow::parse(&[0, 1, 255, 255, 255, 255]).unwrap();
         assert_eq!(row.len(), 1);
         assert_eq!(row.raw_data(), [255, 255, 255, 255]);
+    }
+
+    fn assert_malformed(
+        result: core::result::Result<Option<&[u8]>, ConversionReason>,
+        expected: &str,
+    ) {
+        assert!(
+            matches!(&result, Err(ConversionReason::Malformed(message)) if *message == expected),
+            "expected Malformed({expected:?}), got {result:?}"
+        );
+    }
+
+    #[test]
+    fn data_row_reader_reads_values_and_nulls_in_order() {
+        let payload = [
+            0, 4, 0, 0, 0, 2, b'h', b'i', 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+        ];
+        let row = DataRow::parse(&payload).unwrap();
+        let mut reader = row.reader();
+        assert_eq!(reader.read_value().unwrap(), Some(&b"hi"[..]));
+        assert_eq!(reader.read_value().unwrap(), None);
+        assert_eq!(reader.read_value().unwrap(), Some(&[][..]));
+        assert_eq!(reader.read_value().unwrap(), Some(&[0][..]));
+        assert_malformed(reader.read_value(), "DataRow: missing value");
+    }
+
+    #[test]
+    fn data_row_reader_rejects_missing_value() {
+        for payload in [
+            &[0, 1][..],
+            &[0, 1, 0],
+            &[0, 1, 0, 0],
+            &[0, 1, 0, 0, 0],
+            &[0, 1, 255, 255, 255],
+        ] {
+            let row = DataRow::parse(payload).unwrap();
+            assert_malformed(row.reader().read_value(), "DataRow: missing value");
+        }
+    }
+
+    #[test]
+    fn data_row_reader_rejects_missing_value_after_last_value() {
+        let row = DataRow::parse(&[0, 2, 255, 255, 255, 255]).unwrap();
+        let mut reader = row.reader();
+        assert_eq!(reader.read_value().unwrap(), None);
+        assert_malformed(reader.read_value(), "DataRow: missing value");
+    }
+
+    #[test]
+    fn data_row_reader_rejects_negative_length_other_than_null() {
+        for length in [-2i32, -3, i32::MIN] {
+            let mut payload = 1u16.to_be_bytes().to_vec();
+            payload.extend_from_slice(&length.to_be_bytes());
+            payload.extend_from_slice(&[0; 8]);
+            let row = DataRow::parse(&payload).unwrap();
+            assert_malformed(row.reader().read_value(), "DataRow: invalid value length");
+        }
+    }
+
+    #[test]
+    fn data_row_reader_rejects_negative_length_after_valid_value() {
+        let row = DataRow::parse(&[0, 2, 0, 0, 0, 1, 7, 255, 255, 255, 254]).unwrap();
+        let mut reader = row.reader();
+        assert_eq!(reader.read_value().unwrap(), Some(&[7][..]));
+        assert_malformed(reader.read_value(), "DataRow: invalid value length");
+    }
+
+    #[test]
+    fn data_row_reader_rejects_truncated_value() {
+        for (length, value) in [
+            (1i32, &[][..]),
+            (5, &[1, 2, 3, 4]),
+            (i32::MAX, &[1, 2, 3, 4]),
+        ] {
+            let mut payload = 1u16.to_be_bytes().to_vec();
+            payload.extend_from_slice(&length.to_be_bytes());
+            payload.extend_from_slice(value);
+            let row = DataRow::parse(&payload).unwrap();
+            assert_malformed(row.reader().read_value(), "DataRow: truncated value");
+        }
+    }
+
+    #[test]
+    fn data_row_reader_rejects_truncated_value_after_null() {
+        let row = DataRow::parse(&[0, 2, 255, 255, 255, 255, 0, 0, 0, 3, 1, 2]).unwrap();
+        let mut reader = row.reader();
+        assert_eq!(reader.read_value().unwrap(), None);
+        assert_malformed(reader.read_value(), "DataRow: truncated value");
+    }
+
+    #[test]
+    fn data_row_get_reads_value_by_index() {
+        let payload = [
+            0, 3, 0, 0, 0, 1, b'a', 255, 255, 255, 255, 0, 0, 0, 2, b'b', b'c',
+        ];
+        let row = DataRow::parse(&payload).unwrap();
+        assert_eq!(row.get(0).unwrap(), Some(&b"a"[..]));
+        assert_eq!(row.get(1).unwrap(), None);
+        assert_eq!(row.get(2).unwrap(), Some(&b"bc"[..]));
+        assert_eq!(row.get(0).unwrap(), Some(&b"a"[..]));
+        assert_malformed(row.get(3), "DataRow: missing value");
+        assert_malformed(row.get(usize::MAX), "DataRow: missing value");
+    }
+
+    #[test]
+    fn data_row_get_rejects_malformed_value_before_index() {
+        let row = DataRow::parse(&[0, 3, 0, 0, 0, 1, 7, 255, 255, 255, 254, 0, 0, 0, 0]).unwrap();
+        assert_eq!(row.get(0).unwrap(), Some(&[7][..]));
+        assert_malformed(row.get(1), "DataRow: invalid value length");
+        assert_malformed(row.get(2), "DataRow: invalid value length");
+
+        let truncated_row = DataRow::parse(&[0, 2, 0, 0, 0, 9, 7, 0, 0, 0, 0]).unwrap();
+        assert_malformed(truncated_row.get(0), "DataRow: truncated value");
+        assert_malformed(truncated_row.get(1), "DataRow: truncated value");
     }
 }

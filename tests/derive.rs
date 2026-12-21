@@ -5,9 +5,12 @@
 #![allow(dead_code, clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
 use std::env;
+use zero_postgres::conversion::{ConnContext, FromRow};
 use zero_postgres::r#macro::FromRow;
+use zero_postgres::protocol::backend::query::{DataRow, FieldDescription, FieldDescriptionTail};
 use zero_postgres::sync::Conn;
-use zero_postgres::{Error, RowDecodeError};
+use zero_postgres::{ConversionReason, Error, RowDecodeError, ValueDecodeError};
+use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
 
 fn get_conn() -> Result<Conn, Error> {
     let db_url =
@@ -643,4 +646,247 @@ fn field_named_like_another_field_with_set_suffix() -> Result<(), Error> {
     let binary: Option<SetSuffixedField> = conn.exec_first("SELECT 1 AS a, 2 AS a_set", ())?;
     assert_eq!(binary, Some(expected));
     Ok(())
+}
+
+fn text_tail() -> FieldDescriptionTail {
+    FieldDescriptionTail {
+        table_oid: U32BE::new(0),
+        column_id: I16BE::new(0),
+        type_oid: U32BE::new(25),
+        type_size: I16BE::new(-1),
+        type_modifier: I32BE::new(-1),
+        format: U16BE::new(0),
+    }
+}
+
+fn decode_user_with_optional(
+    payload: &[u8],
+    binary: bool,
+) -> Result<UserWithOptional, RowDecodeError> {
+    let tail = text_tail();
+    let mut id_tail = text_tail();
+    id_tail.type_oid = U32BE::new(20);
+    let cols = [
+        FieldDescription {
+            name: "id",
+            tail: &id_tail,
+        },
+        FieldDescription {
+            name: "name",
+            tail: &tail,
+        },
+        FieldDescription {
+            name: "email",
+            tail: &tail,
+        },
+    ];
+    let row = DataRow::parse(payload).unwrap();
+    let context = ConnContext::default();
+    if binary {
+        UserWithOptional::from_row_binary(&cols, row, &context)
+    } else {
+        UserWithOptional::from_row_text(&cols, row, &context)
+    }
+}
+
+fn decode_user(payload: &[u8], binary: bool) -> Result<User, RowDecodeError> {
+    let tail = text_tail();
+    let mut id_tail = text_tail();
+    id_tail.type_oid = U32BE::new(20);
+    let mut age_tail = text_tail();
+    age_tail.type_oid = U32BE::new(23);
+    let cols = [
+        FieldDescription {
+            name: "id",
+            tail: &id_tail,
+        },
+        FieldDescription {
+            name: "name",
+            tail: &tail,
+        },
+        FieldDescription {
+            name: "age",
+            tail: &age_tail,
+        },
+    ];
+    let row = DataRow::parse(payload).unwrap();
+    let context = ConnContext::default();
+    if binary {
+        User::from_row_binary(&cols, row, &context)
+    } else {
+        User::from_row_text(&cols, row, &context)
+    }
+}
+
+fn assert_malformed_column<T: std::fmt::Debug>(
+    result: Result<T, RowDecodeError>,
+    expected_index: usize,
+    expected_oid: u32,
+    expected: &str,
+) {
+    assert!(
+        matches!(
+            &result,
+            Err(RowDecodeError::Column {
+                index,
+                source: ValueDecodeError {
+                    oid,
+                    reason: ConversionReason::Malformed(message),
+                    ..
+                },
+            }) if *index == expected_index && *oid == expected_oid && *message == expected
+        ),
+        "expected column {expected_index} Malformed({expected:?}), got {result:?}"
+    );
+}
+
+const TEXT_ID_AND_NAME: &[u8] = &[0, 2, 0, 0, 0, 1, b'1', 0, 0, 0, 1, b'a'];
+const BINARY_ID_AND_NAME: &[u8] = &[0, 2, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, b'a'];
+
+#[test]
+fn derive_decodes_data_row_without_server() {
+    let text = [0, 3, 0, 0, 0, 1, b'1', 0, 0, 0, 1, b'a', 255, 255, 255, 255];
+    assert_eq!(
+        decode_user_with_optional(&text, false).unwrap(),
+        UserWithOptional {
+            id: 1,
+            name: "a".to_string(),
+            email: None,
+        }
+    );
+    let binary = [
+        0, 3, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, b'a', 255, 255, 255, 255,
+    ];
+    assert_eq!(
+        decode_user_with_optional(&binary, true).unwrap(),
+        UserWithOptional {
+            id: 1,
+            name: "a".to_string(),
+            email: None,
+        }
+    );
+}
+
+#[test]
+fn derive_rejects_missing_value_for_option_field() {
+    assert_malformed_column(
+        decode_user_with_optional(TEXT_ID_AND_NAME, false),
+        2,
+        25,
+        "DataRow: missing value",
+    );
+    assert_malformed_column(
+        decode_user_with_optional(BINARY_ID_AND_NAME, true),
+        2,
+        25,
+        "DataRow: missing value",
+    );
+}
+
+#[test]
+fn derive_rejects_missing_value_for_non_option_field() {
+    assert_malformed_column(
+        decode_user(TEXT_ID_AND_NAME, false),
+        2,
+        23,
+        "DataRow: missing value",
+    );
+    assert_malformed_column(
+        decode_user(BINARY_ID_AND_NAME, true),
+        2,
+        23,
+        "DataRow: missing value",
+    );
+}
+
+#[test]
+fn derive_rejects_negative_value_length_other_than_null() {
+    let mut text = TEXT_ID_AND_NAME.to_vec();
+    text[1] = 3;
+    text.extend_from_slice(&(-2i32).to_be_bytes());
+    let mut binary = BINARY_ID_AND_NAME.to_vec();
+    binary[1] = 3;
+    binary.extend_from_slice(&(-2i32).to_be_bytes());
+    assert_malformed_column(
+        decode_user_with_optional(&text, false),
+        2,
+        25,
+        "DataRow: invalid value length",
+    );
+    assert_malformed_column(
+        decode_user_with_optional(&binary, true),
+        2,
+        25,
+        "DataRow: invalid value length",
+    );
+    assert_malformed_column(
+        decode_user(&text, false),
+        2,
+        23,
+        "DataRow: invalid value length",
+    );
+    assert_malformed_column(
+        decode_user(&binary, true),
+        2,
+        23,
+        "DataRow: invalid value length",
+    );
+}
+
+#[test]
+fn derive_rejects_truncated_value() {
+    let mut text = TEXT_ID_AND_NAME.to_vec();
+    text[1] = 3;
+    text.extend_from_slice(&[0, 0, 0, 2, b'x']);
+    let mut binary = BINARY_ID_AND_NAME.to_vec();
+    binary[1] = 3;
+    binary.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0]);
+    assert_malformed_column(
+        decode_user_with_optional(&text, false),
+        2,
+        25,
+        "DataRow: truncated value",
+    );
+    assert_malformed_column(
+        decode_user_with_optional(&binary, true),
+        2,
+        25,
+        "DataRow: truncated value",
+    );
+    assert_malformed_column(decode_user(&text, false), 2, 23, "DataRow: truncated value");
+    assert_malformed_column(
+        decode_user(&binary, true),
+        2,
+        23,
+        "DataRow: truncated value",
+    );
+}
+
+#[test]
+fn derive_rejects_malformed_value_in_skipped_column() {
+    let tail = text_tail();
+    let cols = [
+        FieldDescription {
+            name: "unknown",
+            tail: &tail,
+        },
+        FieldDescription {
+            name: "name",
+            tail: &tail,
+        },
+    ];
+    let payload = [0, 2, 255, 255, 255, 254, 0, 0, 0, 1, b'a'];
+    let context = ConnContext::default();
+    assert_malformed_column(
+        PartialUser::from_row_text(&cols, DataRow::parse(&payload).unwrap(), &context),
+        0,
+        25,
+        "DataRow: invalid value length",
+    );
+    assert_malformed_column(
+        PartialUser::from_row_binary(&cols, DataRow::parse(&payload).unwrap(), &context),
+        0,
+        25,
+        "DataRow: invalid value length",
+    );
 }
