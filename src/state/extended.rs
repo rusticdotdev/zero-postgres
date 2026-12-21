@@ -420,6 +420,8 @@ impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
             };
         }
 
+        super::reject_copy_response(type_byte)?;
+
         match self.state {
             State::WaitingParse => self.handle_parse(buffer_set),
             State::WaitingDescribe => self.handle_describe(buffer_set),
@@ -665,6 +667,8 @@ impl StateMachine for BatchStateMachine {
             };
         }
 
+        super::reject_copy_response(type_byte)?;
+
         match self.state {
             BatchState::WaitingParse => {
                 if type_byte != msg_type::PARSE_COMPLETE {
@@ -869,6 +873,8 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 }
             };
         }
+
+        super::reject_copy_response(type_byte)?;
 
         if self.state == ExecutePortalState::WaitingReadyForQuery {
             if type_byte != msg_type::READY_FOR_QUERY {

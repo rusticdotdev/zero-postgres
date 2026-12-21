@@ -138,6 +138,8 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
             return Ok(self.finish_statement());
         }
 
+        super::reject_copy_response(type_byte)?;
+
         match (self.state, type_byte) {
             (PipelineReadState::WaitingParse, msg_type::PARSE_COMPLETE) => {
                 ParseComplete::parse(&buffer_set.read_buffer)?;
@@ -252,6 +254,9 @@ impl StateMachine for PipelineDrainStateMachine {
                     0 => Ok(Action::ReadyForQuery(transaction_status)),
                     _ => Ok(Action::ReadMessage),
                 }
+            }
+            msg_type::COPY_IN_RESPONSE => {
+                Err(Error::InvalidUsage(super::COPY_IN_RESPONSE_TO_QUERY.into()))
             }
             _ => Ok(Action::ReadMessage),
         }

@@ -170,6 +170,8 @@ impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
             };
         }
 
+        super::reject_copy_response(type_byte)?;
+
         match self.state {
             State::WaitingResponse => self.handle_response(buffer_set),
             State::ProcessingRows => self.handle_rows(buffer_set, context),

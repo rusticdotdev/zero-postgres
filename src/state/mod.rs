@@ -19,6 +19,10 @@ pub use simple_query::SimpleQueryStateMachine;
 use crate::buffer_set::BufferSet;
 use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
+use crate::protocol::backend::msg_type;
+
+pub(crate) const COPY_IN_RESPONSE_TO_QUERY: &str = "`COPY .. FROM STDIN` requires Conn::copy_in";
+const COPY_OUT_RESPONSE_TO_QUERY: &str = "`COPY .. TO STDOUT` requires Conn::copy_out";
 
 /// Trait for state machines that can be driven by a connection.
 pub trait StateMachine {
@@ -32,6 +36,14 @@ pub trait StateMachine {
     /// When `Action::Write` is returned, the driver should write
     /// `buffer_set.write_buffer` to the socket.
     fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action>;
+}
+
+pub(crate) fn reject_copy_response(type_byte: u8) -> Result<()> {
+    match type_byte {
+        msg_type::COPY_IN_RESPONSE => Err(Error::InvalidUsage(COPY_IN_RESPONSE_TO_QUERY.into())),
+        msg_type::COPY_OUT_RESPONSE => Err(Error::InvalidUsage(COPY_OUT_RESPONSE_TO_QUERY.into())),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn call_handler<E>(
@@ -62,7 +74,8 @@ mod tests {
     use crate::handler::DropHandler;
     use crate::protocol::backend::msg_type;
     use crate::state::batch_prepare::BatchPrepareStateMachine;
-    use crate::state::extended::{BatchStateMachine, SyncStateMachine};
+    use crate::state::extended::{BatchStateMachine, ExecutePortalStateMachine, SyncStateMachine};
+    use crate::state::pipeline::{PipelineDrainStateMachine, PipelineReadStateMachine};
 
     fn error_response_payload(severity: &str, code: &str) -> Vec<u8> {
         let mut payload = Vec::new();
@@ -166,6 +179,141 @@ mod tests {
             BatchPrepareStateMachine::new(&mut buffer_set, &["SELECT 1"], 0, 0).unwrap(),
             BatchPrepareStateMachine::new(&mut buffer_set, &["SELECT 1"], 0, 0).unwrap(),
         );
+    }
+
+    fn step_message(machine: &mut impl StateMachine, type_byte: u8) -> Result<Action> {
+        let context = ConnContext::default();
+        let mut buffer_set = BufferSet::new();
+        machine.step(&mut buffer_set, &context)?;
+        buffer_set.type_byte = type_byte;
+        machine.step(&mut buffer_set, &context)
+    }
+
+    fn assert_copy_responses_rejected(
+        mut copy_in_machine: impl StateMachine,
+        mut copy_out_machine: impl StateMachine,
+    ) {
+        let copy_in = step_message(&mut copy_in_machine, msg_type::COPY_IN_RESPONSE);
+        assert!(
+            matches!(&copy_in, Err(Error::InvalidUsage(message)) if message == COPY_IN_RESPONSE_TO_QUERY),
+            "{copy_in:?}"
+        );
+        let copy_out = step_message(&mut copy_out_machine, msg_type::COPY_OUT_RESPONSE);
+        assert!(
+            matches!(&copy_out, Err(Error::InvalidUsage(message)) if message == COPY_OUT_RESPONSE_TO_QUERY),
+            "{copy_out:?}"
+        );
+    }
+
+    #[test]
+    fn reject_copy_response_accepts_other_messages() {
+        for type_byte in [
+            msg_type::COPY_DATA,
+            msg_type::COPY_DONE,
+            msg_type::COPY_BOTH_RESPONSE,
+            msg_type::DATA_ROW,
+            msg_type::COMMAND_COMPLETE,
+            msg_type::READY_FOR_QUERY,
+            msg_type::ERROR_RESPONSE,
+        ] {
+            let result = reject_copy_response(type_byte);
+            assert!(result.is_ok(), "{}: {result:?}", type_byte as char);
+        }
+    }
+
+    #[test]
+    fn simple_query_rejects_copy_response() {
+        let mut buffer_set = BufferSet::new();
+        let mut copy_in_handler = DropHandler::new();
+        let mut copy_out_handler = DropHandler::new();
+        assert_copy_responses_rejected(
+            SimpleQueryStateMachine::new(
+                &mut copy_in_handler,
+                &mut buffer_set,
+                "COPY t FROM STDIN",
+            )
+            .unwrap(),
+            SimpleQueryStateMachine::new(
+                &mut copy_out_handler,
+                &mut buffer_set,
+                "COPY t TO STDOUT",
+            )
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn extended_query_rejects_copy_response() {
+        let mut buffer_set = BufferSet::new();
+        let mut copy_in_handler = DropHandler::new();
+        let mut copy_out_handler = DropHandler::new();
+        assert_copy_responses_rejected(
+            ExtendedQueryStateMachine::prepare(
+                &mut copy_in_handler,
+                &mut buffer_set,
+                0,
+                0,
+                "COPY t FROM STDIN",
+                &[],
+            )
+            .unwrap(),
+            ExtendedQueryStateMachine::prepare(
+                &mut copy_out_handler,
+                &mut buffer_set,
+                0,
+                0,
+                "COPY t TO STDOUT",
+                &[],
+            )
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn batch_rejects_copy_response() {
+        assert_copy_responses_rejected(BatchStateMachine::new(true), BatchStateMachine::new(true));
+        assert_copy_responses_rejected(
+            BatchStateMachine::new(false),
+            BatchStateMachine::new(false),
+        );
+    }
+
+    #[test]
+    fn execute_portal_rejects_copy_response() {
+        let mut buffer_set = BufferSet::new();
+        let mut copy_in_handler = DropHandler::new();
+        let mut copy_out_handler = DropHandler::new();
+        assert_copy_responses_rejected(
+            ExecutePortalStateMachine::new(&mut copy_in_handler, &mut buffer_set, "", 0).unwrap(),
+            ExecutePortalStateMachine::new(&mut copy_out_handler, &mut buffer_set, "p", 1).unwrap(),
+        );
+    }
+
+    #[test]
+    fn pipeline_read_rejects_copy_response() {
+        let mut copy_in_handler = DropHandler::new();
+        let mut copy_out_handler = DropHandler::new();
+        assert_copy_responses_rejected(
+            PipelineReadStateMachine::parse_bind_execute(&mut copy_in_handler, true),
+            PipelineReadStateMachine::parse_bind_execute(&mut copy_out_handler, false),
+        );
+    }
+
+    #[test]
+    fn pipeline_drain_rejects_only_copy_in_response() {
+        let copy_in = step_message(
+            &mut PipelineDrainStateMachine::new(1),
+            msg_type::COPY_IN_RESPONSE,
+        );
+        assert!(
+            matches!(&copy_in, Err(Error::InvalidUsage(message)) if message == COPY_IN_RESPONSE_TO_QUERY),
+            "{copy_in:?}"
+        );
+        let copy_out = step_message(
+            &mut PipelineDrainStateMachine::new(1),
+            msg_type::COPY_OUT_RESPONSE,
+        );
+        assert!(matches!(copy_out, Ok(Action::ReadMessage)), "{copy_out:?}");
     }
 
     #[test]
