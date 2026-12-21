@@ -6,7 +6,7 @@ use zero_postgres::Error;
 use zero_postgres::protocol::types::TransactionStatus;
 use zero_postgres::sync::{Conn, CopyOut};
 
-const NOT_COPY_OUT: &str = "copy_out requires a single COPY .. TO STDOUT statement";
+const NOT_COPY_OUT: &str = "Conn::copy_out requires a single `COPY .. TO STDOUT` statement";
 const DISCARDED_READ_ERROR: &str = "the closure discarded an error returned by CopyOut";
 const COPY_CSV: &str = "COPY copy_out_test TO STDOUT (FORMAT csv)";
 const COPY_BINARY: &str = "COPY t TO STDOUT (FORMAT binary)";
@@ -458,7 +458,7 @@ fn read_row_of_text_format_is_rejected() -> Result<(), Error> {
     });
     assert_invalid_usage(
         result,
-        "CopyOut::read_row requires COPY .. TO STDOUT (FORMAT binary)",
+        "CopyOut::read_row requires `COPY .. TO STDOUT (FORMAT binary)`",
         sql,
     );
     assert_usable(&mut conn)

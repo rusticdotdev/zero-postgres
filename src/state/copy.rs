@@ -18,9 +18,9 @@ use crate::protocol::types::{FormatCode, Oid};
 use super::StateMachine;
 use super::action::{Action, AsyncMessage};
 
-const NOT_COPY_OUT: &str = "copy_out requires a single COPY .. TO STDOUT statement";
-const NOT_COPY_IN: &str = "copy_in requires a single COPY .. FROM STDIN statement";
-const COPY_IN_CLOSURE_FAILED: &str = "the copy_in closure returned an error";
+const NOT_COPY_OUT: &str = "Conn::copy_out requires a single `COPY .. TO STDOUT` statement";
+const NOT_COPY_IN: &str = "Conn::copy_in requires a single `COPY .. FROM STDIN` statement";
+const COPY_IN_CLOSURE_FAILED: &str = "the Conn::copy_in closure returned an error";
 const BINARY_SIGNATURE: [u8; 11] = *b"PGCOPY\n\xff\r\n\0";
 const BINARY_CRITICAL_FLAGS: u32 = 0xffff_0000;
 const BINARY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
@@ -163,7 +163,7 @@ impl CopyOutStateMachine {
                 "CopyOut::read_row requires CopyOut::set_oids".into(),
             )),
             (Some(_), false) => Err(Error::InvalidUsage(
-                "CopyOut::read_row requires COPY .. TO STDOUT (FORMAT binary)".into(),
+                "CopyOut::read_row requires `COPY .. TO STDOUT (FORMAT binary)`".into(),
             )),
             (Some(oid_count), true) => {
                 let tuple_start = match self.binary_header_read {
@@ -388,7 +388,7 @@ impl CopyInStateMachine {
                 "CopyIn::push cannot follow CopyIn::push_bytes".into(),
             )),
             (CopyInState::CopyInMode, false, false) => Err(Error::InvalidUsage(
-                "CopyIn::push requires COPY .. FROM STDIN (FORMAT binary)".into(),
+                "CopyIn::push requires `COPY .. FROM STDIN (FORMAT binary)`".into(),
             )),
             _ => Err(Error::ProtocolBug(format!(
                 "row pushed in copy-in state {:?}",

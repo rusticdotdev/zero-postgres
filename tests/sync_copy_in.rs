@@ -6,8 +6,8 @@ use zero_postgres::Error;
 use zero_postgres::protocol::types::TransactionStatus;
 use zero_postgres::sync::Conn;
 
-const NOT_COPY_IN: &str = "copy_in requires a single COPY .. FROM STDIN statement";
-const NOT_BINARY: &str = "CopyIn::push requires COPY .. FROM STDIN (FORMAT binary)";
+const NOT_COPY_IN: &str = "Conn::copy_in requires a single `COPY .. FROM STDIN` statement";
+const NOT_BINARY: &str = "CopyIn::push requires `COPY .. FROM STDIN (FORMAT binary)`";
 const DISCARDED_PUSH_ERROR: &str = "the closure discarded an error returned by CopyIn::push";
 const COPY_BINARY: &str = "COPY copy_in_test FROM STDIN (FORMAT binary)";
 const COPY_TEXT: &str = "COPY copy_in_test FROM STDIN";
