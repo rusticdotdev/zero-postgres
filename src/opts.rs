@@ -1,6 +1,7 @@
 //! Connection options.
 
 use std::borrow::Cow;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,23 @@ impl TlsMode {
 
     pub(crate) fn requires_channel_binding(self) -> bool {
         matches!(self, Self::ChannelBinding | Self::Hardened)
+    }
+}
+
+impl FromStr for TlsMode {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "insecure" => Ok(Self::Insecure),
+            "pki" => Ok(Self::Pki),
+            "channel-binding" | "channelbinding" => Ok(Self::ChannelBinding),
+            "hardened" => Ok(Self::Hardened),
+            _ => Err(Error::InvalidOpts(format!(
+                "Invalid tls_mode: expected one of ['insecure', 'pki', 'channel-binding', 'hardened'], got {}",
+                value
+            ))),
+        }
     }
 }
 
@@ -312,18 +330,7 @@ impl TryFrom<&Url> for Opts {
                     opts.password = Some(percent_encoding::percent_decode_str(raw_value).collect());
                 }
                 "tls_mode" => {
-                    opts.tls_mode = match value.to_ascii_lowercase().as_str() {
-                        "insecure" => TlsMode::Insecure,
-                        "pki" => TlsMode::Pki,
-                        "channel-binding" | "channelbinding" => TlsMode::ChannelBinding,
-                        "hardened" => TlsMode::Hardened,
-                        _ => {
-                            return Err(Error::InvalidOpts(format!(
-                                "Invalid tls_mode: expected one of ['insecure', 'pki', 'channel-binding', 'hardened'], got {}",
-                                value
-                            )));
-                        }
-                    };
+                    opts.tls_mode = value.parse()?;
                 }
                 "application_name" => {
                     opts.application_name = Some(value.into_owned());
