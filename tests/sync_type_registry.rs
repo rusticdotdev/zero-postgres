@@ -77,7 +77,7 @@ fn type_in_schema<'a>(
 
 fn oid_of(conn: &mut Conn, type_name: &str) -> Result<Oid, Error> {
     let row: Option<(Oid,)> = conn.exec_first("SELECT $1::text::regtype::oid", (type_name,))?;
-    Ok(row.map_or(0, |(oid,)| oid))
+    Ok(row.map_or(Oid::new(0), |(oid,)| oid))
 }
 
 #[test]
@@ -182,8 +182,8 @@ fn load_maps_each_kind() -> Result<(), Error> {
 
     let stock_oid = oid_of(&mut conn, "stock")?;
     let stock_array_oid = oid_of(&mut conn, "stock[]")?;
-    assert_ne!(stock_oid, 0);
-    assert_ne!(stock_array_oid, 0);
+    assert_ne!(stock_oid, Oid::new(0));
+    assert_ne!(stock_array_oid, Oid::new(0));
     assert!(registry.get(stock_oid).is_none());
     assert!(registry.get(stock_array_oid).is_none());
 
@@ -253,7 +253,7 @@ fn load_types_follows_references_of_the_named_types() -> Result<(), Error> {
         item_array_oid,
         stock_oid,
     ];
-    assert!(every_oid.iter().all(|oid| *oid != 0));
+    assert!(every_oid.iter().all(|oid| *oid != Oid::new(0)));
 
     let all = conn.load_all_types()?;
     let mut assert_loads = |names: &[&str], loaded_oids: &[Oid]| -> Result<(), Error> {

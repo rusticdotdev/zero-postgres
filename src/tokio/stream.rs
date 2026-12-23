@@ -38,11 +38,17 @@ impl Stream {
         self,
         host: &str,
         config: std::sync::Arc<rustls::ClientConfig>,
+        buffer_set: &mut BufferSet,
     ) -> Result<Self> {
         match self {
             Stream::Tcp(stream) => {
-                let mut tls = Box::new(TlsStream::new(stream, host, config)?);
-                tls.handshake().await?;
+                let mut tls = Box::new(TlsStream::new(
+                    stream,
+                    host,
+                    config,
+                    &mut buffer_set.ciphertext_read,
+                )?);
+                tls.handshake(buffer_set).await?;
                 Ok(Stream::Tls(tls))
             }
             Stream::Tls(_) => Err(crate::error::Error::ProtocolBug(
@@ -69,10 +75,7 @@ impl Stream {
         loop {
             match buffer_set.take_u8() {
                 Some(byte) => return Ok(byte),
-                None => {
-                    self.write_or_read(&mut buffer_set.read_buffer, &mut buffer_set.write_buffer)
-                        .await?
-                }
+                None => self.write_or_read(buffer_set).await?,
             }
         }
     }
@@ -85,54 +88,42 @@ impl Stream {
         expects_message: bool,
     ) -> Result<bool> {
         loop {
-            let has_pending_write = !buffer_set.write_buffer.is_empty() || self.has_pending_write();
+            let has_unsent = buffer_set.has_unsent();
             match (
                 buffer_set.next_message(max_length)?,
-                expects_message || has_pending_write,
+                expects_message || has_unsent,
             ) {
                 (true, _) => return Ok(true),
                 (false, false) => return Ok(false),
-                (false, true) => {
-                    self.write_or_read(&mut buffer_set.read_buffer, &mut buffer_set.write_buffer)
-                        .await?
-                }
+                (false, true) => self.write_or_read(buffer_set).await?,
             }
         }
     }
 
     pub async fn flush(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
-        while !buffer_set.write_buffer.is_empty() || self.has_pending_write() {
-            self.write_or_read(&mut buffer_set.read_buffer, &mut buffer_set.write_buffer)
-                .await?;
+        while buffer_set.has_unsent() {
+            self.write_or_read(buffer_set).await?;
         }
         Ok(())
     }
 
-    fn has_pending_write(&self) -> bool {
+    async fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         match self {
-            Stream::Tcp(_) => false,
+            Stream::Tcp(stream) => Ok(Self::write_or_read_socket(
+                stream.split(),
+                &mut buffer_set.read_buffer,
+                &mut buffer_set.write_buffer,
+            )
+            .await?),
             #[cfg(feature = "tokio-tls")]
-            Stream::Tls(tls) => tls.has_pending_write(),
+            Stream::Tls(tls) => tls.write_or_read(buffer_set).await,
             #[cfg(unix)]
-            Stream::Unix(_) => false,
-        }
-    }
-
-    async fn write_or_read(
-        &mut self,
-        read_buffer: &mut ReadBuffer,
-        write_buffer: &mut WriteBuffer,
-    ) -> Result<()> {
-        match self {
-            Stream::Tcp(stream) => {
-                Ok(Self::write_or_read_socket(stream.split(), read_buffer, write_buffer).await?)
-            }
-            #[cfg(feature = "tokio-tls")]
-            Stream::Tls(tls) => tls.write_or_read(read_buffer, write_buffer).await,
-            #[cfg(unix)]
-            Stream::Unix(stream) => {
-                Ok(Self::write_or_read_socket(stream.split(), read_buffer, write_buffer).await?)
-            }
+            Stream::Unix(stream) => Ok(Self::write_or_read_socket(
+                stream.split(),
+                &mut buffer_set.read_buffer,
+                &mut buffer_set.write_buffer,
+            )
+            .await?),
         }
     }
 
@@ -160,28 +151,21 @@ impl Stream {
 
 #[cfg(feature = "tokio-tls")]
 impl TlsStream<TcpStream> {
-    async fn handshake(&mut self) -> Result<()> {
-        let mut plaintext_read = ReadBuffer::default();
-        let mut plaintext_write = WriteBuffer::default();
+    async fn handshake(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         while self.is_handshaking() {
-            self.write_or_read(&mut plaintext_read, &mut plaintext_write)
-                .await?;
+            self.write_or_read(buffer_set).await?;
         }
         Ok(())
     }
 
-    async fn write_or_read(
-        &mut self,
-        plaintext_read: &mut ReadBuffer,
-        plaintext_write: &mut WriteBuffer,
-    ) -> Result<()> {
-        self.step(plaintext_read, plaintext_write)?;
+    async fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+        self.step(buffer_set)?;
         Stream::write_or_read_socket(
             self.stream.split(),
-            &mut self.ciphertext_read,
-            &mut self.ciphertext_write,
+            &mut buffer_set.ciphertext_read,
+            &mut buffer_set.ciphertext_write,
         )
         .await?;
-        self.step(plaintext_read, plaintext_write)
+        self.step(buffer_set)
     }
 }

@@ -148,12 +148,15 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         params: &P,
         context: &ConnContext,
     ) -> Result<Self> {
-        let operation = buffer_set.write_messages(|buf| {
+        if let Statement::Sql(_) = statement {
+            buffer_set.save_natural_oids(params, context)?;
+        }
+        let natural_oids = &buffer_set.natural_oids;
+        let operation = buffer_set.write_buffer.write_messages(|buf| {
             let operation = match statement {
                 Statement::Sql(sql) => {
-                    let param_oids = params.natural_oids(context)?;
-                    write_parse(buf, "", &sql, &param_oids)?;
-                    write_bind(buf, "", "", params, &param_oids, context)?;
+                    write_parse(buf, "", &sql, natural_oids)?;
+                    write_bind(buf, "", "", params, natural_oids, context)?;
                     Operation::ExecuteSql
                 }
                 Statement::Prepared(stmt) => {
@@ -444,12 +447,15 @@ impl BindStateMachine {
         params: &P,
         context: &ConnContext,
     ) -> Result<Self> {
-        let state = buffer_set.write_messages(|buf| {
+        if let Statement::Sql(_) = statement {
+            buffer_set.save_natural_oids(params, context)?;
+        }
+        let natural_oids = &buffer_set.natural_oids;
+        let state = buffer_set.write_buffer.write_messages(|buf| {
             let state = match statement {
                 Statement::Sql(sql) => {
-                    let param_oids = params.natural_oids(context)?;
-                    write_parse(buf, "", &sql, &param_oids)?;
-                    write_bind(buf, portal_name, "", params, &param_oids, context)?;
+                    write_parse(buf, "", &sql, natural_oids)?;
+                    write_bind(buf, portal_name, "", params, natural_oids, context)?;
                     BindState::WaitingParse
                 }
                 Statement::Prepared(stmt) => {

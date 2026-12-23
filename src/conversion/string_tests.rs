@@ -226,12 +226,12 @@ fn xml_encode() {
     assert_eq!(owned, buf);
 }
 
-const MOOD: Oid = 20084;
-const EMAIL: Oid = 20085;
-const CITEXT: Oid = 20086;
-const JSONB_DOMAIN: Oid = 20087;
-const POSITIVE: Oid = 20088;
-const UNREGISTERED: Oid = 29999;
+const MOOD: Oid = Oid::new(20084);
+const EMAIL: Oid = Oid::new(20085);
+const CITEXT: Oid = Oid::new(20086);
+const JSONB_DOMAIN: Oid = Oid::new(20087);
+const POSITIVE: Oid = Oid::new(20088);
+const UNREGISTERED: Oid = Oid::new(29999);
 
 fn custom_context() -> ConnContext {
     let registry: TypeRegistry = [
@@ -334,8 +334,8 @@ fn text_format_decodes_any_oid() {
             POSITIVE,
             MOOD,
             UNREGISTERED,
-            0,
-            Oid::MAX,
+            Oid::new(0),
+            Oid::new(u32::MAX),
         ] {
             assert_eq!(String::from_text(oid, b"{1,2}", context).unwrap(), "{1,2}");
             assert_eq!(<&str>::from_text(oid, b"{1,2}", context).unwrap(), "{1,2}");
@@ -386,8 +386,8 @@ fn binary_decode_rejects_other_builtin_oids() {
             oid::UUID,
             oid::TEXT_ARRAY,
             oid::VOID,
-            0,
-            Oid::MAX,
+            Oid::new(0),
+            Oid::new(u32::MAX),
         ] {
             String::from_binary(oid, b"text", context).unwrap_err();
             <&str>::from_binary(oid, b"text", context).unwrap_err();
@@ -469,8 +469,8 @@ fn encode_rejects_other_builtin_oids() {
             oid::UUID,
             oid::TEXT_ARRAY,
             oid::VOID,
-            0,
-            Oid::MAX,
+            Oid::new(0),
+            Oid::new(u32::MAX),
         ] {
             let mut buf = b"xy".to_vec();
             let error = "1".encode(target_oid, &mut buf, context).unwrap_err();
@@ -526,15 +526,15 @@ fn natural_oid_is_text() {
     }
 }
 
-const SHORT_NAME: Oid = 20089;
-const NICKNAME: Oid = 20090;
-const PATH_DOMAIN: Oid = 20091;
-const PRICE: Oid = 20092;
-const OWN_BASE: Oid = 20093;
-const MOODS: Oid = 20094;
-const BEST_MOOD: Oid = 20095;
-const HSTORE: Oid = 20096;
-const TAGS: Oid = 20097;
+const SHORT_NAME: Oid = Oid::new(20089);
+const NICKNAME: Oid = Oid::new(20090);
+const PATH_DOMAIN: Oid = Oid::new(20091);
+const PRICE: Oid = Oid::new(20092);
+const OWN_BASE: Oid = Oid::new(20093);
+const MOODS: Oid = Oid::new(20094);
+const BEST_MOOD: Oid = Oid::new(20095);
+const HSTORE: Oid = Oid::new(20096);
+const TAGS: Oid = Oid::new(20097);
 
 fn nested_context() -> ConnContext {
     let registry: TypeRegistry = [

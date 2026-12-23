@@ -2,12 +2,16 @@
 
 use std::ops::Range;
 
+use zerocopy::IntoBytes;
+
 use crate::buffer_set::BufferSet;
 use crate::consts::LARGE_MESSAGE_LIMIT_FROM_CLIENT;
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::protocol::backend::{CommandComplete, CopyDone, ErrorResponse, ReadyForQuery, msg_type};
-use crate::protocol::codec::{read_u8, write_i16, write_i32, write_u8, write_u16, write_u32};
+use crate::protocol::codec::{
+    read_u8, write_bytes, write_i16, write_i32, write_u8, write_u16, write_u32,
+};
 use crate::protocol::frontend::{
     begin_copy_data, end_copy_data, write_copy_done, write_copy_fail, write_query,
 };
@@ -138,11 +142,11 @@ impl CopyOutStateMachine {
         let row_description = &mut buffer_set.column_buffer;
         row_description.clear();
         write_u16(row_description, field_count);
-        for &oid in oids {
+        for oid in oids {
             write_u8(row_description, 0);
             write_u32(row_description, 0);
             write_i16(row_description, 0);
-            write_u32(row_description, oid);
+            write_bytes(row_description, oid.as_bytes());
             write_i16(row_description, 0);
             write_i32(row_description, -1);
             write_u16(row_description, FormatCode::Binary as u16);
@@ -280,7 +284,7 @@ pub struct CopyInStateMachine {
     is_binary: bool,
     binary_header_written: bool,
     bytes_pushed: bool,
-    natural_oids: Option<Vec<Oid>>,
+    natural_oids_saved: bool,
     copy_data_start: Option<usize>,
     rows: Option<u64>,
 }
@@ -295,7 +299,7 @@ impl CopyInStateMachine {
             is_binary: false,
             binary_header_written: false,
             bytes_pushed: false,
-            natural_oids: None,
+            natural_oids_saved: false,
             copy_data_start: None,
             rows: None,
         })
@@ -320,22 +324,21 @@ impl CopyInStateMachine {
     ) -> Result<()> {
         match (self.state, self.is_binary, self.bytes_pushed) {
             (CopyInState::CopyInMode, true, false) => {
+                if !self.natural_oids_saved {
+                    buffer_set.save_natural_oids(row, context)?;
+                    self.natural_oids_saved = true;
+                }
                 let buf = &mut buffer_set.write_buffer.bytes;
                 let row_start = buf.len();
                 let copy_data_start = self.copy_data_start;
-                let natural_oids = match self.natural_oids.take() {
-                    Some(natural_oids) => natural_oids,
-                    None => row.natural_oids(context)?,
-                };
                 let written = write_binary_row(
                     buf,
                     &mut self.copy_data_start,
                     row,
-                    &natural_oids,
+                    &buffer_set.natural_oids,
                     self.binary_header_written,
                     context,
                 );
-                self.natural_oids = Some(natural_oids);
                 match written {
                     Ok(()) => {
                         self.binary_header_written = true;

@@ -8,9 +8,10 @@ use std::env;
 use zero_postgres::conversion::{ConnContext, FromRow};
 use zero_postgres::r#macro::FromRow;
 use zero_postgres::protocol::backend::query::{DataRow, FieldDescription, FieldDescriptionTail};
+use zero_postgres::protocol::types::{Oid, oid};
 use zero_postgres::sync::Conn;
 use zero_postgres::{ConversionReason, Error, RowDecodeError, ValueDecodeError};
-use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
+use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE};
 
 fn get_conn() -> Result<Conn, Error> {
     let db_url =
@@ -650,9 +651,9 @@ fn field_named_like_another_field_with_set_suffix() -> Result<(), Error> {
 
 fn text_tail() -> FieldDescriptionTail {
     FieldDescriptionTail {
-        table_oid: U32BE::new(0),
+        table_oid: Oid::new(0),
         column_id: I16BE::new(0),
-        type_oid: U32BE::new(25),
+        type_oid: oid::TEXT,
         type_size: I16BE::new(-1),
         type_modifier: I32BE::new(-1),
         format: U16BE::new(0),
@@ -665,7 +666,7 @@ fn decode_user_with_optional(
 ) -> Result<UserWithOptional, RowDecodeError> {
     let tail = text_tail();
     let mut id_tail = text_tail();
-    id_tail.type_oid = U32BE::new(20);
+    id_tail.type_oid = oid::INT8;
     let cols = [
         FieldDescription {
             name: "id",
@@ -692,9 +693,9 @@ fn decode_user_with_optional(
 fn decode_user(payload: &[u8], binary: bool) -> Result<User, RowDecodeError> {
     let tail = text_tail();
     let mut id_tail = text_tail();
-    id_tail.type_oid = U32BE::new(20);
+    id_tail.type_oid = oid::INT8;
     let mut age_tail = text_tail();
-    age_tail.type_oid = U32BE::new(23);
+    age_tail.type_oid = oid::INT4;
     let cols = [
         FieldDescription {
             name: "id",
@@ -721,7 +722,7 @@ fn decode_user(payload: &[u8], binary: bool) -> Result<User, RowDecodeError> {
 fn assert_malformed_column<T: std::fmt::Debug>(
     result: Result<T, RowDecodeError>,
     expected_index: usize,
-    expected_oid: u32,
+    expected_oid: Oid,
     expected: &str,
 ) {
     assert!(
@@ -772,13 +773,13 @@ fn derive_rejects_missing_value_for_option_field() {
     assert_malformed_column(
         decode_user_with_optional(TEXT_ID_AND_NAME, false),
         2,
-        25,
+        Oid::new(25),
         "DataRow: missing value",
     );
     assert_malformed_column(
         decode_user_with_optional(BINARY_ID_AND_NAME, true),
         2,
-        25,
+        Oid::new(25),
         "DataRow: missing value",
     );
 }
@@ -788,13 +789,13 @@ fn derive_rejects_missing_value_for_non_option_field() {
     assert_malformed_column(
         decode_user(TEXT_ID_AND_NAME, false),
         2,
-        23,
+        Oid::new(23),
         "DataRow: missing value",
     );
     assert_malformed_column(
         decode_user(BINARY_ID_AND_NAME, true),
         2,
-        23,
+        Oid::new(23),
         "DataRow: missing value",
     );
 }
@@ -810,25 +811,25 @@ fn derive_rejects_negative_value_length_other_than_null() {
     assert_malformed_column(
         decode_user_with_optional(&text, false),
         2,
-        25,
+        Oid::new(25),
         "DataRow: invalid value length",
     );
     assert_malformed_column(
         decode_user_with_optional(&binary, true),
         2,
-        25,
+        Oid::new(25),
         "DataRow: invalid value length",
     );
     assert_malformed_column(
         decode_user(&text, false),
         2,
-        23,
+        Oid::new(23),
         "DataRow: invalid value length",
     );
     assert_malformed_column(
         decode_user(&binary, true),
         2,
-        23,
+        Oid::new(23),
         "DataRow: invalid value length",
     );
 }
@@ -844,20 +845,25 @@ fn derive_rejects_truncated_value() {
     assert_malformed_column(
         decode_user_with_optional(&text, false),
         2,
-        25,
+        Oid::new(25),
         "DataRow: truncated value",
     );
     assert_malformed_column(
         decode_user_with_optional(&binary, true),
         2,
-        25,
+        Oid::new(25),
         "DataRow: truncated value",
     );
-    assert_malformed_column(decode_user(&text, false), 2, 23, "DataRow: truncated value");
+    assert_malformed_column(
+        decode_user(&text, false),
+        2,
+        Oid::new(23),
+        "DataRow: truncated value",
+    );
     assert_malformed_column(
         decode_user(&binary, true),
         2,
-        23,
+        Oid::new(23),
         "DataRow: truncated value",
     );
 }
@@ -880,13 +886,13 @@ fn derive_rejects_malformed_value_in_skipped_column() {
     assert_malformed_column(
         PartialUser::from_row_text(&cols, DataRow::parse(&payload).unwrap(), &context),
         0,
-        25,
+        Oid::new(25),
         "DataRow: invalid value length",
     );
     assert_malformed_column(
         PartialUser::from_row_binary(&cols, DataRow::parse(&payload).unwrap(), &context),
         0,
-        25,
+        Oid::new(25),
         "DataRow: invalid value length",
     );
 }

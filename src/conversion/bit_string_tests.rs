@@ -64,10 +64,10 @@ fn bit_string_encode_oid_mismatch() {
 fn bit_string_encode_unspecified_oid() {
     let mut buf = Vec::new();
     (&[0x80_u8][..], 1_u32)
-        .encode(0, &mut buf, &ConnContext::default())
+        .encode(Oid::new(0), &mut buf, &ConnContext::default())
         .unwrap_err();
     (vec![0x80_u8], 1_u32)
-        .encode(0, &mut buf, &ConnContext::default())
+        .encode(Oid::new(0), &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }

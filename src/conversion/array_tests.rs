@@ -282,8 +282,8 @@ fn from_text_rejects_malformed_arrays() {
     PgArray::<i32>::from_text(oid::INT4, b"{1}", &ConnContext::default()).unwrap_err();
 }
 
-const MOOD: Oid = 20084;
-const MOOD_ARRAY: Oid = 20085;
+const MOOD: Oid = Oid::new(20084);
+const MOOD_ARRAY: Oid = Oid::new(20085);
 
 fn mood_context() -> ConnContext {
     let registry: TypeRegistry = [
@@ -303,7 +303,7 @@ fn mood_context() -> ConnContext {
 }
 
 fn mood_array_bytes() -> Vec<u8> {
-    let mut bytes = words(&[1, 1, MOOD as i32, 3, 1, 3]);
+    let mut bytes = words(&[1, 1, MOOD.get() as i32, 3, 1, 3]);
     bytes.extend_from_slice(b"sad");
     bytes.extend_from_slice(&words(&[-1, 5]));
     bytes.extend_from_slice(b"happy");
@@ -373,8 +373,8 @@ fn registry_entry_that_is_not_an_array_is_rejected() {
     PgArray::<&str>::from_text(MOOD, b"{sad}", &context).unwrap_err();
 }
 
-const EMAIL: Oid = 20090;
-const EMAIL_ARRAY: Oid = 20091;
+const EMAIL: Oid = Oid::new(20090);
+const EMAIL_ARRAY: Oid = Oid::new(20091);
 
 fn email_context() -> ConnContext {
     let registry: TypeRegistry = [
@@ -399,7 +399,7 @@ fn registered_array_of_text_domain_round_trips() {
     let array = PgArray::new(&[2], &[1], vec![Some("a@b"), None]).unwrap();
     let mut buf = Vec::new();
     array.encode(EMAIL_ARRAY, &mut buf, &context).unwrap();
-    let mut expected = words(&[31, 1, 1, EMAIL as i32, 2, 1, 3]);
+    let mut expected = words(&[31, 1, 1, EMAIL.get() as i32, 2, 1, 3]);
     expected.extend_from_slice(b"a@b");
     expected.extend_from_slice(&words(&[-1]));
     assert_eq!(buf, expected);
@@ -720,8 +720,8 @@ fn from_text_unescapes_range_elements() {
     assert_eq!(ranges_from.elements().first(), Some(&(january_1..)));
 }
 
-const INT4_ARRAY_RANGE: Oid = 20092;
-const INT4_ARRAY_RANGE_ARRAY: Oid = 20093;
+const INT4_ARRAY_RANGE: Oid = Oid::new(20092);
+const INT4_ARRAY_RANGE_ARRAY: Oid = Oid::new(20093);
 
 #[test]
 fn from_text_unescapes_ranges_of_arrays() {

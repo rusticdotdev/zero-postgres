@@ -1,9 +1,15 @@
 //! Buffer set for state machine operations.
 
 use std::ops::Range;
+#[cfg(feature = "compio")]
+use std::sync::Arc;
 
+#[cfg(feature = "compio")]
+use crate::buffer_pool::{BufferPool, PooledBuffer};
+use crate::conversion::{ConnContext, ToParams};
 use crate::error::Result;
 use crate::protocol::backend::payload_length;
+use crate::protocol::types::Oid;
 
 const BUFFER_CAPACITY: usize = 8192;
 const HEADER_LENGTH: usize = 5;
@@ -60,13 +66,22 @@ impl ReadBuffer {
     }
 
     #[cfg(feature = "compio")]
-    pub(crate) fn take(&mut self) -> Vec<u8> {
-        std::mem::take(self.reserve_spare_capacity())
+    pub(crate) fn refill(&mut self, pool: &BufferPool) {
+        pool.refill(&mut self.bytes);
     }
 
     #[cfg(feature = "compio")]
-    pub(crate) fn restore(&mut self, bytes: Vec<u8>) {
-        self.bytes = bytes;
+    pub(crate) fn take(&mut self, pool: &Arc<BufferPool>) -> PooledBuffer<Vec<u8>> {
+        self.refill(pool);
+        PooledBuffer::new(
+            Arc::clone(pool),
+            std::mem::take(self.reserve_spare_capacity()),
+        )
+    }
+
+    #[cfg(feature = "compio")]
+    pub(crate) fn restore(&mut self, mut buffer: PooledBuffer<Vec<u8>>) {
+        self.bytes = std::mem::take(&mut *buffer);
     }
 
     fn clear(&mut self) {
@@ -124,9 +139,27 @@ impl WriteBuffer {
     }
 
     #[cfg(feature = "compio")]
-    pub(crate) fn take(&mut self, replacement: Vec<u8>) -> (Vec<u8>, usize) {
+    pub(crate) fn take(
+        &mut self,
+        spare_buffer: &mut Vec<u8>,
+        pool: &Arc<BufferPool>,
+    ) -> (PooledBuffer<Vec<u8>>, usize) {
+        pool.refill(spare_buffer);
         let write_pos = std::mem::take(&mut self.write_pos);
-        (std::mem::replace(&mut self.bytes, replacement), write_pos)
+        let bytes = std::mem::replace(&mut self.bytes, std::mem::take(spare_buffer));
+        (PooledBuffer::new(Arc::clone(pool), bytes), write_pos)
+    }
+
+    pub(crate) fn write_messages<T>(
+        &mut self,
+        write: impl FnOnce(&mut Vec<u8>) -> Result<T>,
+    ) -> Result<T> {
+        let length = self.bytes.len();
+        let result = write(&mut self.bytes);
+        if result.is_err() {
+            self.bytes.truncate(length);
+        }
+        result
     }
 }
 
@@ -135,6 +168,13 @@ pub struct BufferSet {
     pub(crate) read_buffer: ReadBuffer,
     payload: Range<usize>,
     pub(crate) write_buffer: WriteBuffer,
+    #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+    pub(crate) ciphertext_read: ReadBuffer,
+    #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+    pub(crate) ciphertext_write: WriteBuffer,
+    #[cfg(feature = "compio")]
+    pub(crate) spare_buffer: Vec<u8>,
+    pub(crate) natural_oids: Vec<Oid>,
     /// Column buffer for storing RowDescription payload
     pub column_buffer: Vec<u8>,
     /// Type byte of the last message read
@@ -148,6 +188,13 @@ impl BufferSet {
             read_buffer: ReadBuffer::with_capacity(BUFFER_CAPACITY),
             payload: 0..0,
             write_buffer: WriteBuffer::with_capacity(BUFFER_CAPACITY),
+            #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+            ciphertext_read: ReadBuffer::default(),
+            #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+            ciphertext_write: WriteBuffer::default(),
+            #[cfg(feature = "compio")]
+            spare_buffer: Vec::new(),
+            natural_oids: Vec::new(),
             column_buffer: Vec::with_capacity(512),
             type_byte: 0,
         }
@@ -157,6 +204,12 @@ impl BufferSet {
         self.read_buffer.clear();
         self.payload = 0..0;
         self.write_buffer.clear();
+        #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+        {
+            self.ciphertext_read.clear();
+            self.ciphertext_write.clear();
+        }
+        self.natural_oids.clear();
         self.column_buffer.clear();
         self.type_byte = 0;
     }
@@ -164,6 +217,14 @@ impl BufferSet {
     pub(crate) fn shrink_to(&mut self, capacity: usize) {
         self.read_buffer.bytes.shrink_to(capacity);
         self.write_buffer.bytes.shrink_to(capacity);
+        #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+        {
+            self.ciphertext_read.bytes.shrink_to(capacity);
+            self.ciphertext_write.bytes.shrink_to(capacity);
+        }
+        #[cfg(feature = "compio")]
+        self.spare_buffer.shrink_to(capacity);
+        self.natural_oids.shrink_to(capacity / size_of::<Oid>());
         self.column_buffer.shrink_to(capacity);
     }
 
@@ -177,16 +238,30 @@ impl BufferSet {
             .extend_from_slice(&self.read_buffer.bytes[self.payload.clone()]);
     }
 
+    pub(crate) fn save_natural_oids<P: ToParams + ?Sized>(
+        &mut self,
+        params: &P,
+        context: &ConnContext,
+    ) -> Result<()> {
+        self.natural_oids.clear();
+        self.natural_oids.resize(params.param_count(), Oid::new(0));
+        params.write_natural_oids(&mut self.natural_oids, context)?;
+        Ok(())
+    }
+
     pub fn write_messages<T>(
         &mut self,
         write: impl FnOnce(&mut Vec<u8>) -> Result<T>,
     ) -> Result<T> {
-        let length = self.write_buffer.bytes.len();
-        let result = write(&mut self.write_buffer.bytes);
-        if result.is_err() {
-            self.write_buffer.bytes.truncate(length);
+        self.write_buffer.write_messages(write)
+    }
+
+    pub(crate) fn has_unsent(&self) -> bool {
+        #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
+        if !self.ciphertext_write.is_empty() {
+            return true;
         }
-        result
+        !self.write_buffer.is_empty()
     }
 
     pub(crate) fn has_unread(&self) -> bool {

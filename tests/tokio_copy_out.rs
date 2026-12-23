@@ -4,14 +4,14 @@ use std::future::pending;
 use std::time::Duration;
 
 use zero_postgres::Error;
-use zero_postgres::protocol::types::TransactionStatus;
+use zero_postgres::protocol::types::{Oid, TransactionStatus, oid};
 use zero_postgres::tokio::{Conn, CopyOut};
 
 const NOT_COPY_OUT: &str = "Conn::copy_out requires a single `COPY .. TO STDOUT` statement";
 const DISCARDED_READ_ERROR: &str = "the closure discarded an error returned by CopyOut";
 const COPY_CSV: &str = "COPY copy_out_test TO STDOUT (FORMAT csv)";
 const COPY_BINARY: &str = "COPY t TO STDOUT (FORMAT binary)";
-const READ_ROW_OIDS: [u32; 3] = [23, 25, 20];
+const READ_ROW_OIDS: [Oid; 3] = [oid::INT4, oid::TEXT, oid::INT8];
 const COPY_FAILING_ON_THIRD_ROW: &str =
     "COPY (SELECT 1/(3-i) FROM generate_series(1,5) i) TO STDOUT";
 
@@ -540,7 +540,7 @@ async fn read_row_with_wrong_oid_count_is_rejected() -> Result<(), Error> {
 
     let result = conn
         .copy_out(COPY_BINARY, async |copy| {
-            copy.set_oids(&[23, 25])?;
+            copy.set_oids(&[Oid::new(23), Oid::new(25)])?;
             copy.read_row::<(i32, Option<&str>)>().await.map(drop)
         })
         .await;
@@ -594,7 +594,7 @@ async fn read_row_reads_large_copy_completely() -> Result<(), Error> {
         .copy_out(
             "COPY (SELECT i, i::text FROM generate_series(1, 100000) i) TO STDOUT (FORMAT binary)",
             async |copy| {
-                copy.set_oids(&[23, 25])?;
+                copy.set_oids(&[Oid::new(23), Oid::new(25)])?;
                 while let Some((number, text)) = copy.read_row::<(i32, &str)>().await? {
                     total += i64::from(number) + text.len() as i64;
                 }

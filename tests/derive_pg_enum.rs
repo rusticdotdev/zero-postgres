@@ -12,12 +12,12 @@ use zero_postgres::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const MOOD_OID: Oid = 40001;
-const MOOD_ARRAY_OID: Oid = 40002;
-const OTHER_ENUM_OID: Oid = 40003;
-const OTHER_SCHEMA_MOOD_OID: Oid = 40004;
-const BASE_MOOD_OID: Oid = 40005;
-const CASED_OID: Oid = 40100;
+const MOOD_OID: Oid = Oid::new(40001);
+const MOOD_ARRAY_OID: Oid = Oid::new(40002);
+const OTHER_ENUM_OID: Oid = Oid::new(40003);
+const OTHER_SCHEMA_MOOD_OID: Oid = Oid::new(40004);
+const BASE_MOOD_OID: Oid = Oid::new(40005);
+const CASED_OID: Oid = Oid::new(40100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PgEnum)]
 #[pg_enum(name = "mood")]
@@ -232,6 +232,15 @@ fn encoded<T: ToWireValue>(
     Ok(buf)
 }
 
+fn natural_oids<P: ToParams>(
+    params: &P,
+    context: &ConnContext,
+) -> Result<Vec<Oid>, ParamsEncodeError> {
+    let mut natural_oids = vec![Oid::new(0); params.param_count()];
+    params.write_natural_oids(&mut natural_oids, context)?;
+    Ok(natural_oids)
+}
+
 fn registry_mismatch_description(pg_type_name: &str) -> String {
     format!("the TypeRegistry does not have this oid as PostgreSQL type \"{pg_type_name}\"")
 }
@@ -350,11 +359,14 @@ fn inferred_name_is_snake_case_of_ident() -> TestResult {
         length_prefixed(b"AllDoneV2")
     );
 
-    let wrong_cases = enum_context(&[(CASED_OID, "OrderStatus"), (CASED_OID + 1, "orderstatus")]);
+    let wrong_cases = enum_context(&[
+        (CASED_OID, "OrderStatus"),
+        (Oid::new(CASED_OID.get() + 1), "orderstatus"),
+    ]);
     assert_eq!(OrderStatus::natural_oid(&wrong_cases), None);
     assert_decode_type_mismatch::<OrderStatus>(CASED_OID, b"Pending", &wrong_cases, "order_status");
     assert_decode_type_mismatch::<OrderStatus>(
-        CASED_OID + 1,
+        Oid::new(CASED_OID.get() + 1),
         b"Pending",
         &wrong_cases,
         "order_status",
@@ -541,9 +553,14 @@ fn decode_rejects_oid_not_named_like_the_enum() {
     assert_decode_type_mismatch::<Mood>(MOOD_ARRAY_OID, b"Happy", &context, "mood");
     assert_decode_type_mismatch::<Mood>(oid::TEXT, b"Happy", &context, "mood");
     assert_decode_type_mismatch::<Mood>(oid::VARCHAR, b"Happy", &context, "mood");
-    assert_decode_type_mismatch::<Mood>(0, b"Happy", &context, "mood");
-    assert_decode_type_mismatch::<Mood>(Oid::MAX, b"Happy", &context, "mood");
-    assert_decode_type_mismatch::<Mood>(MOOD_OID + 1000, b"Happy", &context, "mood");
+    assert_decode_type_mismatch::<Mood>(Oid::new(0), b"Happy", &context, "mood");
+    assert_decode_type_mismatch::<Mood>(Oid::new(u32::MAX), b"Happy", &context, "mood");
+    assert_decode_type_mismatch::<Mood>(
+        Oid::new(MOOD_OID.get() + 1000),
+        b"Happy",
+        &context,
+        "mood",
+    );
 
     let empty = ConnContext::default();
     assert_decode_type_mismatch::<Mood>(MOOD_OID, b"Happy", &empty, "mood");
@@ -559,7 +576,10 @@ fn natural_oid_known_unknown_and_ambiguous() {
         None
     );
     assert_eq!(
-        Mood::natural_oid(&enum_context(&[(MOOD_OID, "moods"), (MOOD_OID + 1, "moo")])),
+        Mood::natural_oid(&enum_context(&[
+            (MOOD_OID, "moods"),
+            (Oid::new(MOOD_OID.get() + 1), "moo")
+        ])),
         None
     );
 
@@ -598,8 +618,8 @@ fn encode_rejects_target_oid_not_named_like_the_enum() {
         oid::TEXT,
         oid::VARCHAR,
         oid::INT4,
-        0,
-        Oid::MAX,
+        Oid::new(0),
+        Oid::new(u32::MAX),
     ] {
         assert_encode_error(&Mood::Happy, target_oid, &context, "mood");
         assert_encode_error(&Some(Mood::Happy), target_oid, &context, "mood");
@@ -651,7 +671,7 @@ fn params_mixing_enum_and_builtin_types() -> TestResult {
     let params = (Mood::Happy, Some(Mood::Sad), None::<Mood>, 7_i32, "x");
     assert_eq!(params.param_count(), 5);
     assert_eq!(
-        params.natural_oids(&context)?,
+        natural_oids(&params, &context)?,
         vec![MOOD_OID, MOOD_OID, MOOD_OID, oid::INT4, oid::TEXT]
     );
     let mut buf = Vec::new();
@@ -669,7 +689,7 @@ fn params_mixing_enum_and_builtin_types() -> TestResult {
 
     let params = (Mood::Happy, 7_i32);
     assert!(matches!(
-        params.natural_oids(&ConnContext::default()),
+        natural_oids(&params, &ConnContext::default()),
         Err(ParamsEncodeError::NoNaturalOid { index: 0, .. })
     ));
     let mut buf = Vec::new();
@@ -690,7 +710,7 @@ fn params_mixing_enum_and_builtin_types() -> TestResult {
     );
 
     let list = vec![Mood::Sad, Mood::Ok];
-    assert_eq!(list.natural_oids(&context)?, vec![MOOD_OID, MOOD_OID]);
+    assert_eq!(natural_oids(&list, &context)?, vec![MOOD_OID, MOOD_OID]);
     let mut buf = Vec::new();
     list.encode(&[MOOD_OID, MOOD_OID], &mut buf, &context)?;
     assert_eq!(buf, b"\x00\x00\x00\x03Sad\x00\x00\x00\x02Ok");
@@ -784,8 +804,8 @@ fn non_strict_decodes_any_oid_with_any_registry() -> TestResult {
             MOOD_ARRAY_OID,
             oid::TEXT,
             oid::INT4,
-            0,
-            Oid::MAX,
+            Oid::new(0),
+            Oid::new(u32::MAX),
         ] {
             assert_eq!(
                 NonStrictMood::from_text(oid, b"Happy", context)?,
@@ -838,7 +858,14 @@ fn non_strict_encodes_to_any_oid() -> TestResult {
     let empty = ConnContext::default();
     let mood = mood_context();
     for context in [&empty, &mood] {
-        for target_oid in [MOOD_OID, OTHER_ENUM_OID, oid::TEXT, oid::INT4, 0, Oid::MAX] {
+        for target_oid in [
+            MOOD_OID,
+            OTHER_ENUM_OID,
+            oid::TEXT,
+            oid::INT4,
+            Oid::new(0),
+            Oid::new(u32::MAX),
+        ] {
             assert_eq!(
                 encoded(&NonStrictMood::Happy, target_oid, context)?,
                 b"\x00\x00\x00\x05Happy"
@@ -859,7 +886,7 @@ fn non_strict_encodes_to_any_oid() -> TestResult {
     }
     let mut buf = b"xy".to_vec();
     NonStrictMood::Sad.encode(oid::TEXT, &mut buf, &empty)?;
-    NonStrictMood::Happy.encode(0, &mut buf, &empty)?;
+    NonStrictMood::Happy.encode(Oid::new(0), &mut buf, &empty)?;
     assert_eq!(buf, b"xy\x00\x00\x00\x03Sad\x00\x00\x00\x05Happy");
     Ok(())
 }
@@ -871,7 +898,7 @@ fn non_strict_natural_oid_still_uses_registry() -> TestResult {
     assert_eq!(NonStrictKebab::natural_oid(&empty), None);
     assert_eq!(NonStrictInferred::natural_oid(&empty), None);
     assert!(matches!(
-        (NonStrictMood::Happy,).natural_oids(&empty),
+        natural_oids(&(NonStrictMood::Happy,), &empty),
         Err(ParamsEncodeError::NoNaturalOid { index: 0, .. })
     ));
 
@@ -951,7 +978,7 @@ fn strict_true_behaves_like_default() -> TestResult {
     );
     assert_decode_unknown_label::<StrictMood>(MOOD_OID, b"happy", &context);
     let empty = ConnContext::default();
-    for oid in [OTHER_ENUM_OID, MOOD_ARRAY_OID, oid::TEXT, 0] {
+    for oid in [OTHER_ENUM_OID, MOOD_ARRAY_OID, oid::TEXT, Oid::new(0)] {
         assert_decode_type_mismatch::<StrictMood>(oid, b"Happy", &context, "mood");
         assert_encode_error(&StrictMood::Happy, oid, &context, "mood");
         assert_decode_type_mismatch::<StrictMood>(oid, b"Happy", &empty, "mood");

@@ -20,6 +20,7 @@
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
 use crate::protocol::backend::query::{DataRow, FieldDescription};
+use crate::protocol::types::Oid;
 use crate::{ConversionReason, RowDecodeError, ValueDecodeError};
 
 // Re-export big-endian types for convenience
@@ -249,7 +250,8 @@ where
         let column_error = |reason| RowDecodeError::Column {
             index,
             source: ValueDecodeError::new::<T>(
-                cols.get(index).map_or(0, FieldDescription::type_oid),
+                cols.get(index)
+                    .map_or(Oid::new(0), FieldDescription::type_oid),
                 reason,
             ),
         };

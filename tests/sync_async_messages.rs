@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use zero_postgres::handler::CollectHandler;
+use zero_postgres::protocol::types::{Oid, oid};
 use zero_postgres::sync::Conn;
 use zero_postgres::{AsyncMessage, Error, Opts, PreparedStatement};
 
@@ -19,7 +20,7 @@ const NOTICES_PER_ROW: i32 = 10;
 const NOTIFICATIONS_PER_TRANSACTION: usize = 10;
 const MIXED_OPERATION_ROUNDS: i32 = 100;
 const MIXED_OPERATION_ROWS: i32 = 100;
-const MIXED_TABLE_OIDS: [u32; 2] = [23, 17];
+const MIXED_TABLE_OIDS: [Oid; 2] = [oid::INT4, oid::BYTEA];
 
 const CREATE_LOGIN_TRIGGER: &str = "
     CREATE FUNCTION raise_login_notices() RETURNS event_trigger LANGUAGE plpgsql AS $$

@@ -111,18 +111,18 @@ impl_from_row_tuple!(12: 0 => T1, 1 => T2, 2 => T3, 3 => T4, 4 => T5, 5 => T6, 6
 
 #[cfg(test)]
 mod tests {
-    use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
+    use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE};
 
     use super::*;
     use crate::error::{ConversionReason, Error};
     use crate::protocol::backend::query::FieldDescriptionTail;
-    use crate::protocol::types::oid;
+    use crate::protocol::types::{Oid, oid};
 
     fn int4_tail() -> FieldDescriptionTail {
         FieldDescriptionTail {
-            table_oid: U32BE::new(0),
+            table_oid: Oid::new(0),
             column_id: I16BE::new(0),
-            type_oid: U32BE::new(oid::INT4),
+            type_oid: oid::INT4,
             type_size: I16BE::new(4),
             type_modifier: I32BE::new(-1),
             format: U16BE::new(1),

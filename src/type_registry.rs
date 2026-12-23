@@ -4,6 +4,8 @@ mod tests;
 
 use std::sync::{Arc, LazyLock};
 
+use zerocopy::IntoBytes;
+
 use crate::conn_context::ConnContext;
 use crate::conversion::{FromRow, PgArray, ToWireValue};
 use crate::error::{Error, RowDecodeError, ValueEncodeError};
@@ -238,7 +240,7 @@ impl ToWireValue for TypeNames<'_> {
                 buf.extend_from_slice(&((20 + names_length) as i32).to_be_bytes());
                 buf.extend_from_slice(&1_i32.to_be_bytes());
                 buf.extend_from_slice(&0_i32.to_be_bytes());
-                buf.extend_from_slice(&oid::TEXT.to_be_bytes());
+                buf.extend_from_slice(oid::TEXT.as_bytes());
                 buf.extend_from_slice(&(self.0.len() as i32).to_be_bytes());
                 buf.extend_from_slice(&1_i32.to_be_bytes());
                 for name in self.0 {

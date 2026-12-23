@@ -25,7 +25,7 @@ use x509_cert::der::oid::db::rfc5912::{
 use x509_cert::der::{Any, Decode, Reader, TagMode, TagNumber};
 use x509_cert::spki::AlgorithmIdentifierOwned;
 
-use crate::buffer_set::{ReadBuffer, WriteBuffer};
+use crate::buffer_set::{BufferSet, ReadBuffer, WriteBuffer};
 use crate::error::{Error, Result};
 use crate::opts::Opts;
 
@@ -136,18 +136,20 @@ fn server_name(host: &str) -> Result<ServerName<'static>> {
 pub struct TlsStream<S> {
     pub(crate) stream: S,
     connection: UnbufferedClientConnection,
-    pub(crate) ciphertext_read: ReadBuffer,
-    pub(crate) ciphertext_write: WriteBuffer,
     error: Option<rustls::Error>,
 }
 
 impl<S> TlsStream<S> {
-    pub fn new(stream: S, host: &str, config: Arc<ClientConfig>) -> Result<Self> {
+    pub fn new(
+        stream: S,
+        host: &str,
+        config: Arc<ClientConfig>,
+        ciphertext_read: &mut ReadBuffer,
+    ) -> Result<Self> {
+        ciphertext_read.reserve_unread(CIPHERTEXT_READ_CAPACITY);
         Ok(Self {
             stream,
             connection: UnbufferedClientConnection::new(config, server_name(host)?)?,
-            ciphertext_read: ReadBuffer::with_capacity(CIPHERTEXT_READ_CAPACITY),
-            ciphertext_write: WriteBuffer::default(),
             error: None,
         })
     }
@@ -156,27 +158,26 @@ impl<S> TlsStream<S> {
         self.connection.is_handshaking()
     }
 
-    pub fn has_pending_write(&self) -> bool {
-        !self.ciphertext_write.is_empty()
-    }
-
     pub fn tls_server_end_point(&self) -> Option<Vec<u8>> {
         tls_server_end_point(self.connection.peer_certificates()?.first()?)
     }
 
-    pub fn step(
-        &mut self,
-        plaintext_read: &mut ReadBuffer,
-        plaintext_write: &mut WriteBuffer,
-    ) -> Result<()> {
+    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+        let BufferSet {
+            read_buffer: plaintext_read,
+            write_buffer: plaintext_write,
+            ciphertext_read,
+            ciphertext_write,
+            ..
+        } = buffer_set;
         loop {
             let UnbufferedStatus { mut discard, state } = self
                 .connection
-                .process_tls_records(self.ciphertext_read.unread_mut());
+                .process_tls_records(ciphertext_read.unread_mut());
             match state {
                 Err(error) => {
                     self.error = Some(error);
-                    discard = self.ciphertext_read.unread().len();
+                    discard = ciphertext_read.unread().len();
                 }
                 Ok(ConnectionState::ReadTraffic(mut traffic)) => {
                     while let Some(record) = traffic.next_record() {
@@ -186,7 +187,7 @@ impl<S> TlsStream<S> {
                     }
                 }
                 Ok(ConnectionState::EncodeTlsData(mut data)) => {
-                    Self::append_ciphertext(&mut self.ciphertext_write, |ciphertext| {
+                    Self::append_ciphertext(ciphertext_write, |ciphertext| {
                         data.encode(ciphertext).map_err(|error| match error {
                             EncodeError::InsufficientSize(error) => Some(error),
                             EncodeError::AlreadyEncoded => None,
@@ -196,11 +197,11 @@ impl<S> TlsStream<S> {
                 Ok(ConnectionState::TransmitTlsData(data)) => data.done(),
                 Ok(ConnectionState::WriteTraffic(mut traffic))
                     if !plaintext_write.is_empty()
-                        && self.ciphertext_write.unsent().len() < CIPHERTEXT_WRITE_LIMIT =>
+                        && ciphertext_write.unsent().len() < CIPHERTEXT_WRITE_LIMIT =>
                 {
                     let unencrypted = plaintext_write.unsent();
                     let chunk = &unencrypted[..unencrypted.len().min(CIPHERTEXT_WRITE_LIMIT)];
-                    Self::append_ciphertext(&mut self.ciphertext_write, |ciphertext| {
+                    Self::append_ciphertext(ciphertext_write, |ciphertext| {
                         traffic
                             .encrypt(chunk, ciphertext)
                             .map_err(|error| match error {
@@ -212,9 +213,9 @@ impl<S> TlsStream<S> {
                     plaintext_write.advance(encrypted);
                 }
                 Ok(_) => {
-                    self.ciphertext_read.consume(discard);
-                    self.ciphertext_read.discard_consumed();
-                    return match self.error.take_if(|_| self.ciphertext_write.is_empty()) {
+                    ciphertext_read.consume(discard);
+                    ciphertext_read.discard_consumed();
+                    return match self.error.take_if(|_| ciphertext_write.is_empty()) {
                         Some(error) if self.connection.is_handshaking() => Err(error.into()),
                         Some(error) => {
                             Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
@@ -223,7 +224,7 @@ impl<S> TlsStream<S> {
                     };
                 }
             }
-            self.ciphertext_read.consume(discard);
+            ciphertext_read.consume(discard);
         }
     }
 

@@ -33,7 +33,7 @@ async fn oid_of(conn: &mut Conn, type_name: &str) -> Result<Oid, Error> {
     let row: Option<(Oid,)> = conn
         .exec_first("SELECT $1::text::regtype::oid", (type_name,))
         .await?;
-    Ok(row.map_or(0, |(oid,)| oid))
+    Ok(row.map_or(Oid::new(0), |(oid,)| oid))
 }
 
 #[compio::test]

@@ -3,6 +3,7 @@
 mod tests;
 
 use arrayvec::ArrayVec;
+use zerocopy::IntoBytes;
 
 use crate::error::{ConversionReason, Error, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
@@ -158,7 +159,7 @@ fn encode_header_and_elements<T: ToWireValue>(
     buf.extend_from_slice(&(array.shape.len() as i32).to_be_bytes());
     let has_null_position = buf.len();
     buf.extend_from_slice(&0_i32.to_be_bytes());
-    buf.extend_from_slice(&element_oid.to_be_bytes());
+    buf.extend_from_slice(element_oid.as_bytes());
     for (&axis_length, &start_index) in array.shape.iter().zip(&array.start_indices) {
         buf.extend_from_slice(&(axis_length as i32).to_be_bytes());
         buf.extend_from_slice(&start_index.to_be_bytes());
@@ -233,7 +234,9 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(
     .filter(|ndim| *ndim <= MAX_DIMENSIONS)
     .ok_or_else(|| malformed("array has an invalid number of dimensions"))?;
     let _has_null = take_4_bytes(&mut unread).map_err(truncated)?;
-    let element_oid = Oid::from_be_bytes(take_4_bytes(&mut unread).map_err(truncated)?);
+    let element_oid = Oid::new(u32::from_be_bytes(
+        take_4_bytes(&mut unread).map_err(truncated)?,
+    ));
     if element_oid != expected_element_oid {
         return Err(malformed("array elements have an unexpected oid"));
     }

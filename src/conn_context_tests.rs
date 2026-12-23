@@ -1,6 +1,6 @@
 use super::*;
 use crate::error::Error;
-use crate::protocol::types::oid;
+use crate::protocol::types::{Oid, oid};
 use crate::type_registry::CatalogRow;
 
 fn server_params_with_version(server_version: Option<&str>) -> ReportedParameters {
@@ -19,13 +19,13 @@ fn context_with_version(server_version: Option<&str>) -> ConnContext {
 
 fn mood_registry() -> TypeRegistry {
     TypeRegistry::from_catalog(vec![CatalogRow {
-        oid: 20085,
+        oid: Oid::new(20085),
         schema: "public".into(),
         name: "mood".into(),
         typtype: i32::from(b'e'),
         typcategory: i32::from(b'E'),
-        typelem: 0,
-        typbasetype: 0,
+        typelem: Oid::new(0),
+        typbasetype: Oid::new(0),
         range_subtype: None,
         range_of_multirange: None,
         typsend_is_textsend: false,
@@ -158,8 +158,14 @@ fn default_has_no_server_major_version_and_empty_registry() {
 fn set_registry_replaces_registry() {
     let mut context = context_with_version(Some("16.0"));
     context.set_registry(Arc::new(mood_registry()));
-    assert_eq!(context.registry().oid_by_name("mood"), Some(20085));
-    assert_eq!(context.registry().get(20085).unwrap().name, "mood");
+    assert_eq!(
+        context.registry().oid_by_name("mood"),
+        Some(Oid::new(20085))
+    );
+    assert_eq!(
+        context.registry().get(Oid::new(20085)).unwrap().name,
+        "mood"
+    );
     assert_eq!(context.server_major_version(), Some(16));
 
     let registry = Arc::new(TypeRegistry::default());
@@ -175,7 +181,7 @@ fn clone_keeps_server_major_version_and_registry() {
     context.set_registry(Arc::new(mood_registry()));
     let mut cloned = context.clone();
     assert_eq!(cloned.server_major_version(), Some(15));
-    assert_eq!(cloned.registry().oid_by_name("mood"), Some(20085));
+    assert_eq!(cloned.registry().oid_by_name("mood"), Some(Oid::new(20085)));
 
     cloned.set_server_param("server_version", "16.0").unwrap();
     assert_eq!(cloned.server_major_version(), Some(16));

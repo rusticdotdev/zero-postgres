@@ -50,7 +50,7 @@ Postgres does not support multiple statements in a prepared statement.
 ```rust,ignore
 impl Conn {
     fn prepare(&mut self, sql: &str) -> Result<PreparedStatement>;
-    fn prepare_typed(&mut self, sql: &str, param_oids: &[u32]) -> Result<PreparedStatement>;
+    fn prepare_typed(&mut self, sql: &str, param_oids: &[Oid]) -> Result<PreparedStatement>;
     fn prepare_batch(&mut self, queries: &[&str]) -> Result<Vec<PreparedStatement>>;
     fn exec<S, P, H>(&mut self, statement: S, params: P, handler: &mut H) -> Result<(), H::Error>;
     fn exec_drop<S, P>(&mut self, statement: S, params: P) -> Result<Option<u64>>;

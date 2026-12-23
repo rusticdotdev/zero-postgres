@@ -582,7 +582,7 @@ fn pg_range_roundtrip() {
     }
 }
 
-const CUSTOM_RANGE: Oid = 20084;
+const CUSTOM_RANGE: Oid = Oid::new(20084);
 
 fn custom_range_context() -> ConnContext {
     let registry: TypeRegistry = [crate::type_registry::PgType {
@@ -694,7 +694,7 @@ fn pg_range_binary_bound_of_wrong_width() {
     .unwrap_err();
 }
 
-const TEXT_RANGE: Oid = 20086;
+const TEXT_RANGE: Oid = Oid::new(20086);
 
 fn text_range_context() -> ConnContext {
     let registry: TypeRegistry = [crate::type_registry::PgType {

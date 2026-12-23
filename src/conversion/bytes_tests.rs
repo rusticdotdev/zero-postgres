@@ -148,7 +148,7 @@ fn bytea_binary() {
 
 #[test]
 fn bytea_decode_wrong_oid() {
-    for oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, 0] {
+    for oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, Oid::new(0)] {
         Vec::<u8>::from_text(oid, b"\\x00", &ConnContext::default()).unwrap_err();
         Vec::<u8>::from_binary(oid, b"\0", &ConnContext::default()).unwrap_err();
         <&[u8]>::from_text(oid, b"abc", &ConnContext::default()).unwrap_err();
@@ -212,7 +212,7 @@ fn bytea_encode() {
 
 #[test]
 fn bytea_encode_wrong_oid() {
-    for target_oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, 0] {
+    for target_oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, Oid::new(0)] {
         let mut buf = b"xy".to_vec();
         b"abc"
             .as_slice()

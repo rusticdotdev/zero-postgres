@@ -150,7 +150,7 @@ fn bitvec_roundtrip() {
 fn bitvec_encode_unspecified_oid() {
     let mut buf = Vec::new();
     eleven_bits()
-        .encode(0, &mut buf, &ConnContext::default())
+        .encode(Oid::new(0), &mut buf, &ConnContext::default())
         .unwrap_err();
     eleven_bits()
         .as_bitslice()

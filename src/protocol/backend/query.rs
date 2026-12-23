@@ -1,6 +1,6 @@
 //! Query-related backend messages.
 
-use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE, U32 as U32BE};
+use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE};
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
 use crate::error::{ConversionReason, Result};
@@ -13,11 +13,11 @@ use crate::protocol::types::{FormatCode, Oid};
 #[repr(C, packed)]
 pub struct FieldDescriptionTail {
     /// Table OID (0 if not a table column)
-    pub table_oid: U32BE,
+    pub table_oid: Oid,
     /// Column attribute number (0 if not a table column)
     pub column_id: I16BE,
     /// Data type OID
-    pub type_oid: U32BE,
+    pub type_oid: Oid,
     /// Type size (-1 for variable, -2 for null-terminated)
     pub type_size: I16BE,
     /// Type modifier (type-specific)
@@ -38,7 +38,7 @@ pub struct FieldDescription<'a> {
 impl FieldDescription<'_> {
     /// Table OID (0 if not a table column)
     pub fn table_oid(&self) -> Oid {
-        self.tail.table_oid.get()
+        self.tail.table_oid
     }
 
     /// Column attribute number (0 if not a table column)
@@ -48,7 +48,7 @@ impl FieldDescription<'_> {
 
     /// Data type OID
     pub fn type_oid(&self) -> Oid {
-        self.tail.type_oid.get()
+        self.tail.type_oid
     }
 
     /// Type size (-1 for variable, -2 for null-terminated)
@@ -270,6 +270,7 @@ impl EmptyQueryResponse {
 mod tests {
     use super::*;
     use crate::error::Error;
+    use crate::protocol::types::oid;
 
     fn rows_affected(tag: &str) -> Option<u64> {
         CommandComplete { tag }.rows_affected()
@@ -312,12 +313,12 @@ mod tests {
         );
     }
 
-    fn field_description(name: &str, type_oid: u32) -> Vec<u8> {
+    fn field_description(name: &str, type_oid: Oid) -> Vec<u8> {
         let mut bytes = name.as_bytes().to_vec();
         bytes.push(0);
         bytes.extend_from_slice(&0u32.to_be_bytes());
         bytes.extend_from_slice(&0i16.to_be_bytes());
-        bytes.extend_from_slice(&type_oid.to_be_bytes());
+        bytes.extend_from_slice(&type_oid.get().to_be_bytes());
         bytes.extend_from_slice(&4i16.to_be_bytes());
         bytes.extend_from_slice(&(-1i32).to_be_bytes());
         bytes.extend_from_slice(&1u16.to_be_bytes());
@@ -327,14 +328,14 @@ mod tests {
     #[test]
     fn row_description_parses_fields() {
         let mut payload = 2u16.to_be_bytes().to_vec();
-        payload.extend(field_description("id", 23));
-        payload.extend(field_description("name", 25));
+        payload.extend(field_description("id", oid::INT4));
+        payload.extend(field_description("name", oid::TEXT));
 
         let description = RowDescription::parse(&payload).unwrap();
         let fields = description.fields();
         assert_eq!(fields.len(), 2);
-        assert_eq!((fields[0].name, fields[0].type_oid()), ("id", 23));
-        assert_eq!((fields[1].name, fields[1].type_oid()), ("name", 25));
+        assert_eq!((fields[0].name, fields[0].type_oid()), ("id", oid::INT4));
+        assert_eq!((fields[1].name, fields[1].type_oid()), ("name", oid::TEXT));
     }
 
     #[test]
@@ -350,7 +351,7 @@ mod tests {
     #[test]
     fn row_description_rejects_truncated_field_description() {
         let mut payload = 1u16.to_be_bytes().to_vec();
-        payload.extend(field_description("id", 23));
+        payload.extend(field_description("id", oid::INT4));
         payload.pop();
         assert_protocol_bug(
             RowDescription::parse(&payload),
@@ -361,7 +362,7 @@ mod tests {
     #[test]
     fn row_description_rejects_more_fields_than_present() {
         let mut payload = 2u16.to_be_bytes().to_vec();
-        payload.extend(field_description("id", 23));
+        payload.extend(field_description("id", oid::INT4));
         assert!(matches!(
             RowDescription::parse(&payload),
             Err(Error::ProtocolBug(_))

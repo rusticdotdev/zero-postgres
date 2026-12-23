@@ -9,7 +9,8 @@ use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use crate::buffer_pool::PooledBufferSet;
+use crate::buffer_pool::PooledBuffer;
+use crate::buffer_set::BufferSet;
 use crate::conn_context::ConnContext;
 use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
 use crate::conversion::{ToParams, TypeRegistry};
@@ -19,7 +20,7 @@ use crate::object_id::{next_object_id, next_object_ids};
 use crate::opts::Opts;
 use crate::protocol::backend::{BackendKeyData, RawMessage};
 use crate::protocol::frontend::write_terminate;
-use crate::protocol::types::TransactionStatus;
+use crate::protocol::types::{Oid, TransactionStatus};
 use crate::reported_parameters::ReportedParameters;
 use crate::state::action::{Action, AsyncMessage, StartupAction};
 use crate::state::connection::ConnectionStateMachine;
@@ -40,7 +41,7 @@ use super::unnamed_portal::UnnamedPortal;
 /// Synchronous PostgreSQL connection.
 pub struct Conn {
     pub(crate) stream: Stream,
-    pub(crate) buffer_set: PooledBufferSet,
+    pub(crate) buffer_set: PooledBuffer<BufferSet>,
     backend_key: Option<BackendKeyData>,
     pub(crate) transaction_status: TransactionStatus,
     pub(crate) is_broken: bool,
@@ -108,7 +109,7 @@ impl Conn {
                     #[cfg(feature = "sync-tls")]
                     {
                         let config = crate::tls::client_config(&options)?;
-                        stream = stream.upgrade_to_tls(&options.host, config)?;
+                        stream = stream.upgrade_to_tls(&options.host, config, &mut buffer_set)?;
                         if let Some(tls_server_end_point) = stream.tls_server_end_point() {
                             state_machine.set_tls_server_end_point(tls_server_end_point);
                         }
@@ -541,7 +542,7 @@ impl Conn {
     }
 
     /// Prepare a statement with explicit parameter types.
-    pub fn prepare_typed(&mut self, query: &str, param_oids: &[u32]) -> Result<PreparedStatement> {
+    pub fn prepare_typed(&mut self, query: &str, param_oids: &[Oid]) -> Result<PreparedStatement> {
         let idx = next_object_id();
         let result = self.prepare_inner(idx, query, param_oids);
         if let Err(e) = &result
@@ -556,7 +557,7 @@ impl Conn {
         &mut self,
         idx: u64,
         query: &str,
-        param_oids: &[u32],
+        param_oids: &[Oid],
     ) -> Result<PreparedStatement> {
         let mut handler = DropHandler::new();
         let mut state_machine = ExtendedQueryStateMachine::prepare(
@@ -821,22 +822,31 @@ impl Conn {
             .into_statement()
             .check_client_connection_id(self.client_connection_id)?;
 
-        let (param_oids, stmt_name) = match statement {
-            Statement::Sql(_) => (params_list[0].natural_oids(&self.context)?, String::new()),
-            Statement::Prepared(stmt) => (stmt.param_oids.clone(), stmt.wire_name()),
+        let stmt_name = match statement {
+            Statement::Sql(_) => {
+                self.buffer_set
+                    .save_natural_oids(&params_list[0], &self.context)?;
+                String::new()
+            }
+            Statement::Prepared(stmt) => stmt.wire_name(),
         };
 
         for chunk in params_list.chunks(chunk_size) {
             let context = &self.context;
-            self.buffer_set.write_messages(|buf| {
+            let buffer_set: &mut BufferSet = &mut self.buffer_set;
+            let param_oids = match statement {
+                Statement::Sql(_) => &buffer_set.natural_oids,
+                Statement::Prepared(stmt) => &stmt.param_oids,
+            };
+            buffer_set.write_buffer.write_messages(|buf| {
                 // For raw SQL, send Parse each chunk (reuses unnamed statement)
                 if let Statement::Sql(sql) = &statement {
-                    write_parse(buf, "", sql, &param_oids)?;
+                    write_parse(buf, "", sql, param_oids)?;
                 }
 
                 // Write Bind + Execute for each param set
                 for params in chunk {
-                    write_bind(buf, "", &stmt_name, params, &param_oids, context)?;
+                    write_bind(buf, "", &stmt_name, params, param_oids, context)?;
                     write_execute(buf, "", 0)?;
                 }
 

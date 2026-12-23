@@ -5,7 +5,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 use crate::error::Result;
 use crate::protocol::backend::protocol_bug;
 use crate::protocol::types::Oid;
-use zerocopy::byteorder::big_endian::{U16 as U16BE, U32 as U32BE};
+use zerocopy::byteorder::big_endian::U16 as U16BE;
 
 /// ParseComplete message - statement parsing completed.
 #[derive(Debug, Clone, Copy)]
@@ -71,27 +71,25 @@ pub struct ParameterDescriptionHead {
 }
 
 /// ParameterDescription message - describes parameters for a prepared statement.
-#[derive(Debug, Clone)]
-pub struct ParameterDescription {
+#[derive(Debug, Clone, Copy)]
+pub struct ParameterDescription<'a> {
     /// Parameter type OIDs
-    param_oids: Vec<Oid>,
+    param_oids: &'a [Oid],
 }
 
-impl ParameterDescription {
+impl<'a> ParameterDescription<'a> {
     /// Parse a ParameterDescription message from payload bytes.
-    pub fn parse(payload: &[u8]) -> Result<Self> {
+    pub fn parse(payload: &'a [u8]) -> Result<Self> {
         let Ok((head, rest)) = ParameterDescriptionHead::ref_from_prefix(payload) else {
             return protocol_bug("ParameterDescription: missing parameter count");
         };
-        let Ok((oids, _)) =
-            <[U32BE]>::ref_from_prefix_with_elems(rest, usize::from(head.num_params.get()))
+        let Ok((param_oids, _)) =
+            <[Oid]>::ref_from_prefix_with_elems(rest, usize::from(head.num_params.get()))
         else {
             return protocol_bug("ParameterDescription: truncated parameter OIDs");
         };
 
-        Ok(Self {
-            param_oids: oids.iter().map(|oid| oid.get()).collect(),
-        })
+        Ok(Self { param_oids })
     }
 
     /// Get the number of parameters.
@@ -105,12 +103,12 @@ impl ParameterDescription {
     }
 
     /// Get parameter type OIDs.
-    pub fn oids(&self) -> &[Oid] {
-        &self.param_oids
+    pub fn oids(&self) -> &'a [Oid] {
+        self.param_oids
     }
 
     /// Iterate over parameter type OIDs.
-    pub fn iter(&self) -> impl Iterator<Item = &Oid> {
+    pub fn iter(&self) -> impl Iterator<Item = &'a Oid> {
         self.param_oids.iter()
     }
 }
@@ -119,6 +117,7 @@ impl ParameterDescription {
 mod tests {
     use super::*;
     use crate::error::Error;
+    use crate::protocol::types::oid;
 
     fn assert_protocol_bug<T: std::fmt::Debug>(result: Result<T>, expected: &str) {
         assert!(
@@ -131,7 +130,7 @@ mod tests {
     fn parameter_description_parses_oids() {
         let payload = [0, 2, 0, 0, 0, 23, 0, 0, 0, 25];
         let description = ParameterDescription::parse(&payload).unwrap();
-        assert_eq!(description.oids(), [23, 25]);
+        assert_eq!(description.oids(), [oid::INT4, oid::TEXT]);
     }
 
     #[test]

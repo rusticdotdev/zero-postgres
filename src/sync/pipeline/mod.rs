@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 
 use crate::pipeline::Expectation;
 
+use crate::buffer_set::BufferSet;
 use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
@@ -162,11 +163,13 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     }
 
     fn exec_sql_inner<P: ToParams>(&mut self, sql: &str, params: &P) -> Result<()> {
-        let param_oids = params.natural_oids(&self.conn.context)?;
         let context = &self.conn.context;
-        self.conn.buffer_set.write_messages(|buf| {
-            write_parse(buf, "", sql, &param_oids)?;
-            write_bind(buf, "", "", params, &param_oids, context)?;
+        let buffer_set: &mut BufferSet = &mut self.conn.buffer_set;
+        buffer_set.save_natural_oids(params, context)?;
+        let natural_oids = &buffer_set.natural_oids;
+        buffer_set.write_buffer.write_messages(|buf| {
+            write_parse(buf, "", sql, natural_oids)?;
+            write_bind(buf, "", "", params, natural_oids, context)?;
             write_describe_portal(buf, "")?;
             write_execute(buf, "", 0)
         })?;

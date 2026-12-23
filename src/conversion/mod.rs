@@ -10,6 +10,7 @@ mod bytes;
 mod network;
 mod number;
 mod numeric_util;
+mod oid;
 mod range;
 pub mod ref_row;
 mod row;
@@ -139,8 +140,12 @@ pub trait ToParams {
     /// Number of parameters.
     fn param_count(&self) -> usize;
 
-    /// Get natural OIDs for all parameters (for exec_* with SQL string).
-    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError>;
+    /// Write natural OIDs for all parameters (for exec_* with SQL string).
+    fn write_natural_oids(
+        &self,
+        natural_oids: &mut [Oid],
+        context: &ConnContext,
+    ) -> Result<(), ParamsEncodeError>;
 
     /// Encode all parameters using specified target OIDs.
     ///
@@ -250,8 +255,12 @@ impl ToParams for () {
         0
     }
 
-    fn natural_oids(&self, _context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
-        Ok(Vec::new())
+    fn write_natural_oids(
+        &self,
+        _natural_oids: &mut [Oid],
+        _context: &ConnContext,
+    ) -> Result<(), ParamsEncodeError> {
+        Ok(())
     }
 
     fn encode(
@@ -269,8 +278,12 @@ impl<T: ToParams + ?Sized> ToParams for &T {
         (*self).param_count()
     }
 
-    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
-        (*self).natural_oids(context)
+    fn write_natural_oids(
+        &self,
+        natural_oids: &mut [Oid],
+        context: &ConnContext,
+    ) -> Result<(), ParamsEncodeError> {
+        (*self).write_natural_oids(natural_oids, context)
     }
 
     fn encode(
@@ -288,11 +301,15 @@ impl<T: ToWireValue> ToParams for [T] {
         self.len()
     }
 
-    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
-        if self.is_empty() {
-            return Ok(Vec::new());
+    fn write_natural_oids(
+        &self,
+        natural_oids: &mut [Oid],
+        context: &ConnContext,
+    ) -> Result<(), ParamsEncodeError> {
+        if !self.is_empty() {
+            natural_oids.fill(natural_oid_of_parameter::<T>(0, context)?);
         }
-        Ok(vec![natural_oid_of_parameter::<T>(0, context)?; self.len()])
+        Ok(())
     }
 
     fn encode(
@@ -313,8 +330,12 @@ impl<T: ToWireValue> ToParams for Vec<T> {
         self.as_slice().param_count()
     }
 
-    fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
-        self.as_slice().natural_oids(context)
+    fn write_natural_oids(
+        &self,
+        natural_oids: &mut [Oid],
+        context: &ConnContext,
+    ) -> Result<(), ParamsEncodeError> {
+        self.as_slice().write_natural_oids(natural_oids, context)
     }
 
     fn encode(
@@ -335,8 +356,9 @@ macro_rules! impl_to_params {
                 $count
             }
 
-            fn natural_oids(&self, context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
-                Ok(vec![$(natural_oid_of_parameter::<$T>($idx, context)?),+])
+            fn write_natural_oids(&self, natural_oids: &mut [Oid], context: &ConnContext) -> Result<(), ParamsEncodeError> {
+                natural_oids.copy_from_slice(&[$(natural_oid_of_parameter::<$T>($idx, context)?),+]);
+                Ok(())
             }
 
             fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>, context: &ConnContext) -> Result<(), ParamsEncodeError> {
@@ -369,6 +391,12 @@ mod tests {
     use super::*;
     use crate::protocol::types::oid;
 
+    fn natural_oids<P: ToParams + ?Sized>(params: &P) -> Result<Vec<Oid>, ParamsEncodeError> {
+        let mut natural_oids = vec![Oid::new(0); params.param_count()];
+        params.write_natural_oids(&mut natural_oids, &ConnContext::default())?;
+        Ok(natural_oids)
+    }
+
     #[test]
     fn option_null() {
         assert_eq!(Option::<i32>::from_null(oid::INT4).unwrap(), None);
@@ -376,18 +404,8 @@ mod tests {
 
     #[test]
     fn option_natural_oid() {
-        assert_eq!(
-            (None::<i32>,)
-                .natural_oids(&ConnContext::default())
-                .unwrap(),
-            vec![oid::INT4]
-        );
-        assert_eq!(
-            (Some(1_i32),)
-                .natural_oids(&ConnContext::default())
-                .unwrap(),
-            vec![oid::INT4]
-        );
+        assert_eq!(natural_oids(&(None::<i32>,)).unwrap(), vec![oid::INT4]);
+        assert_eq!(natural_oids(&(Some(1_i32),)).unwrap(), vec![oid::INT4]);
     }
 
     #[test]
@@ -395,7 +413,7 @@ mod tests {
         let params: &[i32] = &[1, 2, 3];
         assert_eq!(params.param_count(), 3);
         assert_eq!(
-            params.natural_oids(&ConnContext::default()).unwrap(),
+            natural_oids(params).unwrap(),
             vec![oid::INT4, oid::INT4, oid::INT4]
         );
 
@@ -415,10 +433,7 @@ mod tests {
     fn vec_to_params() {
         let params: Vec<i64> = vec![10, 20];
         assert_eq!(params.param_count(), 2);
-        assert_eq!(
-            params.natural_oids(&ConnContext::default()).unwrap(),
-            vec![oid::INT8, oid::INT8]
-        );
+        assert_eq!(natural_oids(&params).unwrap(), vec![oid::INT8, oid::INT8]);
 
         let mut buf = Vec::new();
         params
@@ -432,10 +447,7 @@ mod tests {
     fn empty_slice_to_params() {
         let params: &[i32] = &[];
         assert_eq!(params.param_count(), 0);
-        assert_eq!(
-            params.natural_oids(&ConnContext::default()).unwrap(),
-            vec![]
-        );
+        assert_eq!(natural_oids(params).unwrap(), vec![]);
 
         let mut buf = Vec::new();
         params
@@ -446,9 +458,7 @@ mod tests {
 
     #[test]
     fn natural_oids_reject_a_parameter_without_natural_oid() {
-        let error = (1_i32, [0_u8; 6])
-            .natural_oids(&ConnContext::default())
-            .unwrap_err();
+        let error = natural_oids(&(1_i32, [0_u8; 6])).unwrap_err();
         assert!(matches!(
             error,
             ParamsEncodeError::NoNaturalOid {
@@ -459,7 +469,7 @@ mod tests {
         assert!(error.to_string().contains("parameter $2"));
 
         let macaddrs: &[[u8; 6]] = &[[0; 6]];
-        let slice_error = macaddrs.natural_oids(&ConnContext::default()).unwrap_err();
+        let slice_error = natural_oids(macaddrs).unwrap_err();
         assert!(matches!(
             slice_error,
             ParamsEncodeError::NoNaturalOid { index: 0, .. }

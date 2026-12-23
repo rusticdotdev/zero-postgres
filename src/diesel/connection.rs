@@ -141,21 +141,28 @@ impl ToParams for DieselParams<'_> {
         self.binds.binds.len()
     }
 
-    fn natural_oids(&self, _context: &ConnContext) -> Result<Vec<Oid>, ParamsEncodeError> {
-        self.binds
-            .metadata
-            .iter()
+    fn write_natural_oids(
+        &self,
+        natural_oids: &mut [Oid],
+        _context: &ConnContext,
+    ) -> Result<(), ParamsEncodeError> {
+        for (index, (natural_oid, m)) in natural_oids
+            .iter_mut()
+            .zip(&self.binds.metadata)
             .enumerate()
-            .map(|(index, m)| {
-                m.oid().map_err(|error| ParamsEncodeError::Parameter {
+        {
+            *natural_oid = m
+                .oid()
+                .map(Oid::new)
+                .map_err(|error| ParamsEncodeError::Parameter {
                     index,
                     source: ValueEncodeError::new::<[u8]>(
-                        0,
+                        Oid::new(0),
                         ConversionReason::Other(Box::new(error)),
                     ),
-                })
-            })
-            .collect()
+                })?;
+        }
+        Ok(())
     }
 
     fn encode(
@@ -171,7 +178,7 @@ impl ToParams for DieselParams<'_> {
                         i32::try_from(bytes.len()).map_err(|_e| ParamsEncodeError::Parameter {
                             index,
                             source: ValueEncodeError::out_of_range::<[u8]>(
-                                target_oids.get(index).copied().unwrap_or(0),
+                                target_oids.get(index).copied().unwrap_or(Oid::new(0)),
                                 "bind value too large",
                             ),
                         })?;

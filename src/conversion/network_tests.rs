@@ -104,10 +104,10 @@ fn macaddr_encode_oid_mismatch() {
         .encode(oid::MACADDR, &mut buf, &ConnContext::default())
         .unwrap_err();
     MACADDR
-        .encode(0, &mut buf, &ConnContext::default())
+        .encode(Oid::new(0), &mut buf, &ConnContext::default())
         .unwrap_err();
     MACADDR8
-        .encode(0, &mut buf, &ConnContext::default())
+        .encode(Oid::new(0), &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }
@@ -335,7 +335,7 @@ fn inet_encode_invalid() {
         .encode(oid::TEXT, &mut buf, &ConnContext::default())
         .unwrap_err();
     (ipv4(192, 168, 1, 5), 24_u8)
-        .encode(0, &mut buf, &ConnContext::default())
+        .encode(Oid::new(0), &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
 }

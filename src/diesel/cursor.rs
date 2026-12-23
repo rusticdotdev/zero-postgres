@@ -72,7 +72,7 @@ impl ExtendedHandler for CollectRawHandler {
             .iter()
             .map(|f| ColumnInfo {
                 name: f.name.to_owned(),
-                type_oid: f.type_oid(),
+                type_oid: f.type_oid().get(),
             })
             .collect();
         Ok(())

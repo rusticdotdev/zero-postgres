@@ -1,5 +1,7 @@
 //! Extended query protocol messages.
 
+use zerocopy::IntoBytes;
+
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::protocol::codec::MessageBuilder;
@@ -24,9 +26,7 @@ pub fn write_parse(buf: &mut Vec<u8>, name: &str, query: &str, param_oids: &[Oid
     msg.write_cstr(name);
     msg.write_cstr(query);
     msg.write_u16(param_count);
-    for &oid in param_oids {
-        msg.write_i32(oid as i32);
-    }
+    msg.write_bytes(param_oids.as_bytes());
     msg.finish()
 }
 
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn parse() {
         let mut buf = Vec::new();
-        write_parse(&mut buf, "stmt1", "SELECT $1::int", &[0]).unwrap();
+        write_parse(&mut buf, "stmt1", "SELECT $1::int", &[Oid::new(0)]).unwrap();
 
         assert_eq!(buf[0], b'P');
 
@@ -240,7 +240,7 @@ mod tests {
                         "",
                         "stmt1",
                         &(1i32, 2i32, 3i32),
-                        &[23, 23],
+                        &[Oid::new(23), Oid::new(23)],
                         &ConnContext::default(),
                     )
                 },
@@ -253,7 +253,7 @@ mod tests {
                         "",
                         "stmt1",
                         &(1i32, 2i32),
-                        &[23, 23, 23],
+                        &[Oid::new(23), Oid::new(23), Oid::new(23)],
                         &ConnContext::default(),
                     )
                 },
@@ -266,7 +266,7 @@ mod tests {
                         "",
                         "stmt1",
                         &[1i32, 2, 3][..],
-                        &[23, 23],
+                        &[Oid::new(23), Oid::new(23)],
                         &ConnContext::default(),
                     )
                 },
@@ -279,7 +279,7 @@ mod tests {
                         "",
                         "stmt1",
                         &[1i32, 2][..],
-                        &[23, 23, 23],
+                        &[Oid::new(23), Oid::new(23), Oid::new(23)],
                         &ConnContext::default(),
                     )
                 },
