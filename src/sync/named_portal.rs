@@ -127,6 +127,7 @@ impl<'tx> NamedPortal<'tx> {
     pub fn close(self, conn: &mut Conn) -> Result<()> {
         self.check_client_connection_id(conn)?;
         conn.lowlevel_close_portal(&self.name)?;
-        conn.drive(&mut SyncStateMachine::new())
+        let mut sync = SyncStateMachine::new(&mut conn.buffer_set);
+        conn.drive(&mut sync)
     }
 }

@@ -21,11 +21,12 @@ use crate::protocol::backend::{BackendKeyData, RawMessage};
 use crate::protocol::frontend::write_terminate;
 use crate::protocol::types::TransactionStatus;
 use crate::reported_parameters::ReportedParameters;
-use crate::state::action::{Action, AsyncMessage};
+use crate::state::action::{Action, AsyncMessage, StartupAction};
 use crate::state::connection::ConnectionStateMachine;
 use crate::state::copy::{CopyInStateMachine, CopyOutStateMachine};
 use crate::state::extended::{
-    BindStateMachine, ExtendedQueryStateMachine, PreparedStatement, SyncStateMachine,
+    BindStateMachine, ClosePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
+    SyncStateMachine,
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
 use crate::state::{StateMachine, merge_handler_error};
@@ -76,6 +77,8 @@ impl Conn {
             let tcp = TcpStream::connect(&addr)?;
             tcp.set_nodelay(true)?;
             opts.set_tcp_keepalive(&tcp)?;
+            #[cfg(windows)]
+            tcp.set_nonblocking(true)?;
             Stream::tcp(tcp)
         };
 
@@ -90,31 +93,18 @@ impl Conn {
         // Drive the connection state machine
         let transaction_status = loop {
             match state_machine.step(&mut buffer_set)? {
-                Action::WriteAndReadByte => {
-                    stream.write_all(&buffer_set.write_buffer)?;
-                    stream.flush()?;
-                    let byte = stream.read_u8()?;
+                StartupAction::ReadByte => {
+                    let byte = stream.read_u8(&mut buffer_set)?;
                     state_machine.set_ssl_response(byte);
                 }
-                Action::ReadMessage => {
+                StartupAction::ReadMessage => {
                     stream.read_message(
                         &mut buffer_set,
                         Some(SERVER_CONNECTION_PHASE_MESSAGE_LENGTH),
+                        true,
                     )?;
                 }
-                Action::Write => {
-                    stream.write_all(&buffer_set.write_buffer)?;
-                    stream.flush()?;
-                }
-                Action::WriteAndReadMessage => {
-                    stream.write_all(&buffer_set.write_buffer)?;
-                    stream.flush()?;
-                    stream.read_message(
-                        &mut buffer_set,
-                        Some(SERVER_CONNECTION_PHASE_MESSAGE_LENGTH),
-                    )?;
-                }
-                Action::TlsHandshake => {
+                StartupAction::TlsHandshake => {
                     #[cfg(feature = "sync-tls")]
                     {
                         let config = crate::tls::client_config(&options)?;
@@ -130,33 +120,16 @@ impl Conn {
                         ));
                     }
                 }
-                Action::ScramStep => {
+                StartupAction::ScramStep => {
                     let scram_step = state_machine.take_scram_step()?;
                     state_machine.finish_scram_step(scram_step.run()?);
                 }
                 #[cfg(feature = "auth-gss")]
-                Action::GssStep => {
+                StartupAction::GssStep => {
                     let gss_step = state_machine.take_gss_step()?;
                     state_machine.finish_gss_step(gss_step.run()?);
                 }
-                Action::HandleAsyncMessageAndReadMessage(_) => {
-                    // Ignore async messages during startup, read next message
-                    stream.read_message(
-                        &mut buffer_set,
-                        Some(SERVER_CONNECTION_PHASE_MESSAGE_LENGTH),
-                    )?;
-                }
-                Action::NonFatalError(_) => {
-                    return Err(Error::ProtocolBug(
-                        "unexpected server error during connection startup".into(),
-                    ));
-                }
-                Action::ReadyForQuery(transaction_status) => break transaction_status,
-                Action::Finished => {
-                    return Err(Error::ProtocolBug(
-                        "Unexpected Finished in connection state machine".into(),
-                    ));
-                }
+                StartupAction::ReadyForQuery(transaction_status) => break transaction_status,
             }
         };
 
@@ -211,7 +184,10 @@ impl Conn {
         &'a mut self,
     ) -> Result<std::mem::DropGuard<&'a mut Self, impl FnOnce(&'a mut Self)>> {
         match self.is_broken {
-            true => Err(Error::ConnectionBroken),
+            true => {
+                self.buffer_set.write_buffer.clear();
+                Err(Error::ConnectionBroken)
+            }
             false => Ok(std::mem::DropGuard::new(self, |conn: &'a mut Self| {
                 conn.is_broken = true
             })),
@@ -302,7 +278,7 @@ impl Conn {
     }
 
     pub(crate) fn handle_raw_async_message(&mut self) -> Result<()> {
-        let msg = RawMessage::new(self.buffer_set.type_byte, &self.buffer_set.read_buffer);
+        let msg = RawMessage::new(self.buffer_set.type_byte, self.buffer_set.payload());
         let async_message = AsyncMessage::parse(&msg)?;
         self.handle_async_message(async_message)
     }
@@ -361,104 +337,38 @@ impl Conn {
         self.drive_state_machine(state_machine)
     }
 
-    pub(crate) fn drive_while_writing<S: StateMachine>(
-        &mut self,
-        state_machine: &mut S,
-        write_pos: &mut usize,
-    ) -> Result<()> {
-        self.drive_state_machine_while_writing(state_machine, Some(write_pos))
-    }
-
     #[cfg(feature = "lowlevel")]
     pub fn buffer_set_and_context(&mut self) -> (&mut crate::BufferSet, &ConnContext) {
         (&mut self.buffer_set, &self.context)
     }
 
     fn drive_state_machine<S: StateMachine>(&mut self, state_machine: &mut S) -> Result<()> {
-        self.drive_state_machine_while_writing(state_machine, None)
-    }
-
-    fn drive_state_machine_while_writing<S: StateMachine>(
-        &mut self,
-        state_machine: &mut S,
-        mut write_pos: Option<&mut usize>,
-    ) -> Result<()> {
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;
-        let mut pending_error: Option<Error> = None;
-        loop {
-            let action = state_machine.step(&mut conn.buffer_set, &conn.context)?;
-
-            match action {
-                Action::WriteAndReadByte => {
-                    return Err(Error::ProtocolBug(
-                        "Unexpected WriteAndReadByte in query state machine".into(),
-                    ));
-                }
-                Action::ReadMessage => {
-                    read_next_message(
-                        &mut conn.stream,
-                        &mut conn.buffer_set,
-                        write_pos.as_deref_mut(),
-                    )?;
-                }
-                Action::Write => {
-                    conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-                    conn.stream.flush()?;
-                }
-                Action::WriteAndReadMessage => {
-                    conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-                    conn.stream.flush()?;
-                    read_next_message(
-                        &mut conn.stream,
-                        &mut conn.buffer_set,
-                        write_pos.as_deref_mut(),
-                    )?;
-                }
-                Action::TlsHandshake => {
-                    return Err(Error::ProtocolBug(
-                        "Unexpected TlsHandshake in query state machine".into(),
-                    ));
-                }
-                Action::ScramStep => {
-                    return Err(Error::ProtocolBug(
-                        "Unexpected ScramStep in query state machine".into(),
-                    ));
-                }
-                #[cfg(feature = "auth-gss")]
-                Action::GssStep => {
-                    return Err(Error::ProtocolBug(
-                        "Unexpected GssStep in query state machine".into(),
-                    ));
-                }
-                Action::HandleAsyncMessageAndReadMessage(async_msg) => {
-                    conn.handle_async_message(async_msg)?;
-                    read_next_message(
-                        &mut conn.stream,
-                        &mut conn.buffer_set,
-                        write_pos.as_deref_mut(),
-                    )?;
-                }
+        let mut first_error = None;
+        while conn.stream.read_message(
+            &mut conn.buffer_set,
+            None,
+            state_machine.expects_message(),
+        )? {
+            if RawMessage::is_async_type(conn.buffer_set.type_byte) {
+                conn.handle_raw_async_message()?;
+                continue;
+            }
+            match state_machine.step(&mut conn.buffer_set, &conn.context)? {
+                Action::ReadMessage => {}
                 Action::NonFatalError(error) => {
-                    pending_error.get_or_insert(error);
-                    read_next_message(
-                        &mut conn.stream,
-                        &mut conn.buffer_set,
-                        write_pos.as_deref_mut(),
-                    )?;
+                    first_error.get_or_insert(error);
                 }
                 Action::ReadyForQuery(transaction_status) => {
                     conn.transaction_status = transaction_status;
-                    std::mem::DropGuard::dismiss(guard);
                     break;
                 }
-                Action::Finished => {
-                    std::mem::DropGuard::dismiss(guard);
-                    break;
-                }
+                Action::Finished => break,
             }
         }
-        match pending_error {
+        std::mem::DropGuard::dismiss(guard);
+        match first_error {
             Some(error) => Err(error),
             None => Ok(()),
         }
@@ -569,10 +479,12 @@ impl Conn {
 
     /// Close the connection gracefully.
     pub fn close(mut self) -> Result<()> {
-        self.buffer_set.write_buffer.clear();
-        write_terminate(&mut self.buffer_set.write_buffer);
-        self.stream.write_all(&self.buffer_set.write_buffer)?;
-        self.stream.flush()?;
+        if self.is_broken {
+            return Ok(());
+        }
+        write_terminate(&mut self.buffer_set.write_buffer.bytes);
+        self.stream.flush(&mut self.buffer_set)?;
+        self.is_broken = true;
         Ok(())
     }
 
@@ -916,33 +828,22 @@ impl Conn {
 
         for chunk in params_list.chunks(chunk_size) {
             let context = &self.context;
-            self.buffer_set.write_buffer.clear();
+            self.buffer_set.write_messages(|buf| {
+                // For raw SQL, send Parse each chunk (reuses unnamed statement)
+                if let Statement::Sql(sql) = &statement {
+                    write_parse(buf, "", sql, &param_oids)?;
+                }
 
-            // For raw SQL, send Parse each chunk (reuses unnamed statement)
-            if let Statement::Sql(sql) = &statement {
-                write_parse(&mut self.buffer_set.write_buffer, "", sql, &param_oids)?;
-            }
+                // Write Bind + Execute for each param set
+                for params in chunk {
+                    write_bind(buf, "", &stmt_name, params, &param_oids, context)?;
+                    write_execute(buf, "", 0)?;
+                }
 
-            // Write Bind + Execute for each param set
-            for params in chunk {
-                let effective_stmt_name = if matches!(statement, Statement::Sql(_)) {
-                    ""
-                } else {
-                    &stmt_name
-                };
-                write_bind(
-                    &mut self.buffer_set.write_buffer,
-                    "",
-                    effective_stmt_name,
-                    params,
-                    &param_oids,
-                    context,
-                )?;
-                write_execute(&mut self.buffer_set.write_buffer, "", 0)?;
-            }
-
-            // Send Sync
-            write_sync(&mut self.buffer_set.write_buffer);
+                // Send Sync
+                write_sync(buf);
+                Ok(())
+            })?;
 
             // Drive state machine
             let mut state_machine = BatchStateMachine::new(matches!(statement, Statement::Sql(_)));
@@ -1142,7 +1043,8 @@ impl Conn {
         let result = f(&mut portal);
 
         // Always sync to end implicit transaction (even on error)
-        let sync_result = portal.conn.drive(&mut SyncStateMachine::new());
+        let mut sync = SyncStateMachine::new(&mut portal.conn.buffer_set);
+        let sync_result = portal.conn.drive(&mut sync);
         std::mem::DropGuard::dismiss(guard);
 
         // Return closure result, or sync error if closure succeeded but sync failed
@@ -1159,74 +1061,18 @@ impl Conn {
     }
 
     fn lowlevel_close_portal_inner(&mut self, portal: &str) -> Result<()> {
-        use crate::protocol::backend::{CloseComplete, ErrorResponse, RawMessage, msg_type};
-        use crate::protocol::frontend::{write_close_portal, write_flush};
-
-        self.buffer_set.write_buffer.clear();
-        write_close_portal(&mut self.buffer_set.write_buffer, portal)?;
-        write_flush(&mut self.buffer_set.write_buffer);
-
-        let mut guard = self.mark_broken_on_drop()?;
-        let conn: &mut Self = &mut guard;
-        conn.stream.write_all(&conn.buffer_set.write_buffer)?;
-        conn.stream.flush()?;
-
-        loop {
-            conn.stream.read_message(&mut conn.buffer_set, None)?;
-            let type_byte = conn.buffer_set.type_byte;
-
-            if RawMessage::is_async_type(type_byte) {
-                conn.handle_raw_async_message()?;
-                continue;
-            }
-
-            match type_byte {
-                msg_type::CLOSE_COMPLETE => {
-                    CloseComplete::parse(&conn.buffer_set.read_buffer)?;
-                    std::mem::DropGuard::dismiss(guard);
-                    return Ok(());
-                }
-                msg_type::ERROR_RESPONSE => {
-                    let error = ErrorResponse::parse(&conn.buffer_set.read_buffer)?.into_error();
-                    return match error.is_connection_broken() {
-                        true => Err(error),
-                        false => match conn.drive(&mut SyncStateMachine::new()) {
-                            Err(sync_error) if sync_error.is_connection_broken() => Err(sync_error),
-                            _ => {
-                                std::mem::DropGuard::dismiss(guard);
-                                Err(error)
-                            }
-                        },
-                    };
-                }
-                _ => {
-                    return Err(Error::ProtocolBug(format!(
-                        "Expected CloseComplete or ErrorResponse, got '{}'",
-                        type_byte as char
-                    )));
-                }
-            }
-        }
+        let mut state_machine = ClosePortalStateMachine::new(&mut self.buffer_set, portal)?;
+        self.drive(&mut state_machine)
     }
 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        if self.is_broken {
+            return;
+        }
         // Try to send Terminate message, ignore errors
-        self.buffer_set.write_buffer.clear();
-        write_terminate(&mut self.buffer_set.write_buffer);
-        let _ = self.stream.write_all(&self.buffer_set.write_buffer);
-        let _ = self.stream.flush();
-    }
-}
-
-fn read_next_message(
-    stream: &mut Stream,
-    buffer_set: &mut crate::buffer_set::BufferSet,
-    write_pos: Option<&mut usize>,
-) -> Result<()> {
-    match write_pos {
-        Some(write_pos) => stream.read_message_while_writing(buffer_set, write_pos),
-        None => stream.read_message(buffer_set, None),
+        write_terminate(&mut self.buffer_set.write_buffer.bytes);
+        let _ = self.stream.flush(&mut self.buffer_set);
     }
 }

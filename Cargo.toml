@@ -21,7 +21,7 @@ derive = ["dep:zero-postgres-derive"]
 sync = ["dep:rustix"]
 tokio = ["dep:tokio", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/time"]
 sync-tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:x509-cert"]
-tokio-tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-rustls", "dep:x509-cert"]
+tokio-tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:x509-cert"]
 with-uuid = ["dep:uuid"]
 with-time = ["dep:time"]
 with-jiff = ["dep:jiff"]
@@ -31,7 +31,7 @@ with-fraction = ["dep:fraction"]
 with-bitvec = ["dep:bitvec"]
 lowlevel = []
 compio = ["dep:compio", "dep:tokio", "compio/time"]
-compio-tls = ["compio/rustls", "dep:futures-rustls", "dep:futures-util", "dep:rustls", "dep:rustls-platform-verifier", "dep:x509-cert"]
+compio-tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:x509-cert"]
 diesel = ["dep:diesel", "sync"]
 auth-gss = ["dep:libgssapi", "dep:windows-sys"]
 
@@ -50,8 +50,7 @@ derive_more = { version = "2", default-features = false, features = ["debug"] }
 tokio = { version = "1", features = ["sync"], optional = true }
 rustls = { version = "0.23", optional = true }
 rustls-platform-verifier = { version = "0.7", optional = true }
-tokio-rustls = { version = "0.26", optional = true }
-compio = { version = "0.19", features = ["io", "net", "runtime", "macros"], optional = true }
+compio = { version = "0.20.0-beta.2", features = ["io", "net", "runtime", "macros"], optional = true }
 zerocopy = { version = "0.8", features = ["derive"] }
 sha2 = "0.11"
 hmac = "0.13"
@@ -64,7 +63,7 @@ simdutf8 = "0.1"
 url = "2"
 percent-encoding = "2"
 socket2 = { version = "0.6", features = ["all"] }
-rustix = { version = "1", default-features = false, features = ["event", "std"], optional = true }
+rustix = { version = "1", default-features = false, features = ["event", "net", "std"], optional = true }
 uuid = { version = "1", optional = true }
 time = { version = "0.3.55", features = ["macros", "parsing"], optional = true }
 jiff = { version = "1.0", optional = true, default-features = false }
@@ -79,8 +78,6 @@ diesel = { version = "2.3", features = [
   "i-implement-a-third-party-backend-and-opt-into-breaking-changes",
 ], optional = true }
 x509-cert = { version = "0.3", default-features = false, optional = true }
-futures-rustls = { version = "0.26", default-features = false, optional = true }
-futures-util = { version = "0.3", default-features = false, features = ["io"], optional = true }
 smallvec = "1.16.6"
 arrayvec = "0.7.8"
 zmij = "1.0.23"

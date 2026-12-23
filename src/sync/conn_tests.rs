@@ -66,7 +66,8 @@ fn execute<H: ExtendedHandler<Error = Error>>(
 }
 
 fn sync(conn: &mut Conn) -> Result<()> {
-    conn.drive(&mut SyncStateMachine::new())
+    let mut state_machine = SyncStateMachine::new(&mut conn.buffer_set);
+    conn.drive(&mut state_machine)
 }
 
 /// Helper to check if a portal exists by trying to execute it.

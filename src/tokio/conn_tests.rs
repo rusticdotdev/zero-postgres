@@ -38,7 +38,8 @@ async fn bind_server_error_leaves_connection_usable() -> Result<()> {
         .expect_err("bind should fail");
     assert_eq!(err.sqlstate_code(), Some("22P02"), "{err}");
     assert!(!conn.is_broken());
-    conn.drive(&mut SyncStateMachine::new()).await?;
+    let mut sync = SyncStateMachine::new(&mut conn.buffer_set);
+    conn.drive(&mut sync).await?;
     let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (9_i32,)).await?;
     assert_eq!(rows, [(9,)]);
     Ok(())

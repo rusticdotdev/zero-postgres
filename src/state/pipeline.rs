@@ -4,31 +4,23 @@ use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
     BindComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, NoData,
-    ParseComplete, RawMessage, ReadyForQuery, RowDescription, msg_type,
+    ParseComplete, ReadyForQuery, RowDescription, msg_type,
 };
 use crate::state::extended::PreparedStatement;
 
 use super::StateMachine;
-use super::action::{Action, AsyncMessage};
+use super::action::Action;
 
 fn non_fatal_error(buffer_set: &BufferSet) -> Result<Error> {
-    let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+    let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
     match error.is_connection_broken() {
         true => Err(error),
         false => Ok(error),
     }
 }
 
-fn async_message(buffer_set: &BufferSet) -> Result<Action> {
-    let msg = RawMessage::new(buffer_set.type_byte, &buffer_set.read_buffer);
-    Ok(Action::HandleAsyncMessageAndReadMessage(
-        AsyncMessage::parse(&msg)?,
-    ))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PipelineReadState {
-    Initial,
     WaitingParse,
     WaitingBind,
     WaitingRowDescription,
@@ -51,7 +43,7 @@ pub struct PipelineReadStateMachine<'a, H: ExtendedHandler> {
 impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
     pub fn parse_bind_execute(handler: &'a mut H, sync_follows: bool) -> Self {
         Self {
-            state: PipelineReadState::Initial,
+            state: PipelineReadState::WaitingParse,
             handler,
             needs_parse: true,
             row_desc_payload: None,
@@ -68,7 +60,7 @@ impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
         sync_follows: bool,
     ) -> Self {
         Self {
-            state: PipelineReadState::Initial,
+            state: PipelineReadState::WaitingBind,
             handler,
             needs_parse: false,
             row_desc_payload: stmt.row_desc_payload(),
@@ -102,7 +94,7 @@ impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
     }
 
     fn handle_bind_complete(&mut self, buffer_set: &BufferSet) -> Result<Action> {
-        BindComplete::parse(&buffer_set.read_buffer)?;
+        BindComplete::parse(buffer_set.payload())?;
         self.state = match (self.needs_parse, self.row_desc_payload) {
             (true, _) => PipelineReadState::WaitingRowDescription,
             (false, Some(payload)) => {
@@ -118,19 +110,7 @@ impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
 
 impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
     fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
-        if self.state == PipelineReadState::Initial {
-            self.state = match self.needs_parse {
-                true => PipelineReadState::WaitingParse,
-                false => PipelineReadState::WaitingBind,
-            };
-            return Ok(Action::ReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
-
-        if RawMessage::is_async_type(type_byte) {
-            return async_message(buffer_set);
-        }
 
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = non_fatal_error(buffer_set)?;
@@ -142,7 +122,7 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
 
         match (self.state, type_byte) {
             (PipelineReadState::WaitingParse, msg_type::PARSE_COMPLETE) => {
-                ParseComplete::parse(&buffer_set.read_buffer)?;
+                ParseComplete::parse(buffer_set.payload())?;
                 self.state = PipelineReadState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
@@ -157,14 +137,14 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 Ok(Action::ReadMessage)
             }
             (PipelineReadState::WaitingRowDescription, msg_type::NO_DATA) => {
-                NoData::parse(&buffer_set.read_buffer)?;
+                NoData::parse(buffer_set.payload())?;
                 self.state = PipelineReadState::WaitingCommandComplete;
                 Ok(Action::ReadMessage)
             }
             (PipelineReadState::ProcessingRows, msg_type::DATA_ROW) => {
                 let payload = self.row_desc_payload.unwrap_or(&buffer_set.column_buffer);
                 let cols = RowDescription::parse(payload)?;
-                let row = DataRow::parse(&buffer_set.read_buffer)?;
+                let row = DataRow::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.row(cols, row, context)
                 });
@@ -174,7 +154,7 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 PipelineReadState::ProcessingRows | PipelineReadState::WaitingCommandComplete,
                 msg_type::COMMAND_COMPLETE,
             ) => {
-                let complete = CommandComplete::parse(&buffer_set.read_buffer)?;
+                let complete = CommandComplete::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.result_end(complete)
                 });
@@ -184,11 +164,11 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 PipelineReadState::ProcessingRows | PipelineReadState::WaitingCommandComplete,
                 msg_type::EMPTY_QUERY_RESPONSE,
             ) => {
-                EmptyQueryResponse::parse(&buffer_set.read_buffer)?;
+                EmptyQueryResponse::parse(buffer_set.payload())?;
                 Ok(self.finish_statement())
             }
             (PipelineReadState::WaitingReadyForQuery, msg_type::READY_FOR_QUERY) => {
-                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 let transaction_status = ready.transaction_status()?;
                 self.received_ready_for_query = true;
                 Ok(Action::ReadyForQuery(transaction_status))
@@ -201,14 +181,7 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PipelineDrainState {
-    Initial,
-    Reading,
-}
-
 pub struct PipelineDrainStateMachine {
-    state: PipelineDrainState,
     remaining_ready_for_query: usize,
     error: Option<Error>,
 }
@@ -216,7 +189,6 @@ pub struct PipelineDrainStateMachine {
 impl PipelineDrainStateMachine {
     pub fn new(ready_for_query_count: usize) -> Self {
         Self {
-            state: PipelineDrainState::Initial,
             remaining_ready_for_query: ready_for_query_count,
             error: None,
         }
@@ -229,16 +201,7 @@ impl PipelineDrainStateMachine {
 
 impl StateMachine for PipelineDrainStateMachine {
     fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        if self.state == PipelineDrainState::Initial {
-            self.state = PipelineDrainState::Reading;
-            return Ok(Action::ReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
-
-        if RawMessage::is_async_type(type_byte) {
-            return async_message(buffer_set);
-        }
 
         match type_byte {
             msg_type::ERROR_RESPONSE => {
@@ -247,7 +210,7 @@ impl StateMachine for PipelineDrainStateMachine {
                 Ok(Action::ReadMessage)
             }
             msg_type::READY_FOR_QUERY => {
-                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 let transaction_status = ready.transaction_status()?;
                 self.remaining_ready_for_query = self.remaining_ready_for_query.saturating_sub(1);
                 match self.remaining_ready_for_query {

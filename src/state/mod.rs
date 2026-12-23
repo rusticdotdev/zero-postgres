@@ -11,7 +11,7 @@ pub mod extended;
 pub mod pipeline;
 pub mod simple_query;
 
-pub use action::{Action, AsyncMessage};
+pub use action::{Action, AsyncMessage, StartupAction};
 pub use connection::ConnectionStateMachine;
 pub use extended::ExtendedQueryStateMachine;
 pub use simple_query::SimpleQueryStateMachine;
@@ -26,16 +26,11 @@ const COPY_OUT_RESPONSE_TO_QUERY: &str = "`COPY .. TO STDOUT` requires Conn::cop
 
 /// Trait for state machines that can be driven by a connection.
 pub trait StateMachine {
-    /// Process input and return the next action to perform.
-    ///
-    /// The driver should:
-    /// 1. Call `step()` to get the next action
-    /// 2. Perform the action (read/write/tls handshake)
-    /// 3. Repeat until `Action::Finished`
-    ///
-    /// When `Action::Write` is returned, the driver should write
-    /// `buffer_set.write_buffer` to the socket.
     fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action>;
+
+    fn expects_message(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn reject_copy_response(type_byte: u8) -> Result<()> {
@@ -100,9 +95,11 @@ mod tests {
     ) -> Result<Action> {
         let context = ConnContext::default();
         let mut buffer_set = BufferSet::new();
-        machine.step(&mut buffer_set, &context)?;
-        buffer_set.type_byte = msg_type::ERROR_RESPONSE;
-        buffer_set.read_buffer = error_response_payload(severity, code);
+        buffer_set.receive(
+            msg_type::ERROR_RESPONSE,
+            &error_response_payload(severity, code),
+        );
+        buffer_set.next_message(None)?;
         machine.step(&mut buffer_set, &context)
     }
 
@@ -169,7 +166,11 @@ mod tests {
 
     #[test]
     fn sync_error_response_severity() {
-        assert_error_response_severity(SyncStateMachine::new(), SyncStateMachine::new());
+        let mut buffer_set = BufferSet::new();
+        assert_error_response_severity(
+            SyncStateMachine::new(&mut buffer_set),
+            SyncStateMachine::new(&mut buffer_set),
+        );
     }
 
     #[test]
@@ -184,7 +185,6 @@ mod tests {
     fn step_message(machine: &mut impl StateMachine, type_byte: u8) -> Result<Action> {
         let context = ConnContext::default();
         let mut buffer_set = BufferSet::new();
-        machine.step(&mut buffer_set, &context)?;
         buffer_set.type_byte = type_byte;
         machine.step(&mut buffer_set, &context)
     }

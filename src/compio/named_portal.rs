@@ -111,6 +111,7 @@ impl<'tx> NamedPortal<'tx> {
     pub async fn close(self, conn: &mut Conn) -> Result<()> {
         self.check_client_connection_id(conn)?;
         conn.lowlevel_close_portal(&self.name).await?;
-        timeout(conn.query_timeout, conn.drive(&mut SyncStateMachine::new())).await
+        let mut sync = SyncStateMachine::new(&mut conn.buffer_set);
+        timeout(conn.query_timeout, conn.drive(&mut sync)).await
     }
 }

@@ -27,7 +27,7 @@ impl<'conn> CopyOut<'conn> {
 
     pub fn read_row_bytes(&mut self) -> Result<Option<&[u8]>> {
         match self.read_copy_data()? {
-            true => Ok(Some(&self.conn.buffer_set.read_buffer)),
+            true => Ok(Some(self.conn.buffer_set.payload())),
             false => Ok(None),
         }
     }
@@ -36,18 +36,17 @@ impl<'conn> CopyOut<'conn> {
         let binary_tuple = match self.read_copy_data()? {
             true => self
                 .state_machine
-                .binary_tuple(&self.conn.buffer_set.read_buffer)?,
+                .binary_tuple(self.conn.buffer_set.payload())?,
             false => None,
         };
         match (binary_tuple, self.state_machine.is_finished()) {
             (Some(binary_tuple), _) => {
                 let conn: &'a Conn = self.conn;
                 let cols = RowDescription::parse(&conn.buffer_set.column_buffer)?;
-                let tuple = conn
-                    .buffer_set
-                    .read_buffer
-                    .get(binary_tuple)
-                    .ok_or_else(|| Error::ProtocolBug("binary COPY tuple is truncated".into()))?;
+                let tuple =
+                    conn.buffer_set.payload().get(binary_tuple).ok_or_else(|| {
+                        Error::ProtocolBug("binary COPY tuple is truncated".into())
+                    })?;
                 let row = DataRow::parse(tuple)?;
                 Ok(Some(T::from_row_binary(cols.fields(), row, &conn.context)?))
             }
@@ -68,7 +67,7 @@ impl<'conn> CopyOut<'conn> {
                 let result = self.drive();
                 self.read_failed = result.is_err();
                 result?;
-                Ok(self.state_machine.has_copy_data())
+                Ok(!self.state_machine.is_finished())
             }
         }
     }

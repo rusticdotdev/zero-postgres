@@ -1,33 +1,33 @@
 //! Async stream abstraction for tokio.
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use std::io::ErrorKind;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 
-#[cfg(feature = "tokio-tls")]
-use tokio_rustls::client::TlsStream;
-
-use crate::buffer_set::BufferSet;
+use crate::buffer_set::{BufferSet, ReadBuffer, WriteBuffer};
 use crate::error::Result;
-use crate::protocol::backend::payload_length;
+#[cfg(feature = "tokio-tls")]
+use crate::tls::TlsStream;
 
 pub enum Stream {
-    Tcp(BufReader<TcpStream>),
+    Tcp(TcpStream),
     #[cfg(feature = "tokio-tls")]
-    Tls(BufReader<Box<TlsStream<TcpStream>>>),
+    Tls(Box<TlsStream<TcpStream>>),
     #[cfg(unix)]
-    Unix(BufReader<UnixStream>),
+    Unix(UnixStream),
 }
 
 impl Stream {
     pub fn tcp(stream: TcpStream) -> Self {
-        Self::Tcp(BufReader::new(stream))
+        Self::Tcp(stream)
     }
 
     #[cfg(unix)]
     pub fn unix(stream: UnixStream) -> Self {
-        Self::Unix(BufReader::new(stream))
+        Self::Unix(stream)
     }
 
     /// Upgrade a TCP stream to TLS.
@@ -40,19 +40,10 @@ impl Stream {
         config: std::sync::Arc<rustls::ClientConfig>,
     ) -> Result<Self> {
         match self {
-            Stream::Tcp(buf_reader) => {
-                if !buf_reader.buffer().is_empty() {
-                    return Err(crate::error::Error::ProtocolBug(
-                        "Received unencrypted data after the SSL response".into(),
-                    ));
-                }
-                let tcp_stream = buf_reader.into_inner();
-                let connector = tokio_rustls::TlsConnector::from(config);
-                let tls_stream = connector
-                    .connect(crate::tls::server_name(host)?, tcp_stream)
-                    .await
-                    .map_err(crate::tls::handshake_error)?;
-                Ok(Stream::Tls(BufReader::new(Box::new(tls_stream))))
+            Stream::Tcp(stream) => {
+                let mut tls = Box::new(TlsStream::new(stream, host, config)?);
+                tls.handshake().await?;
+                Ok(Stream::Tls(tls))
             }
             Stream::Tls(_) => Err(crate::error::Error::ProtocolBug(
                 "Stream is already TLS".into(),
@@ -67,23 +58,22 @@ impl Stream {
     #[cfg(feature = "tokio-tls")]
     pub fn tls_server_end_point(&self) -> Option<Vec<u8>> {
         match self {
-            Stream::Tls(buf_reader) => {
-                let (_, connection) = buf_reader.get_ref().get_ref();
-                crate::tls::tls_server_end_point(connection.peer_certificates()?.first()?)
-            }
+            Stream::Tls(tls) => tls.tls_server_end_point(),
             Stream::Tcp(_) => None,
             #[cfg(unix)]
             Stream::Unix(_) => None,
         }
     }
 
-    pub async fn read_u8(&mut self) -> std::io::Result<u8> {
-        match self {
-            Stream::Tcp(r) => r.read_u8().await,
-            #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => r.read_u8().await,
-            #[cfg(unix)]
-            Stream::Unix(r) => r.read_u8().await,
+    pub async fn read_u8(&mut self, buffer_set: &mut BufferSet) -> Result<u8> {
+        loop {
+            match buffer_set.take_u8() {
+                Some(byte) => return Ok(byte),
+                None => {
+                    self.write_or_read(&mut buffer_set.read_buffer, &mut buffer_set.write_buffer)
+                        .await?
+                }
+            }
         }
     }
 
@@ -92,122 +82,106 @@ impl Stream {
         &mut self,
         buffer_set: &mut BufferSet,
         max_length: Option<u32>,
-    ) -> Result<()> {
-        let BufferSet {
-            read_buffer,
-            type_byte,
-            ..
-        } = buffer_set;
-        match self {
-            Stream::Tcp(r) => read_message(r, type_byte, read_buffer, max_length).await,
-            #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => read_message(r, type_byte, read_buffer, max_length).await,
-            #[cfg(unix)]
-            Stream::Unix(r) => read_message(r, type_byte, read_buffer, max_length).await,
-        }
-    }
-
-    pub async fn read_message_while_writing(
-        &mut self,
-        buffer_set: &mut BufferSet,
-        write_pos: &mut usize,
-    ) -> Result<()> {
-        match self {
-            Stream::Tcp(r) => read_message_while_writing(r, buffer_set, write_pos, false).await,
-            #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => {
-                let flush_pending = r.get_ref().get_ref().1.wants_write();
-                read_message_while_writing(r, buffer_set, write_pos, flush_pending).await
-            }
-            #[cfg(unix)]
-            Stream::Unix(r) => read_message_while_writing(r, buffer_set, write_pos, false).await,
-        }
-    }
-
-    pub async fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
-        match self {
-            Stream::Tcp(r) => r.get_mut().write_all(buf).await,
-            #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => r.get_mut().write_all(buf).await,
-            #[cfg(unix)]
-            Stream::Unix(r) => r.get_mut().write_all(buf).await,
-        }
-    }
-
-    pub async fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Stream::Tcp(r) => r.get_mut().flush().await,
-            #[cfg(feature = "tokio-tls")]
-            Stream::Tls(r) => r.get_mut().flush().await,
-            #[cfg(unix)]
-            Stream::Unix(r) => r.get_mut().flush().await,
-        }
-    }
-}
-
-async fn read_message<R: AsyncRead + Unpin>(
-    reader: &mut R,
-    type_byte: &mut u8,
-    read_buffer: &mut Vec<u8>,
-    max_length: Option<u32>,
-) -> Result<()> {
-    *type_byte = reader.read_u8().await?;
-
-    let mut length_bytes = [0u8; 4];
-    reader.read_exact(&mut length_bytes).await?;
-    let payload_len = payload_length(*type_byte, length_bytes, max_length)?;
-    read_buffer.clear();
-    read_buffer.resize(payload_len, 0);
-    reader.read_exact(read_buffer).await?;
-
-    Ok(())
-}
-
-async fn read_message_while_writing<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut BufReader<S>,
-    buffer_set: &mut BufferSet,
-    write_pos: &mut usize,
-    mut flush_pending: bool,
-) -> Result<()> {
-    let BufferSet {
-        read_buffer,
-        write_buffer,
-        type_byte,
-        ..
-    } = buffer_set;
-    if *write_pos == write_buffer.len() && !flush_pending {
-        return read_message(stream, type_byte, read_buffer, None).await;
-    }
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let read = read_message(&mut reader, type_byte, read_buffer, None);
-    tokio::pin!(read);
-    let result = loop {
-        let write_pending = *write_pos < write_buffer.len();
-        if !write_pending && !flush_pending {
-            break read.await;
-        }
-        let unsent = &write_buffer[*write_pos..];
-        let send = async {
-            match write_pending {
-                true => writer.write(unsent).await.map(Some),
-                false => writer.flush().await.map(|()| None),
-            }
-        };
-        tokio::select! {
-            result = &mut read => break result,
-            sent = send => match sent? {
-                Some(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
-                Some(written) => {
-                    *write_pos += written;
-                    flush_pending = true;
+        expects_message: bool,
+    ) -> Result<bool> {
+        loop {
+            let has_pending_write = !buffer_set.write_buffer.is_empty() || self.has_pending_write();
+            match (
+                buffer_set.next_message(max_length)?,
+                expects_message || has_pending_write,
+            ) {
+                (true, _) => return Ok(true),
+                (false, false) => return Ok(false),
+                (false, true) => {
+                    self.write_or_read(&mut buffer_set.read_buffer, &mut buffer_set.write_buffer)
+                        .await?
                 }
-                None => flush_pending = false,
-            },
+            }
         }
-    };
-    if *write_pos == write_buffer.len() {
-        write_buffer.clear();
-        *write_pos = 0;
     }
-    result
+
+    pub async fn flush(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+        while !buffer_set.write_buffer.is_empty() || self.has_pending_write() {
+            self.write_or_read(&mut buffer_set.read_buffer, &mut buffer_set.write_buffer)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn has_pending_write(&self) -> bool {
+        match self {
+            Stream::Tcp(_) => false,
+            #[cfg(feature = "tokio-tls")]
+            Stream::Tls(tls) => tls.has_pending_write(),
+            #[cfg(unix)]
+            Stream::Unix(_) => false,
+        }
+    }
+
+    async fn write_or_read(
+        &mut self,
+        read_buffer: &mut ReadBuffer,
+        write_buffer: &mut WriteBuffer,
+    ) -> Result<()> {
+        match self {
+            Stream::Tcp(stream) => {
+                Ok(Self::write_or_read_socket(stream.split(), read_buffer, write_buffer).await?)
+            }
+            #[cfg(feature = "tokio-tls")]
+            Stream::Tls(tls) => tls.write_or_read(read_buffer, write_buffer).await,
+            #[cfg(unix)]
+            Stream::Unix(stream) => {
+                Ok(Self::write_or_read_socket(stream.split(), read_buffer, write_buffer).await?)
+            }
+        }
+    }
+
+    async fn write_or_read_socket(
+        (mut reader, mut writer): (impl AsyncRead + Unpin, impl AsyncWrite + Unpin),
+        read_buffer: &mut ReadBuffer,
+        write_buffer: &mut WriteBuffer,
+    ) -> std::io::Result<()> {
+        let unsent = write_buffer.unsent();
+        let sent = tokio::select! {
+            biased;
+            sent = writer.write(unsent), if !unsent.is_empty() => match sent? {
+                0 => return Err(ErrorKind::WriteZero.into()),
+                sent => sent,
+            },
+            received = reader.read_buf(read_buffer.reserve_spare_capacity()) => match received? {
+                0 => return Err(ErrorKind::UnexpectedEof.into()),
+                _ => 0,
+            },
+        };
+        write_buffer.advance(sent);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tokio-tls")]
+impl TlsStream<TcpStream> {
+    async fn handshake(&mut self) -> Result<()> {
+        let mut plaintext_read = ReadBuffer::default();
+        let mut plaintext_write = WriteBuffer::default();
+        while self.is_handshaking() {
+            self.write_or_read(&mut plaintext_read, &mut plaintext_write)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn write_or_read(
+        &mut self,
+        plaintext_read: &mut ReadBuffer,
+        plaintext_write: &mut WriteBuffer,
+    ) -> Result<()> {
+        self.step(plaintext_read, plaintext_write)?;
+        Stream::write_or_read_socket(
+            self.stream.split(),
+            &mut self.ciphertext_read,
+            &mut self.ciphertext_write,
+        )
+        .await?;
+        self.step(plaintext_read, plaintext_write)
+    }
 }

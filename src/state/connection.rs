@@ -21,7 +21,7 @@ use crate::protocol::frontend::{
 };
 use crate::reported_parameters::ReportedParameters;
 
-use super::action::{Action, AsyncMessage};
+use super::action::{AsyncMessage, StartupAction};
 use crate::buffer_set::BufferSet;
 
 pub use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
@@ -71,7 +71,7 @@ pub struct ConnectionStateMachine<'a> {
 impl<'a> ConnectionStateMachine<'a> {
     /// Create a new connection state machine.
     ///
-    /// `is_tls_compiled` tells whether the driver can handle [`Action::TlsHandshake`].
+    /// `is_tls_compiled` tells whether the driver can handle [`StartupAction::TlsHandshake`].
     pub fn new(options: &'a Opts, is_tls_compiled: bool) -> Self {
         Self {
             state: State::Initial,
@@ -109,42 +109,44 @@ impl<'a> ConnectionStateMachine<'a> {
         self.ssl_response = response;
     }
 
-    fn handle_initial(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
-        buffer_set.write_buffer.clear();
-
+    fn handle_initial(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let is_tls_supported = self.is_tls_compiled && self.options.socket.is_none();
         match (is_tls_supported, self.options.tls_mode.requires_tls()) {
             (true, _) => {
-                write_ssl_request(&mut buffer_set.write_buffer);
+                write_ssl_request(&mut buffer_set.write_buffer.bytes);
                 self.state = State::WaitingSslResponse;
-                Ok(Action::WriteAndReadByte)
+                Ok(StartupAction::ReadByte)
             }
             (false, true) => Err(Error::InvalidOpts(
                 "TLS requested but the TLS feature is not enabled or Opts::socket is set".into(),
             )),
             (false, false) => {
-                self.write_startup_message(&mut buffer_set.write_buffer)?;
+                self.write_startup_message(&mut buffer_set.write_buffer.bytes)?;
                 self.state = State::WaitingAuth;
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
         }
     }
 
-    fn handle_ssl_response(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_ssl_response(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         match self.ssl_response {
-            b'S' => {
-                self.state = State::WaitingTlsHandshake;
-                Ok(Action::TlsHandshake)
-            }
+            b'S' => match buffer_set.has_unread() {
+                true => Err(Error::ProtocolBug(
+                    "Received unencrypted data after the SSL response".into(),
+                )),
+                false => {
+                    self.state = State::WaitingTlsHandshake;
+                    Ok(StartupAction::TlsHandshake)
+                }
+            },
             b'N' => {
                 if self.options.tls_mode.requires_tls() {
                     return Err(Error::Tls(TlsError::NotOffered));
                 }
                 // SSL not supported, continue with plain connection
-                buffer_set.write_buffer.clear();
-                self.write_startup_message(&mut buffer_set.write_buffer)?;
+                self.write_startup_message(&mut buffer_set.write_buffer.bytes)?;
                 self.state = State::WaitingAuth;
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected SSL response: {}",
@@ -153,11 +155,13 @@ impl<'a> ConnectionStateMachine<'a> {
         }
     }
 
-    fn handle_tls_handshake_complete(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
-        buffer_set.write_buffer.clear();
-        self.write_startup_message(&mut buffer_set.write_buffer)?;
+    fn handle_tls_handshake_complete(
+        &mut self,
+        buffer_set: &mut BufferSet,
+    ) -> Result<StartupAction> {
+        self.write_startup_message(&mut buffer_set.write_buffer.bytes)?;
         self.state = State::WaitingAuth;
-        Ok(Action::WriteAndReadMessage)
+        Ok(StartupAction::ReadMessage)
     }
 
     fn write_startup_message(&self, write_buffer: &mut Vec<u8>) -> Result<()> {
@@ -212,20 +216,19 @@ impl<'a> ConnectionStateMachine<'a> {
         mechanism: &str,
         scram: ScramClient,
         buffer_set: &mut BufferSet,
-    ) -> Result<Action> {
-        buffer_set.write_buffer.clear();
+    ) -> Result<StartupAction> {
         write_sasl_initial_response(
-            &mut buffer_set.write_buffer,
+            &mut buffer_set.write_buffer.bytes,
             mechanism,
             scram.client_first_message().as_bytes(),
         )?;
 
         self.scram_client = Some(scram);
         self.state = State::SaslInProgress;
-        Ok(Action::WriteAndReadMessage)
+        Ok(StartupAction::ReadMessage)
     }
 
-    fn handle_auth_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_auth_message(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let type_byte = buffer_set.type_byte;
 
         if type_byte == msg_type::NEGOTIATE_PROTOCOL_VERSION {
@@ -236,7 +239,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 .filter(|(name, _)| name.starts_with("_pq_."))
                 .count();
             let negotiate =
-                NegotiateProtocolVersion::parse(&buffer_set.read_buffer, sent_option_count)?;
+                NegotiateProtocolVersion::parse(buffer_set.payload(), sent_option_count)?;
             if !matches!(
                 negotiate.newest_version,
                 PROTOCOL_VERSION_3_0 | PROTOCOL_VERSION_3_2
@@ -254,7 +257,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 )));
             }
             self.state = State::WaitingAuth;
-            return Ok(Action::ReadMessage);
+            return Ok(StartupAction::ReadMessage);
         }
 
         if type_byte != msg_type::AUTHENTICATION {
@@ -264,7 +267,7 @@ impl<'a> ConnectionStateMachine<'a> {
             )));
         }
 
-        let auth = AuthenticationMessage::parse(&buffer_set.read_buffer)?;
+        let auth = AuthenticationMessage::parse(buffer_set.payload())?;
 
         if self.options.tls_mode.requires_channel_binding()
             && !matches!(auth, AuthenticationMessage::Sasl { .. })
@@ -278,28 +281,26 @@ impl<'a> ConnectionStateMachine<'a> {
         match auth {
             AuthenticationMessage::Ok => {
                 self.state = State::WaitingReady;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             AuthenticationMessage::CleartextPassword => {
                 let password = self.required_password()?;
 
-                buffer_set.write_buffer.clear();
-                write_password(&mut buffer_set.write_buffer, &password)?;
+                write_password(&mut buffer_set.write_buffer.bytes, &password)?;
                 self.state = State::WaitingAuthResult;
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             AuthenticationMessage::Md5Password { salt } => {
                 let password = self.required_password()?;
 
-                buffer_set.write_buffer.clear();
                 write_md5_password(
-                    &mut buffer_set.write_buffer,
+                    &mut buffer_set.write_buffer.bytes,
                     self.options.user.as_bytes(),
                     &password,
                     &salt,
                 )?;
                 self.state = State::WaitingAuthResult;
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             AuthenticationMessage::Sasl { mechanisms } => {
                 if let Some(channel_binding_data) = &self.tls_server_end_point
@@ -359,14 +360,13 @@ impl<'a> ConnectionStateMachine<'a> {
                         }
                     };
 
-                    buffer_set.write_buffer.clear();
                     write_sasl_initial_response(
-                        &mut buffer_set.write_buffer,
+                        &mut buffer_set.write_buffer.bytes,
                         "OAUTHBEARER",
                         initial_response.as_bytes(),
                     )?;
                     self.state = State::OauthInProgress;
-                    return Ok(Action::WriteAndReadMessage);
+                    return Ok(StartupAction::ReadMessage);
                 }
 
                 Err(Error::IncompatibleServer(format!(
@@ -402,10 +402,10 @@ impl<'a> ConnectionStateMachine<'a> {
     }
 
     #[cfg(feature = "auth-gss")]
-    fn request_gss_step(&mut self, gss: GssClient, server_token: Option<Vec<u8>>) -> Action {
+    fn request_gss_step(&mut self, gss: GssClient, server_token: Option<Vec<u8>>) -> StartupAction {
         self.gss_step = Some(GssStep::new(gss, server_token));
         self.state = State::GssStepPending;
-        Action::GssStep
+        StartupAction::GssStep
     }
 
     #[cfg(feature = "auth-gss")]
@@ -425,7 +425,7 @@ impl<'a> ConnectionStateMachine<'a> {
     }
 
     #[cfg(feature = "auth-gss")]
-    fn handle_gss_step_finished(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_gss_step_finished(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let GssStep {
             client, response, ..
         } = self
@@ -437,14 +437,13 @@ impl<'a> ConnectionStateMachine<'a> {
 
         match response {
             Some(token) => {
-                buffer_set.write_buffer.clear();
-                write_gss_response(&mut buffer_set.write_buffer, &token)?;
+                write_gss_response(&mut buffer_set.write_buffer.bytes, &token)?;
                 self.state = State::GssInProgress;
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             None if complete => {
                 self.state = State::GssInProgress;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             None => Err(Error::ClientSideAuth(ClientSideAuthError::Gss(
                 "GSS context is incomplete but produced no token".into(),
@@ -453,7 +452,7 @@ impl<'a> ConnectionStateMachine<'a> {
     }
 
     #[cfg(feature = "auth-gss")]
-    fn handle_gss_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_gss_message(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
             return Err(Error::ProtocolBug(format!(
@@ -462,7 +461,7 @@ impl<'a> ConnectionStateMachine<'a> {
             )));
         }
 
-        let auth = AuthenticationMessage::parse(&buffer_set.read_buffer)?;
+        let auth = AuthenticationMessage::parse(buffer_set.payload())?;
 
         match auth {
             AuthenticationMessage::Ok => {
@@ -474,7 +473,7 @@ impl<'a> ConnectionStateMachine<'a> {
                     ));
                 }
                 self.state = State::WaitingReady;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             AuthenticationMessage::GssContinue { data } => {
                 let gss = self
@@ -490,7 +489,7 @@ impl<'a> ConnectionStateMachine<'a> {
         }
     }
 
-    fn handle_oauth_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_oauth_message(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
             return Err(Error::ProtocolBug(format!(
@@ -499,12 +498,12 @@ impl<'a> ConnectionStateMachine<'a> {
             )));
         }
 
-        let auth = AuthenticationMessage::parse(&buffer_set.read_buffer)?;
+        let auth = AuthenticationMessage::parse(buffer_set.payload())?;
 
         match auth {
             AuthenticationMessage::Ok => {
                 self.state = State::WaitingReady;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             AuthenticationMessage::SaslContinue { data } => {
                 let error_json = simdutf8::compat::from_utf8(data)
@@ -514,10 +513,9 @@ impl<'a> ConnectionStateMachine<'a> {
                     oauth_discovery_fn(error_json);
                 }
 
-                buffer_set.write_buffer.clear();
-                write_sasl_response(&mut buffer_set.write_buffer, b"\x01")?;
+                write_sasl_response(&mut buffer_set.write_buffer.bytes, b"\x01")?;
                 self.state = State::OauthFailed;
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected OAUTHBEARER message: {:?}",
@@ -540,7 +538,7 @@ impl<'a> ConnectionStateMachine<'a> {
         self.state = State::ScramStepFinished;
     }
 
-    fn handle_scram_step_finished(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_scram_step_finished(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let (client, client_final) = self
             .scram_step
             .take()
@@ -551,13 +549,12 @@ impl<'a> ConnectionStateMachine<'a> {
         })?;
         self.scram_client = Some(client);
 
-        buffer_set.write_buffer.clear();
-        write_sasl_response(&mut buffer_set.write_buffer, client_final.as_bytes())?;
+        write_sasl_response(&mut buffer_set.write_buffer.bytes, client_final.as_bytes())?;
         self.state = State::SaslInProgress;
-        Ok(Action::WriteAndReadMessage)
+        Ok(StartupAction::ReadMessage)
     }
 
-    fn handle_sasl_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    fn handle_sasl_message(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
             return Err(Error::ProtocolBug(format!(
@@ -566,7 +563,7 @@ impl<'a> ConnectionStateMachine<'a> {
             )));
         }
 
-        let auth = AuthenticationMessage::parse(&buffer_set.read_buffer)?;
+        let auth = AuthenticationMessage::parse(buffer_set.payload())?;
 
         match auth {
             AuthenticationMessage::SaslContinue { data } => {
@@ -581,7 +578,7 @@ impl<'a> ConnectionStateMachine<'a> {
 
                 self.scram_step = Some(ScramStep::new(scram, server_first.to_owned()));
                 self.state = State::ScramStepPending;
-                Ok(Action::ScramStep)
+                Ok(StartupAction::ScramStep)
             }
             AuthenticationMessage::SaslFinal { data } => {
                 let scram = self
@@ -596,7 +593,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 scram.verify_server_final(server_final)?;
 
                 self.state = State::WaitingAuthResult;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected SASL message: {:?}",
@@ -605,7 +602,7 @@ impl<'a> ConnectionStateMachine<'a> {
         }
     }
 
-    fn handle_auth_result(&mut self, buffer_set: &BufferSet) -> Result<Action> {
+    fn handle_auth_result(&mut self, buffer_set: &BufferSet) -> Result<StartupAction> {
         let type_byte = buffer_set.type_byte;
         if type_byte != msg_type::AUTHENTICATION {
             return Err(Error::ProtocolBug(format!(
@@ -614,12 +611,12 @@ impl<'a> ConnectionStateMachine<'a> {
             )));
         }
 
-        let auth = AuthenticationMessage::parse(&buffer_set.read_buffer)?;
+        let auth = AuthenticationMessage::parse(buffer_set.payload())?;
 
         match auth {
             AuthenticationMessage::Ok => {
                 self.state = State::WaitingReady;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected auth result: {:?}",
@@ -628,26 +625,26 @@ impl<'a> ConnectionStateMachine<'a> {
         }
     }
 
-    fn handle_ready_message(&mut self, buffer_set: &BufferSet) -> Result<Action> {
+    fn handle_ready_message(&mut self, buffer_set: &BufferSet) -> Result<StartupAction> {
         let type_byte = buffer_set.type_byte;
-        let payload = &buffer_set.read_buffer;
+        let payload = buffer_set.payload();
 
         match type_byte {
             msg_type::BACKEND_KEY_DATA => {
                 let key = BackendKeyData::parse(payload)?;
                 self.backend_key = Some(key);
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             msg_type::PARAMETER_STATUS => {
                 let param = ParameterStatus::parse(payload)?;
                 self.server_params.set(param.name, param.value)?;
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             }
             msg_type::READY_FOR_QUERY => {
                 let ready = ReadyForQuery::parse(payload)?;
                 let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
-                Ok(Action::ReadyForQuery(transaction_status))
+                Ok(StartupAction::ReadyForQuery(transaction_status))
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message during startup: '{}'",
@@ -658,7 +655,7 @@ impl<'a> ConnectionStateMachine<'a> {
 }
 
 impl ConnectionStateMachine<'_> {
-    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+    pub fn step(&mut self, buffer_set: &mut BufferSet) -> Result<StartupAction> {
         // Handle states that don't need to read buffer_set
         match self.state {
             State::Initial => return self.handle_initial(buffer_set),
@@ -688,15 +685,14 @@ impl ConnectionStateMachine<'_> {
         if RawMessage::is_async_type(type_byte)
             && !(self.state == State::WaitingReady && type_byte == msg_type::PARAMETER_STATUS)
         {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
+            let msg = RawMessage::new(type_byte, buffer_set.payload());
+            AsyncMessage::parse(&msg)?;
+            return Ok(StartupAction::ReadMessage);
         }
 
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?;
+            let error = ErrorResponse::parse(buffer_set.payload())?;
             return Err(error.into_error());
         }
 
@@ -748,7 +744,7 @@ mod tests {
         }
     }
 
-    fn step_negotiate(newest_version: i32, options: &[&str]) -> Result<Action> {
+    fn step_negotiate(newest_version: i32, options: &[&str]) -> Result<StartupAction> {
         let opts = Opts::default();
         let mut machine = auth_machine(&opts);
         feed(
@@ -763,7 +759,7 @@ mod tests {
     fn negotiate_accepts_3_0() {
         assert!(matches!(
             step_negotiate(PROTOCOL_VERSION_3_0, &[]),
-            Ok(Action::ReadMessage)
+            Ok(StartupAction::ReadMessage)
         ));
     }
 
@@ -868,7 +864,7 @@ mod tests {
                     msg_type::NEGOTIATE_PROTOCOL_VERSION,
                     &negotiate_message(version, &[]),
                 ),
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             ));
             assert_eq!(machine.state, State::WaitingAuth);
             assert!(matches!(
@@ -878,7 +874,7 @@ mod tests {
                     msg_type::AUTHENTICATION,
                     &auth_payload(0, &[]),
                 ),
-                Ok(Action::ReadMessage)
+                Ok(StartupAction::ReadMessage)
             ));
             assert_eq!(machine.state, State::WaitingReady);
         }
@@ -895,13 +891,12 @@ mod tests {
             };
             let mut machine = ConnectionStateMachine::new(&options, true);
             let mut buffer_set = BufferSet::new();
-            buffer_set.write_buffer.extend_from_slice(b"stale");
             let action = machine.step(&mut buffer_set);
             assert!(
-                matches!(action, Ok(Action::WriteAndReadByte)),
+                matches!(action, Ok(StartupAction::ReadByte)),
                 "{tls_mode:?}"
             );
-            assert_eq!(buffer_set.write_buffer, SSL_REQUEST, "{tls_mode:?}");
+            assert_eq!(buffer_set.write_buffer.bytes, SSL_REQUEST, "{tls_mode:?}");
             assert_eq!(machine.state, State::WaitingSslResponse, "{tls_mode:?}");
         }
     }
@@ -934,14 +929,15 @@ mod tests {
             let result = machine.step(&mut buffer_set);
             if tls_mode == TlsMode::Insecure {
                 assert!(
-                    matches!(result, Ok(Action::WriteAndReadMessage)),
+                    matches!(result, Ok(StartupAction::ReadMessage)),
                     "{tls_mode:?}"
                 );
                 assert_eq!(machine.state, State::WaitingAuth);
-                assert_ne!(buffer_set.write_buffer[..], SSL_REQUEST);
+                assert_ne!(buffer_set.write_buffer.bytes[..], SSL_REQUEST);
                 assert!(
                     buffer_set
                         .write_buffer
+                        .bytes
                         .windows(b"user\0alice\0".len())
                         .any(|window| window == b"user\0alice\0")
                 );
@@ -949,7 +945,7 @@ mod tests {
                 let err = result.unwrap_err();
                 assert!(matches!(err, Error::InvalidOpts(_)), "{tls_mode:?}: {err}");
                 assert_eq!(machine.state, State::Initial, "{tls_mode:?}");
-                assert!(buffer_set.write_buffer.is_empty(), "{tls_mode:?}");
+                assert!(buffer_set.write_buffer.bytes.is_empty(), "{tls_mode:?}");
             }
         }
     }
@@ -959,10 +955,10 @@ mod tests {
         let mut buffer_set = BufferSet::new();
         assert!(matches!(
             machine.step(&mut buffer_set),
-            Ok(Action::WriteAndReadMessage)
+            Ok(StartupAction::ReadMessage)
         ));
         assert_eq!(machine.state, State::WaitingAuth);
-        buffer_set.write_buffer
+        buffer_set.write_buffer.bytes
     }
 
     #[test]
@@ -995,7 +991,7 @@ mod tests {
         let mut buffer_set = BufferSet::new();
         assert!(matches!(
             machine.step(&mut buffer_set),
-            Ok(Action::WriteAndReadByte)
+            Ok(StartupAction::ReadByte)
         ));
         (machine, buffer_set)
     }
@@ -1021,10 +1017,9 @@ mod tests {
             };
             let mut machine = ConnectionStateMachine::new(&options, false);
             let mut buffer_set = BufferSet::new();
-            buffer_set.write_buffer.extend_from_slice(b"stale");
             let err = machine.step(&mut buffer_set).unwrap_err();
             assert!(is_empty_parameter_name_error(&err), "{err}");
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(buffer_set.write_buffer.bytes.is_empty());
             assert_eq!(machine.state, State::Initial);
         }
     }
@@ -1081,13 +1076,12 @@ mod tests {
         ] {
             let mut machine = ConnectionStateMachine::new(&options, false);
             let mut buffer_set = BufferSet::new();
-            buffer_set.write_buffer.extend_from_slice(b"stale");
             let err = machine.step(&mut buffer_set).unwrap_err();
             assert!(
                 matches!(&err, Error::InvalidOpts(message) if message == expected),
                 "{expected}: {err}"
             );
-            assert!(buffer_set.write_buffer.is_empty(), "{expected}");
+            assert!(buffer_set.write_buffer.bytes.is_empty(), "{expected}");
             assert_eq!(machine.state, State::Initial, "{expected}");
         }
         assert!(!initial_startup_message(&base).is_empty());
@@ -1117,11 +1111,12 @@ mod tests {
             ..Opts::default()
         };
         let (mut machine, mut buffer_set) = ssl_response_machine(&options);
-        assert_eq!(buffer_set.write_buffer, SSL_REQUEST);
+        assert_eq!(buffer_set.write_buffer.bytes, SSL_REQUEST);
+        buffer_set.write_buffer.clear();
         machine.set_ssl_response(b'N');
         let err = machine.step(&mut buffer_set).unwrap_err();
         assert!(is_empty_parameter_name_error(&err), "{err}");
-        assert!(buffer_set.write_buffer.is_empty());
+        assert!(buffer_set.write_buffer.bytes.is_empty());
         assert_eq!(machine.state, State::WaitingSslResponse);
     }
 
@@ -1135,14 +1130,15 @@ mod tests {
                 ..Opts::default()
             };
             let (mut machine, mut buffer_set) = ssl_response_machine(&options);
+            buffer_set.write_buffer.clear();
             machine.set_ssl_response(b'S');
             assert!(matches!(
                 machine.step(&mut buffer_set),
-                Ok(Action::TlsHandshake)
+                Ok(StartupAction::TlsHandshake)
             ));
             let err = machine.step(&mut buffer_set).unwrap_err();
             assert!(is_empty_parameter_name_error(&err), "{tls_mode:?}: {err}");
-            assert!(buffer_set.write_buffer.is_empty(), "{tls_mode:?}");
+            assert!(buffer_set.write_buffer.bytes.is_empty(), "{tls_mode:?}");
             assert_eq!(machine.state, State::WaitingTlsHandshake, "{tls_mode:?}");
         }
     }
@@ -1156,12 +1152,16 @@ mod tests {
             ..Opts::default()
         };
         let (mut machine, mut buffer_set) = ssl_response_machine(&options);
+        buffer_set.write_buffer.clear();
         machine.set_ssl_response(b'N');
         assert!(matches!(
             machine.step(&mut buffer_set),
-            Ok(Action::WriteAndReadMessage)
+            Ok(StartupAction::ReadMessage)
         ));
-        assert_eq!(buffer_set.write_buffer, initial_startup_message(&options));
+        assert_eq!(
+            buffer_set.write_buffer.bytes,
+            initial_startup_message(&options)
+        );
         assert_eq!(machine.state, State::WaitingAuth);
     }
 
@@ -1170,18 +1170,20 @@ mod tests {
         for tls_mode in TlsMode::ALL {
             let options = ssl_response_opts(tls_mode);
             let (mut machine, mut buffer_set) = ssl_response_machine(&options);
+            buffer_set.write_buffer.clear();
             machine.set_ssl_response(b'N');
             let result = machine.step(&mut buffer_set);
             if tls_mode == TlsMode::Insecure {
                 assert!(
-                    matches!(result, Ok(Action::WriteAndReadMessage)),
+                    matches!(result, Ok(StartupAction::ReadMessage)),
                     "{tls_mode:?}"
                 );
                 assert_eq!(machine.state, State::WaitingAuth);
-                assert_ne!(buffer_set.write_buffer[..], SSL_REQUEST);
+                assert_ne!(buffer_set.write_buffer.bytes[..], SSL_REQUEST);
                 assert!(
                     buffer_set
                         .write_buffer
+                        .bytes
                         .windows(b"user\0alice\0".len())
                         .any(|window| window == b"user\0alice\0")
                 );
@@ -1202,15 +1204,19 @@ mod tests {
         for tls_mode in TlsMode::ALL {
             let options = ssl_response_opts(tls_mode);
             let (mut machine, mut buffer_set) = ssl_response_machine(&options);
+            buffer_set.write_buffer.clear();
             machine.set_ssl_response(b'S');
             assert!(
-                matches!(machine.step(&mut buffer_set), Ok(Action::TlsHandshake)),
+                matches!(
+                    machine.step(&mut buffer_set),
+                    Ok(StartupAction::TlsHandshake)
+                ),
                 "{tls_mode:?}"
             );
             assert_eq!(machine.state, State::WaitingTlsHandshake);
             assert!(matches!(
                 machine.step(&mut buffer_set),
-                Ok(Action::WriteAndReadMessage)
+                Ok(StartupAction::ReadMessage)
             ));
             assert_eq!(machine.state, State::WaitingAuth);
         }
@@ -1222,6 +1228,7 @@ mod tests {
             for response in [0, b'E', b's', b'n'] {
                 let options = ssl_response_opts(tls_mode);
                 let (mut machine, mut buffer_set) = ssl_response_machine(&options);
+                buffer_set.write_buffer.clear();
                 machine.set_ssl_response(response);
                 let err = machine.step(&mut buffer_set).unwrap_err();
                 assert!(
@@ -1243,10 +1250,10 @@ mod tests {
         buffer_set: &mut BufferSet,
         type_byte: u8,
         payload: &[u8],
-    ) -> Result<Action> {
-        buffer_set.type_byte = type_byte;
-        buffer_set.read_buffer.clear();
-        buffer_set.read_buffer.extend_from_slice(payload);
+    ) -> Result<StartupAction> {
+        buffer_set.write_buffer.clear();
+        buffer_set.receive(type_byte, payload);
+        buffer_set.next_message(None)?;
         machine.step(buffer_set)
     }
 
@@ -1255,18 +1262,19 @@ mod tests {
         machine: &mut ConnectionStateMachine,
         buffer_set: &mut BufferSet,
         server_first: &str,
-    ) -> Result<Action> {
+    ) -> Result<StartupAction> {
         let action = feed(
             machine,
             buffer_set,
             msg_type::AUTHENTICATION,
             &auth_payload(11, server_first.as_bytes()),
         )?;
-        if !matches!(action, Action::ScramStep) {
+        if !matches!(action, StartupAction::ScramStep) {
             return Ok(action);
         }
         let scram_step = machine.take_scram_step()?.run()?;
         machine.finish_scram_step(scram_step);
+        buffer_set.write_buffer.clear();
         machine.step(buffer_set)
     }
 
@@ -1336,8 +1344,11 @@ mod tests {
             msg_type::AUTHENTICATION,
             &auth_payload(3, &[]),
         );
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
-        assert_eq!(buffer_set.write_buffer, password_message(b"from-fn\0"));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
+        assert_eq!(
+            buffer_set.write_buffer.bytes,
+            password_message(b"from-fn\0")
+        );
         assert_eq!(machine.state, State::WaitingAuthResult);
 
         let ok_action = feed(
@@ -1346,7 +1357,7 @@ mod tests {
             msg_type::AUTHENTICATION,
             &auth_payload(0, &[]),
         );
-        assert!(matches!(ok_action, Ok(Action::ReadMessage)));
+        assert!(matches!(ok_action, Ok(StartupAction::ReadMessage)));
         assert_eq!(machine.state, State::WaitingReady);
     }
 
@@ -1358,7 +1369,6 @@ mod tests {
         };
         let mut machine = auth_machine(&options);
         let mut buffer_set = BufferSet::new();
-        buffer_set.write_buffer.extend_from_slice(b"stale");
         let err = feed(
             &mut machine,
             &mut buffer_set,
@@ -1370,7 +1380,7 @@ mod tests {
             matches!(&err, Error::InvalidOpts(message) if message == "NUL byte in password"),
             "{err}"
         );
-        assert!(buffer_set.write_buffer.is_empty());
+        assert!(buffer_set.write_buffer.bytes.is_empty());
         assert_eq!(machine.state, State::WaitingAuth);
     }
 
@@ -1393,7 +1403,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            cleartext_buffer_set.write_buffer,
+            cleartext_buffer_set.write_buffer.bytes,
             password_message(b"dynamic\0")
         );
 
@@ -1409,7 +1419,10 @@ mod tests {
         .unwrap();
         let mut expected = md5_password(b"alice", b"dynamic", &salt).into_bytes();
         expected.push(0);
-        assert_eq!(md5_buffer_set.write_buffer, password_message(&expected));
+        assert_eq!(
+            md5_buffer_set.write_buffer.bytes,
+            password_message(&expected)
+        );
     }
 
     #[test]
@@ -1434,7 +1447,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            cleartext_buffer_set.write_buffer,
+            cleartext_buffer_set.write_buffer.bytes,
             password_message(b"pw0\0")
         );
 
@@ -1478,7 +1491,7 @@ mod tests {
                 matches!(&err, Error::ClientSideAuth(ClientSideAuthError::CredentialCallback(source)) if source.to_string().contains("vault unavailable")),
                 "{err}"
             );
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(buffer_set.write_buffer.bytes.is_empty());
             assert!(machine.scram_client.is_none());
         }
     }
@@ -1498,7 +1511,7 @@ mod tests {
             &auth_payload(3, &[]),
         )
         .unwrap();
-        assert_eq!(buffer_set.write_buffer, password_message(b"\0"));
+        assert_eq!(buffer_set.write_buffer.bytes, password_message(b"\0"));
     }
 
     #[test]
@@ -1516,7 +1529,7 @@ mod tests {
             &auth_payload(3, &[]),
         )
         .unwrap();
-        assert_eq!(buffer_set.write_buffer, password_message(b"static\0"));
+        assert_eq!(buffer_set.write_buffer.bytes, password_message(b"static\0"));
     }
 
     #[test]
@@ -1562,7 +1575,7 @@ mod tests {
             )
             .unwrap_err();
             assert!(matches!(err, Error::IncompatibleServer(_)), "{err}");
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(buffer_set.write_buffer.bytes.is_empty());
         }
     }
 
@@ -1584,7 +1597,7 @@ mod tests {
                 matches!(&err, Error::InvalidOpts(message) if message.contains("Host name required")),
                 "{err}"
             );
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(buffer_set.write_buffer.bytes.is_empty());
             assert!(machine.gss_client.is_none());
         }
     }
@@ -1606,8 +1619,8 @@ mod tests {
                 &auth_payload(code, &[]),
             )
             .unwrap();
-            assert!(matches!(action, Action::GssStep), "{action:?}");
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(matches!(action, StartupAction::GssStep), "{action:?}");
+            assert!(buffer_set.write_buffer.bytes.is_empty());
 
             let err = machine.step(&mut buffer_set).unwrap_err();
             assert!(matches!(err, Error::ProtocolBug(_)), "{err}");
@@ -1663,7 +1676,7 @@ mod tests {
         options: &'a Opts,
         buffer_set: &mut BufferSet,
         error_json: &[u8],
-    ) -> (ConnectionStateMachine<'a>, Result<Action>) {
+    ) -> (ConnectionStateMachine<'a>, Result<StartupAction>) {
         let mut machine = auth_machine(options);
         feed(
             &mut machine,
@@ -1698,9 +1711,9 @@ mod tests {
             msg_type::AUTHENTICATION,
             &sasl_payload(&["OAUTHBEARER"]),
         );
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
         assert_eq!(
-            buffer_set.write_buffer,
+            buffer_set.write_buffer.bytes,
             oauth_initial_response_message("token-abc.def_ghi")
         );
         assert_eq!(machine.state, State::OauthInProgress);
@@ -1714,7 +1727,7 @@ mod tests {
             msg_type::AUTHENTICATION,
             &auth_payload(0, &[]),
         );
-        assert!(matches!(ok_action, Ok(Action::ReadMessage)));
+        assert!(matches!(ok_action, Ok(StartupAction::ReadMessage)));
         assert_eq!(machine.state, State::WaitingReady);
         assert!(discovery_calls.lock().unwrap().is_empty());
     }
@@ -1730,8 +1743,8 @@ mod tests {
         let mut buffer_set = BufferSet::new();
         let (mut machine, action) =
             oauth_rejected_machine(&options, &mut buffer_set, OAUTH_ERROR_JSON.as_bytes());
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
-        assert_eq!(buffer_set.write_buffer, password_message(b"\x01"));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
+        assert_eq!(buffer_set.write_buffer.bytes, password_message(b"\x01"));
         assert_eq!(machine.state, State::OauthFailed);
         assert_eq!(*discovery_calls.lock().unwrap(), vec![OAUTH_ERROR_JSON]);
 
@@ -1762,8 +1775,8 @@ mod tests {
             let mut buffer_set = BufferSet::new();
             let (mut machine, action) =
                 oauth_rejected_machine(&options, &mut buffer_set, error_json);
-            assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
-            assert_eq!(buffer_set.write_buffer, password_message(b"\x01"));
+            assert!(matches!(action, Ok(StartupAction::ReadMessage)));
+            assert_eq!(buffer_set.write_buffer.bytes, password_message(b"\x01"));
             let err = feed(
                 &mut machine,
                 &mut buffer_set,
@@ -1784,7 +1797,7 @@ mod tests {
         let mut buffer_set = BufferSet::new();
         let (mut machine, action) =
             oauth_rejected_machine(&options, &mut buffer_set, OAUTH_ERROR_JSON.as_bytes());
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
         let err = feed(
             &mut machine,
             &mut buffer_set,
@@ -1838,7 +1851,7 @@ mod tests {
             matches!(&err, Error::ClientSideAuth(ClientSideAuthError::CredentialCallback(source)) if source.to_string().contains("issuer unreachable")),
             "{err}"
         );
-        assert!(buffer_set.write_buffer.is_empty());
+        assert!(buffer_set.write_buffer.bytes.is_empty());
     }
 
     #[test]
@@ -1864,7 +1877,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                buffer_set.write_buffer,
+                buffer_set.write_buffer.bytes,
                 oauth_initial_response_message(&format!("tok{attempt}"))
             );
             feed(
@@ -1894,8 +1907,8 @@ mod tests {
             msg_type::AUTHENTICATION,
             &sasl_payload(&["OAUTHBEARER"]),
         );
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
-        assert_eq!(buffer_set.write_buffer, oauth_message_with_auth(""));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
+        assert_eq!(buffer_set.write_buffer.bytes, oauth_message_with_auth(""));
         assert!(discovery_calls.lock().unwrap().is_empty());
 
         let rejected_action = feed(
@@ -1904,8 +1917,8 @@ mod tests {
             msg_type::AUTHENTICATION,
             &auth_payload(11, OAUTH_ERROR_JSON.as_bytes()),
         );
-        assert!(matches!(rejected_action, Ok(Action::WriteAndReadMessage)));
-        assert_eq!(buffer_set.write_buffer, password_message(b"\x01"));
+        assert!(matches!(rejected_action, Ok(StartupAction::ReadMessage)));
+        assert_eq!(buffer_set.write_buffer.bytes, password_message(b"\x01"));
         assert_eq!(*discovery_calls.lock().unwrap(), [OAUTH_ERROR_JSON]);
 
         let err = feed(
@@ -1932,8 +1945,11 @@ mod tests {
             msg_type::AUTHENTICATION,
             &sasl_payload(&["OAUTHBEARER"]),
         );
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
-        assert_eq!(buffer_set.write_buffer, oauth_initial_response_message(""));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
+        assert_eq!(
+            buffer_set.write_buffer.bytes,
+            oauth_initial_response_message("")
+        );
         assert_eq!(machine.state, State::OauthInProgress);
     }
 
@@ -1956,7 +1972,7 @@ mod tests {
             matches!(&err, Error::InvalidOpts(message) if message == "0x01 byte in OAuth bearer token"),
             "{err}"
         );
-        assert!(buffer_set.write_buffer.is_empty());
+        assert!(buffer_set.write_buffer.bytes.is_empty());
     }
 
     #[test]
@@ -1986,7 +2002,7 @@ mod tests {
                 ),
                 "{err}"
             );
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(buffer_set.write_buffer.bytes.is_empty());
         }
     }
 
@@ -2010,10 +2026,10 @@ mod tests {
             msg_type::AUTHENTICATION,
             &sasl_payload(&["SCRAM-SHA-256"]),
         );
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
         assert_eq!(machine.state, State::SaslInProgress);
         assert!(machine.scram_client.is_some());
-        assert!(buffer_set.write_buffer[5..].starts_with(b"SCRAM-SHA-256\0"));
+        assert!(buffer_set.write_buffer.bytes[5..].starts_with(b"SCRAM-SHA-256\0"));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
@@ -2057,7 +2073,7 @@ mod tests {
             msg_type::AUTHENTICATION,
             &sasl_payload(mechanisms),
         );
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
         assert_eq!(machine.state, State::SaslInProgress);
         assert!(machine.scram_client.is_some());
         (machine, buffer_set)
@@ -2086,7 +2102,7 @@ mod tests {
         ] {
             let options = secret_password_opts();
             let (_, buffer_set) = start_sasl(&options, None, mechanisms);
-            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
             assert_eq!(mechanism, "SCRAM-SHA-256");
             assert!(client_first.starts_with("n,,n=,r="), "{client_first}");
         }
@@ -2097,7 +2113,7 @@ mod tests {
         for iterations in [4095, 4096] {
             let options = secret_password_opts();
             let (mut machine, mut buffer_set) = start_sasl(&options, None, &["SCRAM-SHA-256"]);
-            let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+            let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
             let client_nonce = client_first.strip_prefix("n,,n=,r=").unwrap().to_string();
 
             assert!(matches!(
@@ -2115,7 +2131,7 @@ mod tests {
             )
             .unwrap();
             assert!(
-                matches!(scram_action, Action::ScramStep),
+                matches!(scram_action, StartupAction::ScramStep),
                 "{scram_action:?}"
             );
             assert_eq!(machine.state, State::ScramStepPending);
@@ -2142,10 +2158,10 @@ mod tests {
             let finished_scram_step = scram_step.run().ok().unwrap();
             machine.finish_scram_step(finished_scram_step);
             let action = machine.step(&mut buffer_set).unwrap();
-            assert!(matches!(action, Action::WriteAndReadMessage), "{action:?}");
+            assert!(matches!(action, StartupAction::ReadMessage), "{action:?}");
             assert_eq!(machine.state, State::SaslInProgress);
-            assert_eq!(buffer_set.write_buffer[0], b'p');
-            let client_final = std::str::from_utf8(&buffer_set.write_buffer[5..]).unwrap();
+            assert_eq!(buffer_set.write_buffer.bytes[0], b'p');
+            let client_final = std::str::from_utf8(&buffer_set.write_buffer.bytes[5..]).unwrap();
             assert!(
                 client_final.starts_with(&format!("c=biws,r={client_nonce}server,p=")),
                 "{client_final}"
@@ -2170,7 +2186,7 @@ mod tests {
         ] {
             let options = secret_password_opts();
             let (_, buffer_set) = start_sasl(&options, Some(ECDSA_SHA256_CERTIFICATE), mechanisms);
-            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
             assert_eq!(mechanism, "SCRAM-SHA-256-PLUS");
             assert!(
                 client_first.starts_with("p=tls-server-end-point,,n=,r="),
@@ -2187,7 +2203,7 @@ mod tests {
         let options = secret_password_opts();
         let (_, buffer_set) =
             start_sasl(&options, Some(ECDSA_SHA256_CERTIFICATE), &["SCRAM-SHA-256"]);
-        let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+        let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
         assert_eq!(mechanism, "SCRAM-SHA-256");
         assert!(client_first.starts_with("y,,n=,r="), "{client_first}");
     }
@@ -2204,7 +2220,7 @@ mod tests {
                 Some(encoded_certificate),
                 &["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256"],
             );
-            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
             assert_eq!(mechanism, "SCRAM-SHA-256");
             assert!(client_first.starts_with("n,,n=,r="), "{client_first}");
         }
@@ -2233,7 +2249,7 @@ mod tests {
             matches!(&err, Error::IncompatibleServer(message) if message.contains("No supported SASL mechanism")),
             "{err}"
         );
-        assert!(buffer_set.write_buffer.is_empty());
+        assert!(buffer_set.write_buffer.bytes.is_empty());
     }
 
     #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
@@ -2247,7 +2263,7 @@ mod tests {
             Some(ECDSA_SHA256_CERTIFICATE),
             &["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256"],
         );
-        let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+        let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
         let client_nonce = client_first
             .strip_prefix("p=tls-server-end-point,,n=,r=")
             .unwrap();
@@ -2256,11 +2272,11 @@ mod tests {
 
         let server_first = format!("r={client_nonce}server,s=c2FsdA==,i=4096");
         let action = feed_server_first(&mut machine, &mut buffer_set, &server_first);
-        assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
+        assert!(matches!(action, Ok(StartupAction::ReadMessage)));
         assert_eq!(machine.state, State::SaslInProgress);
 
-        assert_eq!(buffer_set.write_buffer[0], b'p');
-        let client_final = std::str::from_utf8(&buffer_set.write_buffer[5..]).unwrap();
+        assert_eq!(buffer_set.write_buffer.bytes[0], b'p');
+        let client_final = std::str::from_utf8(&buffer_set.write_buffer.bytes[5..]).unwrap();
         let channel_binding = client_final
             .split(',')
             .next()
@@ -2306,7 +2322,7 @@ mod tests {
     fn assert_channel_binding_error(
         machine: &ConnectionStateMachine,
         buffer_set: &BufferSet,
-        result: Result<Action>,
+        result: Result<StartupAction>,
         expected: &str,
     ) {
         let err = result.unwrap_err();
@@ -2314,7 +2330,7 @@ mod tests {
             matches!(&err, Error::Tls(TlsError::ChannelBindingUnavailable(message)) if message.contains(expected)),
             "{err}"
         );
-        assert!(buffer_set.write_buffer.is_empty());
+        assert!(buffer_set.write_buffer.bytes.is_empty());
         assert!(machine.scram_client.is_none());
         assert_eq!(machine.state, State::WaitingAuth);
     }
@@ -2487,12 +2503,13 @@ mod tests {
                     &sasl_payload(mechanisms),
                 );
                 assert!(
-                    matches!(action, Ok(Action::WriteAndReadMessage)),
+                    matches!(action, Ok(StartupAction::ReadMessage)),
                     "{tls_mode:?}"
                 );
                 assert_eq!(machine.state, State::SaslInProgress);
                 assert!(machine.scram_client.is_some());
-                let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+                let (mechanism, client_first) =
+                    sasl_initial_response(&buffer_set.write_buffer.bytes);
                 assert_eq!(mechanism, "SCRAM-SHA-256-PLUS");
                 assert!(
                     client_first.starts_with("p=tls-server-end-point,,n=,r="),
@@ -2523,7 +2540,7 @@ mod tests {
     #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
     fn scram_plus_after_client_final(options: &Opts) -> (ConnectionStateMachine<'_>, BufferSet) {
         let (mut machine, mut buffer_set) = scram_plus_after_client_first(options);
-        let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+        let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
         let client_nonce = client_first
             .strip_prefix("p=tls-server-end-point,,n=,r=")
             .unwrap()
@@ -2531,7 +2548,7 @@ mod tests {
         let server_first = format!("r={client_nonce}server,s=c2FsdA==,i=4096");
         assert!(matches!(
             feed_server_first(&mut machine, &mut buffer_set, &server_first),
-            Ok(Action::WriteAndReadMessage)
+            Ok(StartupAction::ReadMessage)
         ));
         assert_eq!(machine.state, State::SaslInProgress);
         (machine, buffer_set)
@@ -2622,7 +2639,7 @@ mod tests {
                 ),
                 "{err}"
             );
-            assert!(buffer_set.write_buffer.is_empty());
+            assert!(buffer_set.write_buffer.bytes.is_empty());
             assert!(machine.scram_client.is_none());
             assert_eq!(machine.state, State::WaitingAuth);
         }
@@ -2640,7 +2657,10 @@ mod tests {
                 msg_type::AUTHENTICATION,
                 &auth_payload(0, &[]),
             );
-            assert!(matches!(action, Ok(Action::ReadMessage)), "{tls_mode:?}");
+            assert!(
+                matches!(action, Ok(StartupAction::ReadMessage)),
+                "{tls_mode:?}"
+            );
             assert_eq!(machine.state, State::WaitingReady);
         }
     }
@@ -2658,11 +2678,11 @@ mod tests {
                 &auth_payload(3, &[]),
             );
             assert!(
-                matches!(cleartext_action, Ok(Action::WriteAndReadMessage)),
+                matches!(cleartext_action, Ok(StartupAction::ReadMessage)),
                 "{tls_mode:?}"
             );
             assert_eq!(
-                cleartext_buffer_set.write_buffer,
+                cleartext_buffer_set.write_buffer.bytes,
                 password_message(b"secret\0")
             );
 
@@ -2675,7 +2695,7 @@ mod tests {
                 &auth_payload(5, &[0x01, 0x02, 0x03, 0x04]),
             );
             assert!(
-                matches!(md5_action, Ok(Action::WriteAndReadMessage)),
+                matches!(md5_action, Ok(StartupAction::ReadMessage)),
                 "{tls_mode:?}"
             );
             assert_eq!(md5_machine.state, State::WaitingAuthResult);
@@ -2699,10 +2719,11 @@ mod tests {
                     &sasl_payload(mechanisms),
                 );
                 assert!(
-                    matches!(action, Ok(Action::WriteAndReadMessage)),
+                    matches!(action, Ok(StartupAction::ReadMessage)),
                     "{tls_mode:?}"
                 );
-                let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+                let (mechanism, client_first) =
+                    sasl_initial_response(&buffer_set.write_buffer.bytes);
                 assert_eq!(mechanism, "SCRAM-SHA-256");
                 assert!(client_first.starts_with("n,,n=,r="), "{client_first}");
             }
@@ -2717,11 +2738,11 @@ mod tests {
                 &sasl_payload(&["OAUTHBEARER"]),
             );
             assert!(
-                matches!(action, Ok(Action::WriteAndReadMessage)),
+                matches!(action, Ok(StartupAction::ReadMessage)),
                 "{tls_mode:?}"
             );
             assert_eq!(
-                buffer_set.write_buffer,
+                buffer_set.write_buffer.bytes,
                 oauth_initial_response_message("token")
             );
             assert_eq!(machine.state, State::OauthInProgress);
@@ -2762,8 +2783,8 @@ mod tests {
                 msg_type::AUTHENTICATION,
                 &sasl_payload(mechanisms),
             );
-            assert!(matches!(action, Ok(Action::WriteAndReadMessage)));
-            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer);
+            assert!(matches!(action, Ok(StartupAction::ReadMessage)));
+            let (mechanism, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
             assert_eq!(mechanism, expected_mechanism);
             assert!(client_first.starts_with(expected_prefix), "{client_first}");
         }
@@ -2803,7 +2824,7 @@ mod tests {
         );
         assert!(matches!(
             action,
-            Ok(Action::ReadyForQuery(TransactionStatus::Idle))
+            Ok(StartupAction::ReadyForQuery(TransactionStatus::Idle))
         ));
         assert_eq!(machine.state, State::Finished);
     }
@@ -2836,7 +2857,7 @@ mod tests {
                 &parameter_status_payload(name, value),
             );
             assert!(
-                matches!(action, Ok(Action::ReadMessage)),
+                matches!(action, Ok(StartupAction::ReadMessage)),
                 "{name}: {action:?}"
             );
             assert_eq!(machine.state, State::WaitingReady);
@@ -2849,7 +2870,7 @@ mod tests {
         );
         assert!(matches!(
             action,
-            Ok(Action::ReadyForQuery(TransactionStatus::Idle))
+            Ok(StartupAction::ReadyForQuery(TransactionStatus::Idle))
         ));
         assert_eq!(
             machine.take_server_params(),

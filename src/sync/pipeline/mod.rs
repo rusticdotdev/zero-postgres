@@ -53,7 +53,6 @@ pub struct Pipeline<'conn, 'stmt> {
     conn: &'conn mut Conn,
     sync_needed: bool,
     flush_needed: bool,
-    write_pos: usize,
     /// Whether the pipeline is in aborted state (error occurred)
     aborted: bool,
     /// Expected responses queue (exec operations and Sync points)
@@ -72,12 +71,10 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
 
     /// Create a new pipeline (internal).
     pub(crate) fn new_inner(conn: &'conn mut Conn) -> Self {
-        conn.buffer_set.write_buffer.clear();
         Self {
             conn,
             sync_needed: false,
             flush_needed: false,
-            write_pos: 0,
             aborted: false,
             expectations: VecDeque::new(),
         }
@@ -115,13 +112,9 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             .count();
         self.expectations.clear();
         if sync_count > 0 {
-            let _ = self.conn.drive_while_writing(
-                &mut PipelineDrainStateMachine::new(sync_count),
-                &mut self.write_pos,
-            );
-        }
-        if !self.conn.buffer_set.write_buffer.is_empty() {
-            self.conn.is_broken = true;
+            let _ = self
+                .conn
+                .drive(&mut PipelineDrainStateMachine::new(sync_count));
         }
         self.aborted = false;
     }
@@ -159,34 +152,24 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         statement: S,
         params: P,
     ) -> Result<()> {
-        let write_buffer_length = self.conn.buffer_set.write_buffer.len();
-        let queued = match statement.into_statement() {
+        match statement.into_statement() {
             Statement::Sql(sql) => self.exec_sql_inner(&sql, &params),
             Statement::Prepared(stmt) => self.exec_prepared_inner(stmt, &params),
-        };
-        match queued {
-            Ok(()) => {
-                self.sync_needed = true;
-                self.flush_needed = true;
-                Ok(())
-            }
-            Err(error) => {
-                self.conn
-                    .buffer_set
-                    .write_buffer
-                    .truncate(write_buffer_length);
-                Err(error)
-            }
-        }
+        }?;
+        self.sync_needed = true;
+        self.flush_needed = true;
+        Ok(())
     }
 
     fn exec_sql_inner<P: ToParams>(&mut self, sql: &str, params: &P) -> Result<()> {
         let param_oids = params.natural_oids(&self.conn.context)?;
-        let buf = &mut self.conn.buffer_set.write_buffer;
-        write_parse(buf, "", sql, &param_oids)?;
-        write_bind(buf, "", "", params, &param_oids, &self.conn.context)?;
-        write_describe_portal(buf, "")?;
-        write_execute(buf, "", 0)?;
+        let context = &self.conn.context;
+        self.conn.buffer_set.write_messages(|buf| {
+            write_parse(buf, "", sql, &param_oids)?;
+            write_bind(buf, "", "", params, &param_oids, context)?;
+            write_describe_portal(buf, "")?;
+            write_execute(buf, "", 0)
+        })?;
         self.expectations.push_back(Expectation::ParseBindExecute);
         Ok(())
     }
@@ -197,17 +180,19 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         params: &P,
     ) -> Result<()> {
         stmt.check_client_connection_id(self.conn.client_connection_id)?;
-        let buf = &mut self.conn.buffer_set.write_buffer;
-        write_bind(
-            buf,
-            "",
-            &stmt.wire_name(),
-            params,
-            &stmt.param_oids,
-            &self.conn.context,
-        )?;
-        // Skip write_describe_portal - use cached RowDescription from PreparedStatement
-        write_execute(buf, "", 0)?;
+        let context = &self.conn.context;
+        self.conn.buffer_set.write_messages(|buf| {
+            write_bind(
+                buf,
+                "",
+                &stmt.wire_name(),
+                params,
+                &stmt.param_oids,
+                context,
+            )?;
+            // Skip write_describe_portal - use cached RowDescription from PreparedStatement
+            write_execute(buf, "", 0)
+        })?;
         self.expectations.push_back(Expectation::BindExecute(stmt));
         Ok(())
     }
@@ -218,7 +203,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// a transaction boundary. Called automatically by read methods when needed.
     pub fn flush(&mut self) {
         if self.flush_needed {
-            write_flush(&mut self.conn.buffer_set.write_buffer);
+            write_flush(&mut self.conn.buffer_set.write_buffer.bytes);
             self.flush_needed = false;
         }
     }
@@ -232,7 +217,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     }
 
     fn queue_sync(&mut self) {
-        write_sync(&mut self.conn.buffer_set.write_buffer);
+        write_sync(&mut self.conn.buffer_set.write_buffer.bytes);
         self.expectations.push_back(Expectation::Sync);
         self.sync_needed = false;
         self.flush_needed = false;
@@ -249,8 +234,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             _ => {
                 self.expectations.drain(..sync_count);
                 let mut state_machine = PipelineDrainStateMachine::new(sync_count);
-                self.conn
-                    .drive_while_writing(&mut state_machine, &mut self.write_pos)?;
+                self.conn.drive(&mut state_machine)?;
                 self.aborted = false;
                 Ok(state_machine.take_error())
             }
@@ -320,9 +304,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
                 ));
             }
         };
-        let result = self
-            .conn
-            .drive_while_writing(&mut state_machine, &mut self.write_pos);
+        let result = self.conn.drive(&mut state_machine);
         *handler_error = state_machine.take_handler_error();
         result?;
 
@@ -378,5 +360,13 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// Returns true if the pipeline is in aborted state due to an error.
     pub fn is_aborted(&self) -> bool {
         self.aborted
+    }
+}
+
+impl Drop for Pipeline<'_, '_> {
+    fn drop(&mut self) {
+        if self.sync_needed || !self.expectations.is_empty() {
+            self.conn.is_broken = true;
+        }
     }
 }

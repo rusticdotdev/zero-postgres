@@ -6,9 +6,7 @@ use crate::buffer_set::BufferSet;
 use crate::consts::LARGE_MESSAGE_LIMIT_FROM_CLIENT;
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
-use crate::protocol::backend::{
-    CommandComplete, CopyDone, ErrorResponse, RawMessage, ReadyForQuery, msg_type,
-};
+use crate::protocol::backend::{CommandComplete, CopyDone, ErrorResponse, ReadyForQuery, msg_type};
 use crate::protocol::codec::{read_u8, write_i16, write_i32, write_u8, write_u16, write_u32};
 use crate::protocol::frontend::{
     begin_copy_data, end_copy_data, write_copy_done, write_copy_fail, write_query,
@@ -16,7 +14,7 @@ use crate::protocol::frontend::{
 use crate::protocol::types::{FormatCode, Oid};
 
 use super::StateMachine;
-use super::action::{Action, AsyncMessage};
+use super::action::Action;
 
 const NOT_COPY_OUT: &str = "Conn::copy_out requires a single `COPY .. TO STDOUT` statement";
 const NOT_COPY_IN: &str = "Conn::copy_in requires a single `COPY .. FROM STDIN` statement";
@@ -78,9 +76,8 @@ fn binary_header_length(copy_data: &[u8]) -> Result<usize> {
 fn discard_unexpected_response(buffer_set: &mut BufferSet, usage: &str) -> Result<Action> {
     match buffer_set.type_byte {
         msg_type::COPY_IN_RESPONSE => {
-            buffer_set.write_buffer.clear();
-            write_copy_fail(&mut buffer_set.write_buffer, usage)?;
-            Ok(Action::WriteAndReadMessage)
+            write_copy_fail(&mut buffer_set.write_buffer.bytes, usage)?;
+            Ok(Action::ReadMessage)
         }
         msg_type::ROW_DESCRIPTION
         | msg_type::DATA_ROW
@@ -98,10 +95,8 @@ fn discard_unexpected_response(buffer_set: &mut BufferSet, usage: &str) -> Resul
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CopyOutState {
-    Initial,
     WaitingCopyOutResponse,
     CopyOutMode,
-    CopyOutModePaused,
     WaitingCommandComplete,
     WaitingReadyForQuery,
     Finished,
@@ -119,11 +114,10 @@ pub struct CopyOutStateMachine {
 
 impl CopyOutStateMachine {
     pub fn new(buffer_set: &mut BufferSet, sql: &str) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        write_query(&mut buffer_set.write_buffer, sql)?;
+        buffer_set.write_messages(|buf| write_query(buf, sql))?;
 
         Ok(Self {
-            state: CopyOutState::Initial,
+            state: CopyOutState::WaitingCopyOutResponse,
             discard_copy_data: false,
             not_copy_out: false,
             is_binary: false,
@@ -195,10 +189,6 @@ impl CopyOutStateMachine {
         self.discard_copy_data = true;
     }
 
-    pub fn has_copy_data(&self) -> bool {
-        self.state == CopyOutState::CopyOutModePaused
-    }
-
     pub fn is_finished(&self) -> bool {
         self.state == CopyOutState::Finished
     }
@@ -217,19 +207,14 @@ impl CopyOutStateMachine {
             false => Ok(()),
         }
     }
+}
 
-    fn handle_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+impl StateMachine for CopyOutStateMachine {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
 
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
-
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => {
@@ -241,29 +226,26 @@ impl CopyOutStateMachine {
 
         match (self.state, type_byte) {
             (CopyOutState::WaitingCopyOutResponse, msg_type::COPY_OUT_RESPONSE) => {
-                self.is_binary = is_binary(&buffer_set.read_buffer)?;
+                self.is_binary = is_binary(buffer_set.payload())?;
                 self.state = CopyOutState::CopyOutMode;
                 Ok(Action::ReadMessage)
             }
             (CopyOutState::CopyOutMode, msg_type::COPY_DATA) => match self.discard_copy_data {
                 true => Ok(Action::ReadMessage),
-                false => {
-                    self.state = CopyOutState::CopyOutModePaused;
-                    Ok(Action::Finished)
-                }
+                false => Ok(Action::Finished),
             },
             (CopyOutState::CopyOutMode, msg_type::COPY_DONE) => {
-                CopyDone::parse(&buffer_set.read_buffer)?;
+                CopyDone::parse(buffer_set.payload())?;
                 self.state = CopyOutState::WaitingCommandComplete;
                 Ok(Action::ReadMessage)
             }
             (CopyOutState::WaitingCommandComplete, msg_type::COMMAND_COMPLETE) => {
-                self.rows = CommandComplete::parse(&buffer_set.read_buffer)?.rows_affected();
+                self.rows = CommandComplete::parse(buffer_set.payload())?.rows_affected();
                 self.state = CopyOutState::WaitingReadyForQuery;
                 Ok(Action::ReadMessage)
             }
             (CopyOutState::WaitingReadyForQuery, msg_type::READY_FOR_QUERY) => {
-                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 let transaction_status = ready.transaction_status()?;
                 self.state = CopyOutState::Finished;
                 Ok(Action::ReadyForQuery(transaction_status))
@@ -282,37 +264,10 @@ impl CopyOutStateMachine {
     }
 }
 
-impl StateMachine for CopyOutStateMachine {
-    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        match self.state {
-            CopyOutState::Initial => {
-                self.state = CopyOutState::WaitingCopyOutResponse;
-                Ok(Action::WriteAndReadMessage)
-            }
-            CopyOutState::CopyOutModePaused => {
-                self.state = CopyOutState::CopyOutMode;
-                Ok(Action::ReadMessage)
-            }
-            CopyOutState::WaitingCopyOutResponse
-            | CopyOutState::CopyOutMode
-            | CopyOutState::WaitingCommandComplete
-            | CopyOutState::WaitingReadyForQuery => self.handle_message(buffer_set),
-            CopyOutState::Finished => Err(Error::ProtocolBug(
-                "copy-out state machine stepped after it finished".into(),
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CopyInState {
-    Initial,
     WaitingCopyInResponse,
     CopyInMode,
-    CopyDataWritten,
-    CopyDataSent,
-    CopyDoneWritten,
-    CopyFailWritten,
     WaitingCommandComplete,
     WaitingErrorResponse,
     WaitingReadyForQuery,
@@ -326,21 +281,22 @@ pub struct CopyInStateMachine {
     binary_header_written: bool,
     bytes_pushed: bool,
     natural_oids: Option<Vec<Oid>>,
+    copy_data_start: Option<usize>,
     rows: Option<u64>,
 }
 
 impl CopyInStateMachine {
     pub fn new(buffer_set: &mut BufferSet, sql: &str) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        write_query(&mut buffer_set.write_buffer, sql)?;
+        buffer_set.write_messages(|buf| write_query(buf, sql))?;
 
         Ok(Self {
-            state: CopyInState::Initial,
+            state: CopyInState::WaitingCopyInResponse,
             not_copy_in: false,
             is_binary: false,
             binary_header_written: false,
             bytes_pushed: false,
             natural_oids: None,
+            copy_data_start: None,
             rows: None,
         })
     }
@@ -364,14 +320,21 @@ impl CopyInStateMachine {
     ) -> Result<()> {
         match (self.state, self.is_binary, self.bytes_pushed) {
             (CopyInState::CopyInMode, true, false) => {
-                let buf = &mut buffer_set.write_buffer;
+                let buf = &mut buffer_set.write_buffer.bytes;
                 let row_start = buf.len();
+                let copy_data_start = self.copy_data_start;
                 let natural_oids = match self.natural_oids.take() {
                     Some(natural_oids) => natural_oids,
                     None => row.natural_oids(context)?,
                 };
-                let written =
-                    write_binary_row(buf, row, &natural_oids, self.binary_header_written, context);
+                let written = write_binary_row(
+                    buf,
+                    &mut self.copy_data_start,
+                    row,
+                    &natural_oids,
+                    self.binary_header_written,
+                    context,
+                );
                 self.natural_oids = Some(natural_oids);
                 match written {
                     Ok(()) => {
@@ -380,6 +343,7 @@ impl CopyInStateMachine {
                     }
                     Err(error) => {
                         buf.truncate(row_start);
+                        self.copy_data_start = copy_data_start;
                         Err(error)
                     }
                 }
@@ -400,11 +364,14 @@ impl CopyInStateMachine {
     pub fn push_bytes(&mut self, buffer_set: &mut BufferSet, bytes: &[u8]) -> Result<usize> {
         match (self.state, self.binary_header_written) {
             (CopyInState::CopyInMode, false) => {
-                let buf = &mut buffer_set.write_buffer;
-                let room = COPY_IN_FLUSH_THRESHOLD.saturating_sub(buf.len()).max(1);
+                let buf = &mut buffer_set.write_buffer.bytes;
+                let copy_data_length = self.copy_data_start.map_or(0, |start| buf.len() - start);
+                let room = COPY_IN_FLUSH_THRESHOLD
+                    .saturating_sub(copy_data_length)
+                    .max(1);
                 let (accepted, _) = bytes.split_at(room.min(bytes.len()));
                 if !accepted.is_empty() {
-                    begin_copy_data_if_empty(buf);
+                    begin_copy_data_once(buf, &mut self.copy_data_start);
                     buf.extend_from_slice(accepted);
                     self.bytes_pushed = true;
                 }
@@ -421,61 +388,64 @@ impl CopyInStateMachine {
     }
 
     pub fn write_buffer_is_full(&self, buffer_set: &BufferSet) -> bool {
-        buffer_set.write_buffer.len() >= COPY_IN_FLUSH_THRESHOLD
+        self.copy_data_start.is_some_and(|start| {
+            buffer_set.write_buffer.bytes.len() - start >= COPY_IN_FLUSH_THRESHOLD
+        })
     }
 
     pub fn flush(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
-        end_copy_data(&mut buffer_set.write_buffer)?;
-        self.state = CopyInState::CopyDataWritten;
-        Ok(())
+        let buf = &mut buffer_set.write_buffer.bytes;
+        let start = self.copy_data_start.take().unwrap_or(buf.len());
+        end_copy_data(&mut buf[start..])
     }
 
     pub fn copy_done(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
-        let buf = &mut buffer_set.write_buffer;
+        let buf = &mut buffer_set.write_buffer.bytes;
         match (
             self.is_binary,
             self.bytes_pushed,
             self.binary_header_written,
         ) {
             (true, false, true) => {
-                begin_copy_data_if_empty(buf);
+                begin_copy_data_once(buf, &mut self.copy_data_start);
                 write_i16(buf, BINARY_TRAILER);
             }
             (true, false, false) => {
-                begin_copy_data_if_empty(buf);
+                begin_copy_data_once(buf, &mut self.copy_data_start);
                 buf.extend_from_slice(&BINARY_HEADER);
                 write_i16(buf, BINARY_TRAILER);
             }
             (false, _, _) | (true, true, _) => {}
         }
-        match buf.is_empty() {
-            true => {}
-            false => end_copy_data(buf)?,
+        if let Some(start) = self.copy_data_start.take() {
+            end_copy_data(&mut buf[start..])?;
         }
         write_copy_done(buf);
-        self.state = CopyInState::CopyDoneWritten;
+        self.state = CopyInState::WaitingCommandComplete;
         Ok(())
     }
 
     pub fn copy_fail(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
-        buffer_set.write_buffer.clear();
-        write_copy_fail(&mut buffer_set.write_buffer, COPY_IN_CLOSURE_FAILED)?;
-        self.state = CopyInState::CopyFailWritten;
+        let buf = &mut buffer_set.write_buffer.bytes;
+        if let Some(start) = self.copy_data_start.take() {
+            buf.truncate(start);
+        }
+        write_copy_fail(buf, COPY_IN_CLOSURE_FAILED)?;
+        self.state = CopyInState::WaitingErrorResponse;
         Ok(())
     }
+}
 
-    fn handle_message(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
+impl StateMachine for CopyInStateMachine {
+    fn expects_message(&self) -> bool {
+        self.state != CopyInState::CopyInMode
+    }
+
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
 
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
-
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => {
@@ -487,18 +457,17 @@ impl CopyInStateMachine {
 
         match (self.state, type_byte) {
             (CopyInState::WaitingCopyInResponse, msg_type::COPY_IN_RESPONSE) => {
-                self.is_binary = is_binary(&buffer_set.read_buffer)?;
-                buffer_set.write_buffer.clear();
+                self.is_binary = is_binary(buffer_set.payload())?;
                 self.state = CopyInState::CopyInMode;
                 Ok(Action::Finished)
             }
             (CopyInState::WaitingCommandComplete, msg_type::COMMAND_COMPLETE) => {
-                self.rows = CommandComplete::parse(&buffer_set.read_buffer)?.rows_affected();
+                self.rows = CommandComplete::parse(buffer_set.payload())?.rows_affected();
                 self.state = CopyInState::WaitingReadyForQuery;
                 Ok(Action::ReadMessage)
             }
             (CopyInState::WaitingReadyForQuery, msg_type::READY_FOR_QUERY) => {
-                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 let transaction_status = ready.transaction_status()?;
                 self.state = CopyInState::Finished;
                 Ok(Action::ReadyForQuery(transaction_status))
@@ -517,14 +486,17 @@ impl CopyInStateMachine {
     }
 }
 
-fn begin_copy_data_if_empty(buf: &mut Vec<u8>) {
-    if buf.is_empty() {
+fn begin_copy_data_once(buf: &mut Vec<u8>, copy_data_start: &mut Option<usize>) -> usize {
+    *copy_data_start.get_or_insert_with(|| {
+        let start = buf.len();
         begin_copy_data(buf);
-    }
+        start
+    })
 }
 
 fn write_binary_row<R: ToParams>(
     buf: &mut Vec<u8>,
+    copy_data_start: &mut Option<usize>,
     row: &R,
     natural_oids: &[Oid],
     binary_header_written: bool,
@@ -550,53 +522,17 @@ fn write_binary_row<R: ToParams>(
             )));
         }
     };
-    begin_copy_data_if_empty(buf);
+    let start = begin_copy_data_once(buf, copy_data_start);
     match binary_header_written {
         true => {}
         false => buf.extend_from_slice(&BINARY_HEADER),
     }
     write_i16(buf, field_count);
     row.encode(natural_oids, buf, context)?;
-    match u32::try_from(buf.len()) {
+    match u32::try_from(buf.len() - start) {
         Ok(len) if len <= LARGE_MESSAGE_LIMIT_FROM_CLIENT => Ok(()),
         _ => Err(Error::InvalidUsage(format!(
             "row does not fit in a CopyData message of at most {LARGE_MESSAGE_LIMIT_FROM_CLIENT} bytes"
         ))),
-    }
-}
-
-impl StateMachine for CopyInStateMachine {
-    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        match self.state {
-            CopyInState::Initial => {
-                self.state = CopyInState::WaitingCopyInResponse;
-                Ok(Action::WriteAndReadMessage)
-            }
-            CopyInState::CopyDataWritten => {
-                self.state = CopyInState::CopyDataSent;
-                Ok(Action::Write)
-            }
-            CopyInState::CopyDataSent => {
-                buffer_set.write_buffer.clear();
-                self.state = CopyInState::CopyInMode;
-                Ok(Action::Finished)
-            }
-            CopyInState::CopyDoneWritten => {
-                self.state = CopyInState::WaitingCommandComplete;
-                Ok(Action::WriteAndReadMessage)
-            }
-            CopyInState::CopyFailWritten => {
-                self.state = CopyInState::WaitingErrorResponse;
-                Ok(Action::WriteAndReadMessage)
-            }
-            CopyInState::WaitingCopyInResponse
-            | CopyInState::WaitingCommandComplete
-            | CopyInState::WaitingErrorResponse
-            | CopyInState::WaitingReadyForQuery => self.handle_message(buffer_set),
-            CopyInState::CopyInMode | CopyInState::Finished => Err(Error::ProtocolBug(format!(
-                "copy-in state machine stepped in state {:?}",
-                self.state
-            ))),
-        }
     }
 }

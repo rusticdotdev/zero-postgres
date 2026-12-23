@@ -5,24 +5,23 @@ use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
     BindComplete, CloseComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse,
-    NoData, ParameterDescription, ParseComplete, PortalSuspended, RawMessage, ReadyForQuery,
-    RowDescription, msg_type,
+    NoData, ParameterDescription, ParseComplete, PortalSuspended, ReadyForQuery, RowDescription,
+    msg_type,
 };
 use crate::protocol::frontend::{
-    write_bind, write_close_statement, write_describe_portal, write_describe_statement,
-    write_execute, write_parse, write_sync,
+    write_bind, write_close_portal, write_close_statement, write_describe_portal,
+    write_describe_statement, write_execute, write_parse, write_sync,
 };
 use crate::protocol::types::Oid;
 use crate::statement::Statement;
 
 use super::StateMachine;
-use super::action::{Action, AsyncMessage};
+use super::action::Action;
 use crate::buffer_set::BufferSet;
 
 /// Extended query state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    Initial,
     WaitingParse,
     WaitingBind,
     WaitingDescribe,
@@ -121,13 +120,15 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         param_oids: &[Oid],
     ) -> Result<Self> {
         let stmt_name = format!("_zero_s_{}", idx);
-        buffer_set.write_buffer.clear();
-        write_parse(&mut buffer_set.write_buffer, &stmt_name, query, param_oids)?;
-        write_describe_statement(&mut buffer_set.write_buffer, &stmt_name)?;
-        write_sync(&mut buffer_set.write_buffer);
+        buffer_set.write_messages(|buf| {
+            write_parse(buf, &stmt_name, query, param_oids)?;
+            write_describe_statement(buf, &stmt_name)?;
+            write_sync(buf);
+            Ok(())
+        })?;
 
         Ok(Self {
-            state: State::Initial,
+            state: State::WaitingParse,
             handler,
             operation: Operation::Prepare,
             prepared_stmt: Some(PreparedStatement {
@@ -147,39 +148,37 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         params: &P,
         context: &ConnContext,
     ) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        let operation = match statement {
-            Statement::Sql(sql) => {
-                let param_oids = params.natural_oids(context)?;
-                write_parse(&mut buffer_set.write_buffer, "", &sql, &param_oids)?;
-                write_bind(
-                    &mut buffer_set.write_buffer,
-                    "",
-                    "",
-                    params,
-                    &param_oids,
-                    context,
-                )?;
-                Operation::ExecuteSql
-            }
-            Statement::Prepared(stmt) => {
-                write_bind(
-                    &mut buffer_set.write_buffer,
-                    "",
-                    &stmt.wire_name(),
-                    params,
-                    &stmt.param_oids,
-                    context,
-                )?;
-                Operation::Execute
-            }
-        };
-        write_describe_portal(&mut buffer_set.write_buffer, "")?;
-        write_execute(&mut buffer_set.write_buffer, "", 0)?;
-        write_sync(&mut buffer_set.write_buffer);
+        let operation = buffer_set.write_messages(|buf| {
+            let operation = match statement {
+                Statement::Sql(sql) => {
+                    let param_oids = params.natural_oids(context)?;
+                    write_parse(buf, "", &sql, &param_oids)?;
+                    write_bind(buf, "", "", params, &param_oids, context)?;
+                    Operation::ExecuteSql
+                }
+                Statement::Prepared(stmt) => {
+                    write_bind(
+                        buf,
+                        "",
+                        &stmt.wire_name(),
+                        params,
+                        &stmt.param_oids,
+                        context,
+                    )?;
+                    Operation::Execute
+                }
+            };
+            write_describe_portal(buf, "")?;
+            write_execute(buf, "", 0)?;
+            write_sync(buf);
+            Ok(operation)
+        })?;
 
         Ok(Self {
-            state: State::Initial,
+            state: match operation {
+                Operation::ExecuteSql => State::WaitingParse,
+                _ => State::WaitingBind,
+            },
             handler,
             operation,
             prepared_stmt: None,
@@ -195,12 +194,14 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         buffer_set: &mut BufferSet,
         name: &str,
     ) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        write_close_statement(&mut buffer_set.write_buffer, name)?;
-        write_sync(&mut buffer_set.write_buffer);
+        buffer_set.write_messages(|buf| {
+            write_close_statement(buf, name)?;
+            write_sync(buf);
+            Ok(())
+        })?;
 
         Ok(Self {
-            state: State::Initial,
+            state: State::WaitingReady,
             handler,
             operation: Operation::CloseStatement,
             prepared_stmt: None,
@@ -217,7 +218,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             )));
         }
 
-        ParseComplete::parse(&buffer_set.read_buffer)?;
+        ParseComplete::parse(buffer_set.payload())?;
         // For SQL execute, next we get BindComplete
         // For prepare, go to WaitingDescribe to get ParameterDescription
         self.state = match self.operation {
@@ -241,7 +242,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             )));
         }
 
-        let param_desc = ParameterDescription::parse(&buffer_set.read_buffer)?;
+        let param_desc = ParameterDescription::parse(buffer_set.payload())?;
         if let Some(stmt) = &mut self.prepared_stmt {
             stmt.param_oids = param_desc.oids().to_vec();
         }
@@ -256,13 +257,13 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         match type_byte {
             msg_type::ROW_DESCRIPTION => {
                 if let Some(stmt) = &mut self.prepared_stmt {
-                    stmt.row_desc_payload = Some(buffer_set.read_buffer.clone());
+                    stmt.row_desc_payload = Some(buffer_set.payload().to_vec());
                 }
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
-                let payload = &buffer_set.read_buffer;
+                let payload = buffer_set.payload();
                 NoData::parse(payload)?;
                 // Statement doesn't return rows
                 self.state = State::WaitingReady;
@@ -280,16 +281,13 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 
         match type_byte {
             msg_type::BIND_COMPLETE => {
-                BindComplete::parse(&buffer_set.read_buffer)?;
+                BindComplete::parse(buffer_set.payload())?;
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
             msg_type::ROW_DESCRIPTION => {
                 // Store column buffer for later use in row callbacks
-                buffer_set.column_buffer.clear();
-                buffer_set
-                    .column_buffer
-                    .extend_from_slice(&buffer_set.read_buffer);
+                buffer_set.save_column_buffer();
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
                 self.state = State::ProcessingRows;
@@ -304,17 +302,16 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 
     fn handle_rows(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
-        let payload = &buffer_set.read_buffer;
+        if type_byte == msg_type::ROW_DESCRIPTION {
+            // Store column buffer for later use in row callbacks
+            buffer_set.save_column_buffer();
+            let cols = RowDescription::parse(&buffer_set.column_buffer)?;
+            super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+            return Ok(Action::ReadMessage);
+        }
+        let payload = buffer_set.payload();
 
         match type_byte {
-            msg_type::ROW_DESCRIPTION => {
-                // Store column buffer for later use in row callbacks
-                buffer_set.column_buffer.clear();
-                buffer_set.column_buffer.extend_from_slice(payload);
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
-                Ok(Action::ReadMessage)
-            }
             msg_type::NO_DATA => {
                 // Statement doesn't return rows (e.g., INSERT without RETURNING)
                 NoData::parse(payload)?;
@@ -363,7 +360,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 
     fn handle_ready(&mut self, buffer_set: &BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
-        let payload = &buffer_set.read_buffer;
+        let payload = buffer_set.payload();
 
         match type_byte {
             msg_type::READY_FOR_QUERY => {
@@ -387,30 +384,11 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 
 impl<H: ExtendedHandler> StateMachine for ExtendedQueryStateMachine<'_, H> {
     fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
-        // Initial state: write buffer was pre-filled by constructor
-        if self.state == State::Initial {
-            // Determine initial waiting state based on operation
-            self.state = match self.operation {
-                Operation::Prepare => State::WaitingParse,
-                Operation::Execute => State::WaitingBind, // First we get BindComplete
-                Operation::ExecuteSql => State::WaitingParse,
-                Operation::CloseStatement => State::WaitingReady,
-            };
-            return Ok(Action::WriteAndReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
 
-        // Handle async messages
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => {
@@ -445,10 +423,8 @@ use crate::protocol::frontend::write_flush;
 /// State for bind portal flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BindState {
-    Initial,
     WaitingParse,
     WaitingBind,
-    SendingSync,
     WaitingReadyForQuery,
     Finished,
 }
@@ -458,8 +434,6 @@ enum BindState {
 /// Used by `exec_iter` to create a portal that can be executed multiple times.
 pub struct BindStateMachine {
     state: BindState,
-    needs_parse: bool,
-    pending_error: Option<Error>,
 }
 
 impl BindStateMachine {
@@ -470,90 +444,50 @@ impl BindStateMachine {
         params: &P,
         context: &ConnContext,
     ) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        let needs_parse = match statement {
-            Statement::Sql(sql) => {
-                let param_oids = params.natural_oids(context)?;
-                write_parse(&mut buffer_set.write_buffer, "", &sql, &param_oids)?;
-                write_bind(
-                    &mut buffer_set.write_buffer,
-                    portal_name,
-                    "",
-                    params,
-                    &param_oids,
-                    context,
-                )?;
-                true
-            }
-            Statement::Prepared(stmt) => {
-                write_bind(
-                    &mut buffer_set.write_buffer,
-                    portal_name,
-                    &stmt.wire_name(),
-                    params,
-                    &stmt.param_oids,
-                    context,
-                )?;
-                false
-            }
-        };
-        write_flush(&mut buffer_set.write_buffer);
+        let state = buffer_set.write_messages(|buf| {
+            let state = match statement {
+                Statement::Sql(sql) => {
+                    let param_oids = params.natural_oids(context)?;
+                    write_parse(buf, "", &sql, &param_oids)?;
+                    write_bind(buf, portal_name, "", params, &param_oids, context)?;
+                    BindState::WaitingParse
+                }
+                Statement::Prepared(stmt) => {
+                    let statement_name = stmt.wire_name();
+                    write_bind(
+                        buf,
+                        portal_name,
+                        &statement_name,
+                        params,
+                        &stmt.param_oids,
+                        context,
+                    )?;
+                    BindState::WaitingBind
+                }
+            };
+            write_flush(buf);
+            Ok(state)
+        })?;
 
-        Ok(Self {
-            state: BindState::Initial,
-            needs_parse,
-            pending_error: None,
-        })
+        Ok(Self { state })
     }
 }
 
 impl StateMachine for BindStateMachine {
     /// Process input and return the next action.
     fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        // Initial state: write buffer was pre-filled by constructor
-        match self.state {
-            BindState::Initial => {
-                self.state = if self.needs_parse {
-                    BindState::WaitingParse
-                } else {
-                    BindState::WaitingBind
-                };
-                return Ok(Action::WriteAndReadMessage);
-            }
-            BindState::SendingSync => {
-                self.state = BindState::WaitingReadyForQuery;
-                return Ok(match self.pending_error.take() {
-                    Some(error) => Action::NonFatalError(error),
-                    None => Action::ReadMessage,
-                });
-            }
-            BindState::WaitingParse
-            | BindState::WaitingBind
-            | BindState::WaitingReadyForQuery
-            | BindState::Finished => {}
-        }
-
         let type_byte = buffer_set.type_byte;
-
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
 
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match (error.is_connection_broken(), self.state) {
                 (true, _) => Err(error),
                 (false, BindState::WaitingReadyForQuery) => Ok(Action::NonFatalError(error)),
                 (false, _) => {
-                    buffer_set.write_buffer.clear();
-                    write_sync(&mut buffer_set.write_buffer);
-                    self.pending_error = Some(error);
-                    self.state = BindState::SendingSync;
-                    Ok(Action::Write)
+                    write_sync(&mut buffer_set.write_buffer.bytes);
+                    self.state = BindState::WaitingReadyForQuery;
+                    Ok(Action::NonFatalError(error))
                 }
             };
         }
@@ -566,7 +500,7 @@ impl StateMachine for BindStateMachine {
                         type_byte as char
                     )));
                 }
-                ParseComplete::parse(&buffer_set.read_buffer)?;
+                ParseComplete::parse(buffer_set.payload())?;
                 self.state = BindState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
@@ -577,7 +511,7 @@ impl StateMachine for BindStateMachine {
                         type_byte as char
                     )));
                 }
-                BindComplete::parse(&buffer_set.read_buffer)?;
+                BindComplete::parse(buffer_set.payload())?;
                 self.state = BindState::Finished;
                 Ok(Action::Finished)
             }
@@ -588,7 +522,7 @@ impl StateMachine for BindStateMachine {
                         type_byte as char
                     )));
                 }
-                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 Ok(Action::ReadyForQuery(ready.transaction_status()?))
             }
             _ => Err(Error::ProtocolBug(format!(
@@ -605,7 +539,6 @@ impl StateMachine for BindStateMachine {
 /// State for batch execution flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatchState {
-    Initial,
     WaitingParse,
     Processing,
     Finished,
@@ -616,7 +549,6 @@ enum BatchState {
 /// Used by `exec_batch` to execute a statement with multiple parameter sets.
 pub struct BatchStateMachine {
     state: BatchState,
-    needs_parse: bool,
 }
 
 impl BatchStateMachine {
@@ -628,8 +560,10 @@ impl BatchStateMachine {
     /// - Sync
     pub fn new(needs_parse: bool) -> Self {
         Self {
-            state: BatchState::Initial,
-            needs_parse,
+            state: match needs_parse {
+                true => BatchState::WaitingParse,
+                false => BatchState::Processing,
+            },
         }
     }
 }
@@ -637,27 +571,11 @@ impl BatchStateMachine {
 impl StateMachine for BatchStateMachine {
     /// Process input and return the next action.
     fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        // Initial state: write buffer was pre-filled by caller
-        if self.state == BatchState::Initial {
-            self.state = if self.needs_parse {
-                BatchState::WaitingParse
-            } else {
-                BatchState::Processing
-            };
-            return Ok(Action::WriteAndReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
 
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
         // Handle error response - continue reading until ReadyForQuery
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => {
@@ -677,23 +595,23 @@ impl StateMachine for BatchStateMachine {
                         type_byte as char
                     )));
                 }
-                ParseComplete::parse(&buffer_set.read_buffer)?;
+                ParseComplete::parse(buffer_set.payload())?;
                 self.state = BatchState::Processing;
                 Ok(Action::ReadMessage)
             }
             BatchState::Processing => {
                 match type_byte {
                     msg_type::BIND_COMPLETE => {
-                        BindComplete::parse(&buffer_set.read_buffer)?;
+                        BindComplete::parse(buffer_set.payload())?;
                         Ok(Action::ReadMessage)
                     }
                     msg_type::NO_DATA => {
-                        NoData::parse(&buffer_set.read_buffer)?;
+                        NoData::parse(buffer_set.payload())?;
                         Ok(Action::ReadMessage)
                     }
                     msg_type::ROW_DESCRIPTION => {
                         // Discard row description - we don't process rows in batch
-                        RowDescription::parse(&buffer_set.read_buffer)?;
+                        RowDescription::parse(buffer_set.payload())?;
                         Ok(Action::ReadMessage)
                     }
                     msg_type::DATA_ROW => {
@@ -701,15 +619,15 @@ impl StateMachine for BatchStateMachine {
                         Ok(Action::ReadMessage)
                     }
                     msg_type::COMMAND_COMPLETE => {
-                        CommandComplete::parse(&buffer_set.read_buffer)?;
+                        CommandComplete::parse(buffer_set.payload())?;
                         Ok(Action::ReadMessage)
                     }
                     msg_type::EMPTY_QUERY_RESPONSE => {
-                        EmptyQueryResponse::parse(&buffer_set.read_buffer)?;
+                        EmptyQueryResponse::parse(buffer_set.payload())?;
                         Ok(Action::ReadMessage)
                     }
                     msg_type::READY_FOR_QUERY => {
-                        let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                        let ready = ReadyForQuery::parse(buffer_set.payload())?;
                         let transaction_status = ready.transaction_status()?;
                         self.state = BatchState::Finished;
                         Ok(Action::ReadyForQuery(transaction_status))
@@ -730,49 +648,26 @@ impl StateMachine for BatchStateMachine {
 
 // === Sync State Machine ===
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum SyncState {
-    #[default]
-    Initial,
-    WaitingReadyForQuery,
-}
-
-#[derive(Default)]
-pub struct SyncStateMachine {
-    state: SyncState,
-}
+pub struct SyncStateMachine;
 
 impl SyncStateMachine {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(buffer_set: &mut BufferSet) -> Self {
+        write_sync(&mut buffer_set.write_buffer.bytes);
+        Self
     }
 }
 
 impl StateMachine for SyncStateMachine {
     fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        if self.state == SyncState::Initial {
-            buffer_set.write_buffer.clear();
-            write_sync(&mut buffer_set.write_buffer);
-            self.state = SyncState::WaitingReadyForQuery;
-            return Ok(Action::WriteAndReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
-
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
 
         match type_byte {
             msg_type::READY_FOR_QUERY => {
-                let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 Ok(Action::ReadyForQuery(ready.transaction_status()?))
             }
             msg_type::ERROR_RESPONSE => {
-                let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+                let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
                 match error.is_connection_broken() {
                     true => Err(error),
                     false => Ok(Action::NonFatalError(error)),
@@ -787,16 +682,13 @@ impl StateMachine for SyncStateMachine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExecutePortalState {
-    Initial,
     Processing,
-    SendingSync,
     WaitingReadyForQuery,
 }
 
 pub struct ExecutePortalStateMachine<'a, H: ExtendedHandler> {
     state: ExecutePortalState,
     handler: &'a mut H,
-    pending_error: Option<Error>,
     handler_error: Option<H::Error>,
     has_more: bool,
 }
@@ -808,15 +700,16 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
         portal: &str,
         max_rows: u32,
     ) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        write_describe_portal(&mut buffer_set.write_buffer, portal)?;
-        write_execute(&mut buffer_set.write_buffer, portal, max_rows)?;
-        write_flush(&mut buffer_set.write_buffer);
+        buffer_set.write_messages(|buf| {
+            write_describe_portal(buf, portal)?;
+            write_execute(buf, portal, max_rows)?;
+            write_flush(buf);
+            Ok(())
+        })?;
 
         Ok(Self {
-            state: ExecutePortalState::Initial,
+            state: ExecutePortalState::Processing,
             handler,
-            pending_error: None,
             handler_error: None,
             has_more: false,
         })
@@ -833,43 +726,19 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
 
 impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
     fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
-        match self.state {
-            ExecutePortalState::Initial => {
-                self.state = ExecutePortalState::Processing;
-                return Ok(Action::WriteAndReadMessage);
-            }
-            ExecutePortalState::SendingSync => {
-                self.state = ExecutePortalState::WaitingReadyForQuery;
-                return Ok(match self.pending_error.take() {
-                    Some(error) => Action::NonFatalError(error),
-                    None => Action::ReadMessage,
-                });
-            }
-            ExecutePortalState::Processing | ExecutePortalState::WaitingReadyForQuery => {}
-        }
-
         let type_byte = buffer_set.type_byte;
 
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
-
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match (error.is_connection_broken(), self.state) {
                 (true, _) => Err(error),
                 (false, ExecutePortalState::WaitingReadyForQuery) => {
                     Ok(Action::NonFatalError(error))
                 }
                 (false, _) => {
-                    buffer_set.write_buffer.clear();
-                    write_sync(&mut buffer_set.write_buffer);
-                    self.pending_error = Some(error);
-                    self.state = ExecutePortalState::SendingSync;
-                    Ok(Action::Write)
+                    write_sync(&mut buffer_set.write_buffer.bytes);
+                    self.state = ExecutePortalState::WaitingReadyForQuery;
+                    Ok(Action::NonFatalError(error))
                 }
             };
         }
@@ -883,7 +752,7 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                     type_byte as char
                 )));
             }
-            let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+            let ready = ReadyForQuery::parse(buffer_set.payload())?;
             return Ok(Action::ReadyForQuery(ready.transaction_status()?));
         }
 
@@ -895,19 +764,19 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
-                NoData::parse(&buffer_set.read_buffer)?;
+                NoData::parse(buffer_set.payload())?;
                 Ok(Action::ReadMessage)
             }
             msg_type::DATA_ROW => {
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                let row = DataRow::parse(&buffer_set.read_buffer)?;
+                let row = DataRow::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.row(cols, row, context)
                 });
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
-                let complete = CommandComplete::parse(&buffer_set.read_buffer)?;
+                let complete = CommandComplete::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.result_end(complete)
                 });
@@ -915,17 +784,75 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 Ok(Action::Finished)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
-                EmptyQueryResponse::parse(&buffer_set.read_buffer)?;
+                EmptyQueryResponse::parse(buffer_set.payload())?;
                 self.has_more = false;
                 Ok(Action::Finished)
             }
             msg_type::PORTAL_SUSPENDED => {
-                PortalSuspended::parse(&buffer_set.read_buffer)?;
+                PortalSuspended::parse(buffer_set.payload())?;
                 self.has_more = true;
                 Ok(Action::Finished)
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message in execute: '{}'",
+                type_byte as char
+            ))),
+        }
+    }
+}
+
+// === Close Portal State Machine ===
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosePortalState {
+    WaitingCloseComplete,
+    WaitingReadyForQuery,
+}
+
+pub struct ClosePortalStateMachine {
+    state: ClosePortalState,
+}
+
+impl ClosePortalStateMachine {
+    pub fn new(buffer_set: &mut BufferSet, portal: &str) -> Result<Self> {
+        buffer_set.write_messages(|buf| {
+            write_close_portal(buf, portal)?;
+            write_flush(buf);
+            Ok(())
+        })?;
+        Ok(Self {
+            state: ClosePortalState::WaitingCloseComplete,
+        })
+    }
+}
+
+impl StateMachine for ClosePortalStateMachine {
+    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
+        match (self.state, buffer_set.type_byte) {
+            (_, msg_type::ERROR_RESPONSE) => {
+                let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
+                match (error.is_connection_broken(), self.state) {
+                    (true, _) => Err(error),
+                    (false, ClosePortalState::WaitingReadyForQuery) => {
+                        Ok(Action::NonFatalError(error))
+                    }
+                    (false, ClosePortalState::WaitingCloseComplete) => {
+                        write_sync(&mut buffer_set.write_buffer.bytes);
+                        self.state = ClosePortalState::WaitingReadyForQuery;
+                        Ok(Action::NonFatalError(error))
+                    }
+                }
+            }
+            (ClosePortalState::WaitingCloseComplete, msg_type::CLOSE_COMPLETE) => {
+                CloseComplete::parse(buffer_set.payload())?;
+                Ok(Action::Finished)
+            }
+            (ClosePortalState::WaitingReadyForQuery, msg_type::READY_FOR_QUERY) => {
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
+                Ok(Action::ReadyForQuery(ready.transaction_status()?))
+            }
+            (state, type_byte) => Err(Error::ProtocolBug(format!(
+                "Unexpected message '{}' in close-portal state {state:?}",
                 type_byte as char
             ))),
         }

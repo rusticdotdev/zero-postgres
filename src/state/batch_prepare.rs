@@ -6,18 +6,17 @@ use crate::buffer_set::BufferSet;
 use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::protocol::backend::{
-    ErrorResponse, NoData, ParameterDescription, ParseComplete, RawMessage, ReadyForQuery, msg_type,
+    ErrorResponse, NoData, ParameterDescription, ParseComplete, ReadyForQuery, msg_type,
 };
 use crate::protocol::frontend::{write_describe_statement, write_parse, write_sync};
 
 use super::StateMachine;
-use super::action::{Action, AsyncMessage};
+use super::action::Action;
 use super::extended::PreparedStatement;
 
 /// State for batch prepare flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    Initial,
     Processing,
     Finished,
 }
@@ -44,27 +43,26 @@ impl BatchPrepareStateMachine {
         start_idx: u64,
         client_connection_id: u64,
     ) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-
-        let mut statements = Vec::with_capacity(queries.len());
-
-        for (i, query) in queries.iter().enumerate() {
-            let idx = start_idx.wrapping_add(i as u64);
-            let stmt_name = format!("_zero_s_{}", idx);
-            write_parse(&mut buffer_set.write_buffer, &stmt_name, query, &[])?;
-            write_describe_statement(&mut buffer_set.write_buffer, &stmt_name)?;
-            statements.push(PreparedStatement {
-                idx,
-                param_oids: Vec::new(),
-                row_desc_payload: None,
-                client_connection_id,
-            });
-        }
-
-        write_sync(&mut buffer_set.write_buffer);
+        let statements = buffer_set.write_messages(|buf| {
+            let mut statements = Vec::with_capacity(queries.len());
+            for (i, query) in queries.iter().enumerate() {
+                let idx = start_idx.wrapping_add(i as u64);
+                let stmt_name = format!("_zero_s_{}", idx);
+                write_parse(buf, &stmt_name, query, &[])?;
+                write_describe_statement(buf, &stmt_name)?;
+                statements.push(PreparedStatement {
+                    idx,
+                    param_oids: Vec::new(),
+                    row_desc_payload: None,
+                    client_connection_id,
+                });
+            }
+            write_sync(buf);
+            Ok(statements)
+        })?;
 
         Ok(Self {
-            state: State::Initial,
+            state: State::Processing,
             statements,
             current_stmt: 0,
         })
@@ -79,24 +77,11 @@ impl BatchPrepareStateMachine {
 impl StateMachine for BatchPrepareStateMachine {
     /// Process input and return the next action.
     fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
-        // Initial state: write buffer was pre-filled by constructor
-        if self.state == State::Initial {
-            self.state = State::Processing;
-            return Ok(Action::WriteAndReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
-
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
 
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => Ok(Action::NonFatalError(error)),
@@ -106,11 +91,11 @@ impl StateMachine for BatchPrepareStateMachine {
         match self.state {
             State::Processing => match type_byte {
                 msg_type::PARSE_COMPLETE => {
-                    ParseComplete::parse(&buffer_set.read_buffer)?;
+                    ParseComplete::parse(buffer_set.payload())?;
                     Ok(Action::ReadMessage)
                 }
                 msg_type::PARAMETER_DESCRIPTION => {
-                    let param_desc = ParameterDescription::parse(&buffer_set.read_buffer)?;
+                    let param_desc = ParameterDescription::parse(buffer_set.payload())?;
                     if self.current_stmt < self.statements.len() {
                         self.statements[self.current_stmt].param_oids = param_desc.oids().to_vec();
                     }
@@ -119,19 +104,19 @@ impl StateMachine for BatchPrepareStateMachine {
                 msg_type::ROW_DESCRIPTION => {
                     if self.current_stmt < self.statements.len() {
                         self.statements[self.current_stmt].row_desc_payload =
-                            Some(buffer_set.read_buffer.clone());
+                            Some(buffer_set.payload().to_vec());
                     }
                     self.current_stmt += 1;
                     Ok(Action::ReadMessage)
                 }
                 msg_type::NO_DATA => {
-                    NoData::parse(&buffer_set.read_buffer)?;
+                    NoData::parse(buffer_set.payload())?;
                     // Statement doesn't return rows
                     self.current_stmt += 1;
                     Ok(Action::ReadMessage)
                 }
                 msg_type::READY_FOR_QUERY => {
-                    let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+                    let ready = ReadyForQuery::parse(buffer_set.payload())?;
                     let transaction_status = ready.transaction_status()?;
                     self.state = State::Finished;
                     Ok(Action::ReadyForQuery(transaction_status))

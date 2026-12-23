@@ -82,15 +82,10 @@ impl BufferPool {
     /// Return a buffer set to the pool.
     pub fn return_buffer_set(&self, mut buffer_set: BufferSet) {
         // Clear buffers but preserve capacity up to the soft cap
-        buffer_set.read_buffer.clear();
-        buffer_set.write_buffer.clear();
-        buffer_set.column_buffer.clear();
-        buffer_set.type_byte = 0;
+        buffer_set.clear();
 
         if let Some(soft_buffer_cap) = self.soft_buffer_cap {
-            buffer_set.read_buffer.shrink_to(soft_buffer_cap);
-            buffer_set.write_buffer.shrink_to(soft_buffer_cap);
-            buffer_set.column_buffer.shrink_to(soft_buffer_cap);
+            buffer_set.shrink_to(soft_buffer_cap);
         }
 
         // Ignore if pool is full

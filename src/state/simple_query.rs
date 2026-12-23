@@ -5,18 +5,17 @@ use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::handler::SimpleHandler;
 use crate::protocol::backend::{
-    CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, RawMessage, ReadyForQuery,
-    RowDescription, msg_type,
+    CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, ReadyForQuery, RowDescription,
+    msg_type,
 };
 use crate::protocol::frontend::write_query;
 
 use super::StateMachine;
-use super::action::{Action, AsyncMessage};
+use super::action::Action;
 
 /// Simple query state machine state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    Initial,
     WaitingResponse,
     ProcessingRows,
     WaitingReady,
@@ -35,11 +34,10 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
     ///
     /// Writes Query to `buffer_set.write_buffer`.
     pub fn new(handler: &'a mut H, buffer_set: &mut BufferSet, query: &str) -> Result<Self> {
-        buffer_set.write_buffer.clear();
-        write_query(&mut buffer_set.write_buffer, query)?;
+        buffer_set.write_messages(|buf| write_query(buf, query))?;
 
         Ok(Self {
-            state: State::Initial,
+            state: State::WaitingResponse,
             handler,
             handler_error: None,
         })
@@ -51,20 +49,18 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 
     fn handle_response(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
-        let payload = &buffer_set.read_buffer;
 
         match type_byte {
             msg_type::ROW_DESCRIPTION => {
                 // Store column buffer for later use in row callbacks
-                buffer_set.column_buffer.clear();
-                buffer_set.column_buffer.extend_from_slice(payload);
+                buffer_set.save_column_buffer();
                 let cols = RowDescription::parse(&buffer_set.column_buffer)?;
                 super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
             msg_type::COMMAND_COMPLETE => {
-                let complete = CommandComplete::parse(payload)?;
+                let complete = CommandComplete::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.result_end(complete)
                 });
@@ -73,13 +69,13 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
-                EmptyQueryResponse::parse(payload)?;
+                EmptyQueryResponse::parse(buffer_set.payload())?;
                 // Empty query string - silently ignore
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
             }
             msg_type::READY_FOR_QUERY => {
-                let ready = ReadyForQuery::parse(payload)?;
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 let transaction_status = ready.transaction_status()?;
                 self.state = State::Finished;
                 Ok(Action::ReadyForQuery(transaction_status))
@@ -93,7 +89,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 
     fn handle_rows(&mut self, buffer_set: &BufferSet, context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
-        let payload = &buffer_set.read_buffer;
+        let payload = buffer_set.payload();
 
         match type_byte {
             msg_type::DATA_ROW => {
@@ -134,7 +130,7 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
             )));
         }
 
-        let ready = ReadyForQuery::parse(&buffer_set.read_buffer)?;
+        let ready = ReadyForQuery::parse(buffer_set.payload())?;
         let transaction_status = ready.transaction_status()?;
         self.state = State::Finished;
         Ok(Action::ReadyForQuery(transaction_status))
@@ -143,24 +139,11 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 
 impl<H: SimpleHandler> StateMachine for SimpleQueryStateMachine<'_, H> {
     fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
-        if self.state == State::Initial {
-            self.state = State::WaitingResponse;
-            return Ok(Action::WriteAndReadMessage);
-        }
-
         let type_byte = buffer_set.type_byte;
-
-        // Handle async messages
-        if RawMessage::is_async_type(type_byte) {
-            let msg = RawMessage::new(type_byte, &buffer_set.read_buffer);
-            return Ok(Action::HandleAsyncMessageAndReadMessage(
-                AsyncMessage::parse(&msg)?,
-            ));
-        }
 
         // Handle error response
         if type_byte == msg_type::ERROR_RESPONSE {
-            let error = ErrorResponse::parse(&buffer_set.read_buffer)?.into_error();
+            let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => {
