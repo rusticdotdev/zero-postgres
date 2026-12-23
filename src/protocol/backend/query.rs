@@ -1,5 +1,7 @@
 //! Query-related backend messages.
 
+use std::borrow::Cow;
+
 use zerocopy::byteorder::big_endian::{I16 as I16BE, I32 as I32BE, U16 as U16BE};
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
@@ -68,18 +70,29 @@ impl FieldDescription<'_> {
 }
 
 /// RowDescription message - describes the columns in a result set.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RowDescription<'a> {
-    fields: Vec<FieldDescription<'a>>,
+    pub(crate) fields: Cow<'a, [FieldDescription<'a>]>,
 }
 
 impl<'a> RowDescription<'a> {
     /// Parse a RowDescription message from payload bytes.
     pub fn parse(payload: &'a [u8]) -> Result<Self> {
+        let mut fields = Vec::new();
+        Self::parse_fields(payload, &mut fields)?;
+        Ok(Self {
+            fields: Cow::Owned(fields),
+        })
+    }
+
+    pub(crate) fn parse_fields(
+        payload: &'a [u8],
+        fields: &mut Vec<FieldDescription<'a>>,
+    ) -> Result<()> {
         let Ok((num_fields, mut data)) = U16BE::ref_from_prefix(payload) else {
             return protocol_bug("RowDescription: missing field count");
         };
-        let mut fields = Vec::with_capacity(usize::from(num_fields.get()));
+        fields.reserve(usize::from(num_fields.get()));
 
         for _ in 0..num_fields.get() {
             let (name, rest) = read_cstr(data)?;
@@ -93,7 +106,7 @@ impl<'a> RowDescription<'a> {
         }
 
         // TODO(strict): make sure there is no remaining bytes
-        Ok(Self { fields })
+        Ok(())
     }
 
     /// Get the number of fields.

@@ -67,6 +67,6 @@ fn second_query_allocation_count() -> Result<(), Error> {
     let after = ALLOCATION_COUNT.get();
 
     let rustls_allocation_count = if uses_tls(&mut conn)? { 2 } else { 0 };
-    assert_eq!(after - before, 2 + rustls_allocation_count);
+    assert_eq!(after - before, rustls_allocation_count);
     Ok(())
 }

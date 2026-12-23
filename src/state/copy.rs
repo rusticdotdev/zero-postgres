@@ -139,18 +139,18 @@ impl CopyOutStateMachine {
                 u16::MAX
             )));
         };
-        let row_description = &mut buffer_set.column_buffer;
-        row_description.clear();
-        write_u16(row_description, field_count);
-        for oid in oids {
-            write_u8(row_description, 0);
-            write_u32(row_description, 0);
-            write_i16(row_description, 0);
-            write_bytes(row_description, oid.as_bytes());
-            write_i16(row_description, 0);
-            write_i32(row_description, -1);
-            write_u16(row_description, FormatCode::Binary as u16);
-        }
+        buffer_set.row_description_buffer.write(|row_description| {
+            write_u16(row_description, field_count);
+            for oid in oids {
+                write_u8(row_description, 0);
+                write_u32(row_description, 0);
+                write_i16(row_description, 0);
+                write_bytes(row_description, oid.as_bytes());
+                write_i16(row_description, 0);
+                write_i32(row_description, -1);
+                write_u16(row_description, FormatCode::Binary as u16);
+            }
+        })?;
         self.oid_count = Some(oids.len());
         Ok(())
     }

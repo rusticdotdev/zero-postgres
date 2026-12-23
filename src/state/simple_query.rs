@@ -5,8 +5,7 @@ use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::handler::SimpleHandler;
 use crate::protocol::backend::{
-    CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, ReadyForQuery, RowDescription,
-    msg_type,
+    CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, ReadyForQuery, msg_type,
 };
 use crate::protocol::frontend::write_query;
 
@@ -52,10 +51,12 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 
         match type_byte {
             msg_type::ROW_DESCRIPTION => {
-                // Store column buffer for later use in row callbacks
-                buffer_set.save_column_buffer();
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+                // Store the RowDescription for later use in row callbacks
+                buffer_set.save_row_description()?;
+                let row_description = buffer_set.row_description_buffer.row_description();
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.result_start(row_description)
+                });
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
@@ -93,10 +94,10 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
 
         match type_byte {
             msg_type::DATA_ROW => {
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
+                let row_description = buffer_set.row_description_buffer.row_description();
                 let row = DataRow::parse(payload)?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, context)
+                    self.handler.row(row_description, row, context)
                 });
                 Ok(Action::ReadMessage)
             }

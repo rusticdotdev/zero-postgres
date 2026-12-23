@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
     BindComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, NoData,
-    ParseComplete, ReadyForQuery, RowDescription, msg_type,
+    ParseComplete, ReadyForQuery, msg_type,
 };
 use crate::state::extended::PreparedStatement;
 
@@ -93,13 +93,18 @@ impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
         }
     }
 
-    fn handle_bind_complete(&mut self, buffer_set: &BufferSet) -> Result<Action> {
+    fn handle_bind_complete(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
         BindComplete::parse(buffer_set.payload())?;
         self.state = match (self.needs_parse, self.row_desc_payload) {
             (true, _) => PipelineReadState::WaitingRowDescription,
             (false, Some(payload)) => {
-                let cols = RowDescription::parse(payload)?;
-                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+                buffer_set
+                    .row_description_buffer
+                    .write(|buf| buf.extend_from_slice(payload))?;
+                let row_description = buffer_set.row_description_buffer.row_description();
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.result_start(row_description)
+                });
                 PipelineReadState::ProcessingRows
             }
             (false, None) => PipelineReadState::WaitingCommandComplete,
@@ -130,9 +135,11 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 self.handle_bind_complete(buffer_set)
             }
             (PipelineReadState::WaitingRowDescription, msg_type::ROW_DESCRIPTION) => {
-                buffer_set.save_column_buffer();
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+                buffer_set.save_row_description()?;
+                let row_description = buffer_set.row_description_buffer.row_description();
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.result_start(row_description)
+                });
                 self.state = PipelineReadState::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
@@ -142,11 +149,10 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 Ok(Action::ReadMessage)
             }
             (PipelineReadState::ProcessingRows, msg_type::DATA_ROW) => {
-                let payload = self.row_desc_payload.unwrap_or(&buffer_set.column_buffer);
-                let cols = RowDescription::parse(payload)?;
+                let row_description = buffer_set.row_description_buffer.row_description();
                 let row = DataRow::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, context)
+                    self.handler.row(row_description, row, context)
                 });
                 Ok(Action::ReadMessage)
             }

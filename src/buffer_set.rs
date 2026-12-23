@@ -10,6 +10,7 @@ use crate::conversion::{ConnContext, ToParams};
 use crate::error::Result;
 use crate::protocol::backend::payload_length;
 use crate::protocol::types::Oid;
+use crate::row_description_buffer::RowDescriptionBuffer;
 
 const BUFFER_CAPACITY: usize = 8192;
 const HEADER_LENGTH: usize = 5;
@@ -175,8 +176,7 @@ pub struct BufferSet {
     #[cfg(feature = "compio")]
     pub(crate) spare_buffer: Vec<u8>,
     pub(crate) natural_oids: Vec<Oid>,
-    /// Column buffer for storing RowDescription payload
-    pub column_buffer: Vec<u8>,
+    pub(crate) row_description_buffer: RowDescriptionBuffer,
     /// Type byte of the last message read
     pub type_byte: u8,
 }
@@ -195,7 +195,7 @@ impl BufferSet {
             #[cfg(feature = "compio")]
             spare_buffer: Vec::new(),
             natural_oids: Vec::new(),
-            column_buffer: Vec::with_capacity(512),
+            row_description_buffer: RowDescriptionBuffer::with_capacity(512),
             type_byte: 0,
         }
     }
@@ -210,7 +210,7 @@ impl BufferSet {
             self.ciphertext_write.clear();
         }
         self.natural_oids.clear();
-        self.column_buffer.clear();
+        self.row_description_buffer.clear();
         self.type_byte = 0;
     }
 
@@ -225,17 +225,17 @@ impl BufferSet {
         #[cfg(feature = "compio")]
         self.spare_buffer.shrink_to(capacity);
         self.natural_oids.shrink_to(capacity / size_of::<Oid>());
-        self.column_buffer.shrink_to(capacity);
+        self.row_description_buffer.shrink_to(capacity);
     }
 
     pub fn payload(&self) -> &[u8] {
         &self.read_buffer.bytes[self.payload.clone()]
     }
 
-    pub fn save_column_buffer(&mut self) {
-        self.column_buffer.clear();
-        self.column_buffer
-            .extend_from_slice(&self.read_buffer.bytes[self.payload.clone()]);
+    pub(crate) fn save_row_description(&mut self) -> Result<()> {
+        let payload = &self.read_buffer.bytes[self.payload.clone()];
+        self.row_description_buffer
+            .write(|buf| buf.extend_from_slice(payload))
     }
 
     pub(crate) fn save_natural_oids<P: ToParams + ?Sized>(

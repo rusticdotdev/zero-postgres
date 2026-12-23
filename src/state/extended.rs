@@ -295,10 +295,12 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::ROW_DESCRIPTION => {
-                // Store column buffer for later use in row callbacks
-                buffer_set.save_column_buffer();
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+                // Store the RowDescription for later use in row callbacks
+                buffer_set.save_row_description()?;
+                let row_description = buffer_set.row_description_buffer.row_description();
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.result_start(row_description)
+                });
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
@@ -312,10 +314,12 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
     fn handle_rows(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
         if type_byte == msg_type::ROW_DESCRIPTION {
-            // Store column buffer for later use in row callbacks
-            buffer_set.save_column_buffer();
-            let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-            super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+            // Store the RowDescription for later use in row callbacks
+            buffer_set.save_row_description()?;
+            let row_description = buffer_set.row_description_buffer.row_description();
+            super::call_handler(&mut self.handler_error, || {
+                self.handler.result_start(row_description)
+            });
             return Ok(Action::ReadMessage);
         }
         let payload = buffer_set.payload();
@@ -327,10 +331,10 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::DATA_ROW => {
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
+                let row_description = buffer_set.row_description_buffer.row_description();
                 let row = DataRow::parse(payload)?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, context)
+                    self.handler.row(row_description, row, context)
                 });
                 Ok(Action::ReadMessage)
             }
@@ -769,9 +773,11 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
 
         match type_byte {
             msg_type::ROW_DESCRIPTION => {
-                buffer_set.save_column_buffer();
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
-                super::call_handler(&mut self.handler_error, || self.handler.result_start(cols));
+                buffer_set.save_row_description()?;
+                let row_description = buffer_set.row_description_buffer.row_description();
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.result_start(row_description)
+                });
                 Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
@@ -779,10 +785,10 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::DATA_ROW => {
-                let cols = RowDescription::parse(&buffer_set.column_buffer)?;
+                let row_description = buffer_set.row_description_buffer.row_description();
                 let row = DataRow::parse(buffer_set.payload())?;
                 super::call_handler(&mut self.handler_error, || {
-                    self.handler.row(cols, row, context)
+                    self.handler.row(row_description, row, context)
                 });
                 Ok(Action::ReadMessage)
             }

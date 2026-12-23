@@ -22,6 +22,7 @@ mod object_id;
 mod opts;
 mod pipeline;
 mod reported_parameters;
+mod row_description_buffer;
 mod statement;
 #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
 mod tls;
