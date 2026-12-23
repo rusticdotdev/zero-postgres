@@ -587,7 +587,7 @@ ServerSignature = HMAC(ServerKey, AuthMessage)</code></pre>
 <tr><th>Type</th><th>Description</th></tr>
 <tr><td><code>Byte1('D')</code></td><td>Message type</td></tr>
 <tr><td><code>SInt32</code></td><td>Length</td></tr>
-<tr><td><code>Byte1</code></td><td>'S' for a prepared statement, 'P' for a portal</td></tr>
+<tr><td><code>Byte1</code></td><td>'S' for a prepared statement (named / unnamed), 'P' for a portal (named / unnamed)</td></tr>
 <tr><td><code>String</code></td><td>Name; empty selects the unnamed object</td></tr>
 </table></div>
 <ul>

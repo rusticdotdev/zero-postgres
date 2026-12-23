@@ -4,7 +4,7 @@ A portal is a feature of PostgreSQL that can incrementally executes a query fetc
 They are useful if the whole result set does not fit into the client memory. \
 The server does not keep the result rows after they are sent to the client.
 
-`zero-postgres `provides `UnnamedPortal` and `NamedPortal`.
+`zero-postgres` provides `UnnamedPortal` and `NamedPortal`.
 
 ## Internals
 
@@ -20,7 +20,7 @@ An unnamed portal lives till
 - the end of transaction
 - next `Bind` to an unnamed portal
 - `Query`
-- `Close`
+- `Close(unnamed_portal)`
 - the end of session
 
 ## Named Portal
@@ -29,7 +29,7 @@ A named portal is created by `Transaction::exec_portal_named`.
 
 A named portal lives till
 - the end of transaction
-- `Close`
+- `Close(portal_name)`
 - the end of session
 
 ## Example: Portal-based Iteration
