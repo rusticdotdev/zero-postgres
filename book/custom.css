@@ -20,3 +20,24 @@ main:has(> h1#pg_type) table th,
 main:has(> h1#pg_type) table td {
     padding: 1px 4px;
 }
+
+:root:has(main > h1#conversion-table),
+:root:has(main > h1#pg_cast) {
+    --content-max-width: min(1200px, 100% - 180px);
+}
+
+main:has(> h1#conversion-table) table,
+main:has(> h1#pg_cast) table {
+    width: 100%;
+}
+
+main:has(> h1#conversion-table) table {
+    table-layout: fixed;
+}
+
+@media only screen and (max-width: 1080px) {
+    :root:has(main > h1#conversion-table),
+    :root:has(main > h1#pg_cast) {
+        --content-max-width: 100%;
+    }
+}
