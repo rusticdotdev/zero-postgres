@@ -35,7 +35,7 @@ fn setup() -> Result<(Conn, Conn, PreparedStatement, PreparedStatement), Error> 
     let mut b = get_conn()?;
     let stmt_a = a.prepare("SELECT 1")?;
     let stmt_b = b.prepare("SELECT 2")?;
-    assert_ne!(stmt_a.wire_name(), stmt_b.wire_name());
+    assert_ne!(stmt_a.name(), stmt_b.name());
     Ok((a, b, stmt_a, stmt_b))
 }
 
@@ -177,7 +177,7 @@ fn foreign_statement_with_params_rejected() -> Result<(), Error> {
     let mut b = get_conn()?;
     let stmt_a = a.prepare("SELECT $1::int + 100")?;
     let stmt_b = b.prepare("SELECT $1::int + 200")?;
-    assert_ne!(stmt_a.wire_name(), stmt_b.wire_name());
+    assert_ne!(stmt_a.name(), stmt_b.name());
 
     assert!(matches!(
         b.exec_first::<(i32,), _, _>(&stmt_a, (1,)),
@@ -275,7 +275,7 @@ fn pool_check_in_invalidates_statement() -> Result<(), Error> {
     ));
     assert!(!conn.is_broken());
     let new_stmt = conn.prepare("SELECT 3")?;
-    assert_ne!(new_stmt.wire_name(), old_stmt.wire_name());
+    assert_ne!(new_stmt.name(), old_stmt.name());
     assert_usable(&mut conn, &new_stmt, 3)?;
     drop(conn);
 
@@ -295,11 +295,11 @@ fn prepare_batch_names_distinct() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let stmts = conn.prepare_batch(&["SELECT 1", "SELECT 2", "SELECT 3"])?;
     assert_eq!(stmts.len(), 3);
-    assert_ne!(stmts[0].wire_name(), stmts[1].wire_name());
-    assert_ne!(stmts[1].wire_name(), stmts[2].wire_name());
-    assert_ne!(stmts[0].wire_name(), stmts[2].wire_name());
+    assert_ne!(stmts[0].name(), stmts[1].name());
+    assert_ne!(stmts[1].name(), stmts[2].name());
+    assert_ne!(stmts[0].name(), stmts[2].name());
     let single = conn.prepare("SELECT 4")?;
-    assert!(stmts.iter().all(|s| s.wire_name() != single.wire_name()));
+    assert!(stmts.iter().all(|s| s.name() != single.name()));
 
     for (stmt, expected) in stmts.iter().zip([1, 2, 3]) {
         assert_usable(&mut conn, stmt, expected)?;
@@ -312,7 +312,7 @@ fn prepare_batch_names_distinct() -> Result<(), Error> {
     let mut other = get_conn()?;
     let other_stmts = other.prepare_batch(&["SELECT 5", "SELECT 6", "SELECT 7"])?;
     for (stmt, other_stmt) in stmts.iter().zip(&other_stmts) {
-        assert_ne!(stmt.wire_name(), other_stmt.wire_name());
+        assert_ne!(stmt.name(), other_stmt.name());
         assert!(matches!(
             other.exec_drop(stmt, ()),
             Err(Error::InvalidUsage(_))

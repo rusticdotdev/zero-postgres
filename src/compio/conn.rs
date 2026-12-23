@@ -628,9 +628,9 @@ impl Conn {
             Statement::Sql(_) => {
                 self.buffer_set
                     .save_natural_oids(&params_list[0], &self.context)?;
-                String::new()
+                ""
             }
-            Statement::Prepared(stmt) => stmt.wire_name(),
+            Statement::Prepared(stmt) => stmt.name(),
         };
 
         for chunk in params_list.chunks(chunk_size) {
@@ -648,7 +648,7 @@ impl Conn {
 
                 // Write Bind + Execute for each param set
                 for params in chunk {
-                    write_bind(buf, "", &stmt_name, params, param_oids, context)?;
+                    write_bind(buf, "", stmt_name, params, param_oids, context)?;
                     write_execute(buf, "", 0)?;
                 }
 
@@ -668,11 +668,7 @@ impl Conn {
     /// Close a prepared statement.
     pub async fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()> {
         stmt.check_client_connection_id(self.client_connection_id)?;
-        timeout(
-            self.query_timeout,
-            self.close_statement_inner(&stmt.wire_name()),
-        )
-        .await
+        timeout(self.query_timeout, self.close_statement_inner(stmt.name())).await
     }
 
     async fn close_statement_inner(&mut self, name: &str) -> Result<()> {

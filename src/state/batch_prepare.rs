@@ -47,15 +47,10 @@ impl BatchPrepareStateMachine {
             let mut statements = Vec::with_capacity(queries.len());
             for (i, query) in queries.iter().enumerate() {
                 let idx = start_idx.wrapping_add(i as u64);
-                let stmt_name = format!("_zero_s_{}", idx);
-                write_parse(buf, &stmt_name, query, &[])?;
-                write_describe_statement(buf, &stmt_name)?;
-                statements.push(PreparedStatement {
-                    idx,
-                    param_oids: Vec::new(),
-                    row_desc_payload: None,
-                    client_connection_id,
-                });
+                let statement = PreparedStatement::new(idx, client_connection_id);
+                write_parse(buf, statement.name(), query, &[])?;
+                write_describe_statement(buf, statement.name())?;
+                statements.push(statement);
             }
             write_sync(buf);
             Ok(statements)

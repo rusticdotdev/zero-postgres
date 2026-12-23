@@ -69,8 +69,16 @@ mod tests {
     use crate::handler::DropHandler;
     use crate::protocol::backend::msg_type;
     use crate::state::batch_prepare::BatchPrepareStateMachine;
-    use crate::state::extended::{BatchStateMachine, ExecutePortalStateMachine, SyncStateMachine};
+    use crate::state::extended::{
+        BatchStateMachine, ExecutePortalStateMachine, PreparedStatement, SyncStateMachine,
+    };
     use crate::state::pipeline::{PipelineDrainStateMachine, PipelineReadStateMachine};
+
+    #[test]
+    fn prepared_statement_name_fits_the_largest_idx() {
+        let statement = PreparedStatement::new(u64::MAX, 0);
+        assert_eq!(statement.name(), "_zero_s_18446744073709551615");
+    }
 
     fn error_response_payload(severity: &str, code: &str) -> Vec<u8> {
         let mut payload = Vec::new();

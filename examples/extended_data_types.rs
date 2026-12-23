@@ -38,13 +38,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "INSERT INTO test_extended (col_bool, col_int, col_bigint, col_double, col_text, col_bytea)
          VALUES ($1, $2, $3, $4, $5, $6)",
     )?;
-    println!("Prepared insert statement: {}", insert_stmt.wire_name());
+    println!("Prepared insert statement: {}", insert_stmt.name());
     println!("  Parameter OIDs: {:?}", insert_stmt.param_oids);
 
     let select_stmt = conn.prepare(
         "SELECT id, col_bool, col_int, col_bigint, col_double, col_text FROM test_extended ORDER BY id",
     )?;
-    println!("Prepared select statement: {}", select_stmt.wire_name());
+    println!("Prepared select statement: {}", select_stmt.name());
     if let Some(Ok(cols)) = select_stmt.parse_columns() {
         println!("  Result columns:");
         for col in cols.iter() {

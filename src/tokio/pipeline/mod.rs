@@ -186,14 +186,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         stmt.check_client_connection_id(self.conn.client_connection_id)?;
         let context = &self.conn.context;
         self.conn.buffer_set.write_messages(|buf| {
-            write_bind(
-                buf,
-                "",
-                &stmt.wire_name(),
-                params,
-                &stmt.param_oids,
-                context,
-            )?;
+            write_bind(buf, "", stmt.name(), params, &stmt.param_oids, context)?;
             // Skip write_describe_portal - use cached RowDescription from PreparedStatement
             write_execute(buf, "", 0)
         })?;

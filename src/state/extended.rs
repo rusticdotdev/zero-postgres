@@ -1,5 +1,9 @@
 //! Extended query protocol state machine.
 
+use std::fmt::NumBuffer;
+
+use arrayvec::ArrayString;
+
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
@@ -36,6 +40,7 @@ enum State {
 pub struct PreparedStatement {
     /// Statement index (unique within connection)
     pub idx: u64,
+    name: ArrayString<28>,
     /// Parameter type OIDs
     pub param_oids: Vec<Oid>,
     /// Raw RowDescription payload (if the statement returns rows)
@@ -44,6 +49,19 @@ pub struct PreparedStatement {
 }
 
 impl PreparedStatement {
+    pub(crate) fn new(idx: u64, client_connection_id: u64) -> Self {
+        let mut name = ArrayString::new();
+        name.push_str("_zero_s_");
+        name.push_str(idx.format_into(&mut NumBuffer::new()));
+        Self {
+            idx,
+            name,
+            param_oids: Vec::new(),
+            row_desc_payload: None,
+            client_connection_id,
+        }
+    }
+
     pub(crate) fn check_client_connection_id(&self, client_connection_id: u64) -> Result<()> {
         match self.client_connection_id == client_connection_id {
             true => Ok(()),
@@ -55,8 +73,8 @@ impl PreparedStatement {
     }
 
     /// Get the wire protocol statement name.
-    pub fn wire_name(&self) -> String {
-        format!("_zero_s_{}", self.idx)
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Parse column descriptions from stored RowDescription payload.
@@ -119,10 +137,10 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         query: &str,
         param_oids: &[Oid],
     ) -> Result<Self> {
-        let stmt_name = format!("_zero_s_{}", idx);
+        let prepared_stmt = PreparedStatement::new(idx, client_connection_id);
         buffer_set.write_messages(|buf| {
-            write_parse(buf, &stmt_name, query, param_oids)?;
-            write_describe_statement(buf, &stmt_name)?;
+            write_parse(buf, prepared_stmt.name(), query, param_oids)?;
+            write_describe_statement(buf, prepared_stmt.name())?;
             write_sync(buf);
             Ok(())
         })?;
@@ -131,12 +149,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             state: State::WaitingParse,
             handler,
             operation: Operation::Prepare,
-            prepared_stmt: Some(PreparedStatement {
-                idx,
-                param_oids: Vec::new(),
-                row_desc_payload: None,
-                client_connection_id,
-            }),
+            prepared_stmt: Some(prepared_stmt),
             handler_error: None,
         })
     }
@@ -160,14 +173,7 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                     Operation::ExecuteSql
                 }
                 Statement::Prepared(stmt) => {
-                    write_bind(
-                        buf,
-                        "",
-                        &stmt.wire_name(),
-                        params,
-                        &stmt.param_oids,
-                        context,
-                    )?;
+                    write_bind(buf, "", stmt.name(), params, &stmt.param_oids, context)?;
                     Operation::Execute
                 }
             };
@@ -459,11 +465,10 @@ impl BindStateMachine {
                     BindState::WaitingParse
                 }
                 Statement::Prepared(stmt) => {
-                    let statement_name = stmt.wire_name();
                     write_bind(
                         buf,
                         portal_name,
-                        &statement_name,
+                        stmt.name(),
                         params,
                         &stmt.param_oids,
                         context,
