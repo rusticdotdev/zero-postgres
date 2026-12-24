@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.14.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.13.0...v0.14.0) - 2026-12-24
+
+### <!-- 0 -->New features
+- implement FromStr for TlsMode
+- [**breaking**] retry connecting with backoff in the sync Pool::get
+- [**breaking**] ping at most two idle connections and retry connecting in Pool::get
+- [**breaking**] return Error::Timeout when a client timeout elapses
+- [**breaking**] return an error from Pool::new when pool_max_concurrency is 0
+- add copy_in and copy_out
+- support ?socket= in the connection string
+
+### <!-- 1 -->Bug fixes
+- [**breaking**] read while writing so a blocked send cannot deadlock the connection
+- return Error::Unsupported for non-UTF-8 text in a backend message
+- return Error::Unsupported for a non-UTF-8 error or notice response
+- [**breaking**] return an error for a malformed or missing DataRow value
+- quote the SQL and name Conn::copy_in and Conn::copy_out in COPY error messages
+- return Error::InvalidUsage when COPY runs through query, exec or a pipeline
+- stop retrying in the sync Pool::get after client_timeout.pool_get
+- accept zero capacity in the tokio Pool and BufferPool
+- decode text-format array elements with backslash escapes
+
+### <!-- 2 -->Performance
+- [**breaking**] parse RowDescription once per result instead of once per row
+- [**breaking**] build the prepared statement name once instead of on each execution
+- [**breaking**] reuse TLS, compio, and OID buffers and keep Oid in wire format
+
+### <!-- 9 -->Other
+- [**breaking**] refactor!: make Pipeline::sync and Pipeline::flush plain functions
+
 ## [v0.13.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.12.0...v0.13.0) - 2026-12-15
 
 ### Important Changes

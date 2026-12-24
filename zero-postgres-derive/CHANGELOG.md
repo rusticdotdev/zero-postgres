@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.6.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.5.0...derive-v0.6.0) - 2026-12-24
+
+### <!-- 1 -->Bug fixes
+- [**breaking**] return an error for a malformed or missing DataRow value
+- decode text-format array elements with backslash escapes
+
 ## [v0.5.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.4.0...derive-v0.5.0) - 2026-12-15
 
 ### <!-- 1 -->Bug fixes
