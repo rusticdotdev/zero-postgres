@@ -29,7 +29,6 @@ The refactoring was so large because the existing tls stream types we use from `
 - return Error::Unsupported for non-UTF-8 text in a backend message
 - return Error::Unsupported for a non-UTF-8 error or notice response
 - [**breaking**] return an error for a malformed or missing DataRow value
-- quote the SQL and name Conn::copy_in and Conn::copy_out in COPY error messages
 - return Error::InvalidUsage when COPY runs through query, exec or a pipeline
 - stop retrying in the sync Pool::get after client_timeout.pool_get
 - accept zero capacity in the tokio Pool and BufferPool
