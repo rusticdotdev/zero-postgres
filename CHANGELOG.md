@@ -7,16 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.14.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.13.0...v0.14.0) - 2026-12-24
 
+This release fixes two notable bugs.
+
+1. A performance bug: we have been unnecessarily parsing the same RowDescription packet every row. This is cached now.
+2. A (very rare) edge case: a user can setup a trigger to send N async server messages on a single `INSERT`. This self DDOS can deadlock the client. The state machine is refactored to remove `Action::Write` and `Action::WriteAndRead` and instead use `Action::ReadOrWrite` which concurrently tries both reads and writes. `libpq` also does concurrent reads and writes like this.
+
+The refactoring was so large because the existing tls stream types we use from `rustls` or `compio-tls` did not support the concurrent reads and writes. We implemented our own `TlsStream` on top of the unbuffered API of rustls. The feature `compio-tls` no longer uses the crate `compio-tls`.
+
 ### <!-- 0 -->New features
-- implement FromStr for TlsMode
-- [**breaking**] retry connecting with backoff in the sync Pool::get
-- [**breaking**] ping at most two idle connections and retry connecting in Pool::get
-- [**breaking**] return Error::Timeout when a client timeout elapses
-- [**breaking**] return an error from Pool::new when pool_max_concurrency is 0
-- add copy_in and copy_out
-- support ?socket= in the connection string
+- implement `FromStr` for `TlsMode`
+- retry connecting with backoff in `sync::Pool::get`
+- ping at most two idle connections and retry connecting in `Pool::get`
+- support `?socket=` in the connection string
+- [**experimental**] `Conn::copy_in` and `Conn::copy_out`
 
 ### <!-- 1 -->Bug fixes
+- return Error::Timeout when a client timeout elapses instead of Error::Network
+  - because a timeout from `tokio::timeout` does not tell whether it's a network or slow server
+- [**breaking**] return an error from Pool::new when pool_max_concurrency is 0
 - [**breaking**] read while writing so a blocked send cannot deadlock the connection
 - return Error::Unsupported for non-UTF-8 text in a backend message
 - return Error::Unsupported for a non-UTF-8 error or notice response
@@ -28,12 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - decode text-format array elements with backslash escapes
 
 ### <!-- 2 -->Performance
-- [**breaking**] parse RowDescription once per result instead of once per row
-- [**breaking**] build the prepared statement name once instead of on each execution
-- [**breaking**] reuse TLS, compio, and OID buffers and keep Oid in wire format
+- parse RowDescription once per result instead of once per row
+- build the prepared statement name once instead of on each execution
+  - Tested String vs `format_args!()` (zero alloc), and String was faster
+- reuse TLS, compio, and OID buffers and keep Oid in wire format (U32BE)
 
 ### <!-- 9 -->Other
-- [**breaking**] refactor!: make Pipeline::sync and Pipeline::flush plain functions
+- [**breaking**] refactor!: make Pipeline::sync and Pipeline::flush not `async fn`.
 
 ## [v0.13.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.12.0...v0.13.0) - 2026-12-15
 
