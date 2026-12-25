@@ -5,9 +5,13 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use zero_postgres::compio::Pool;
 use zero_postgres::{Error, Opts};
+
+const MAX_LIFETIME: Duration = Duration::from_secs(1);
+const CHECK_IN_WAIT: Duration = Duration::from_millis(200);
 
 fn test_opts() -> Result<Opts, Error> {
     let db_url = std::env::var("DATABASE_URL")
@@ -58,6 +62,29 @@ fn zero_max_concurrency_is_rejected() -> Result<(), Error> {
     let mut opts = test_opts()?;
     opts.pool_max_concurrency = Some(0);
     assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
+    Ok(())
+}
+
+#[compio::test]
+async fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
+    let mut opts = test_opts()?;
+    opts.pool_max_lifetime = Some(MAX_LIFETIME);
+    let pool = Pool::new(opts)?;
+    let mut expired = Vec::new();
+    for _ in 0..3 {
+        expired.push(pool.get().await?);
+    }
+    compio::time::sleep(MAX_LIFETIME).await;
+    let fresh = pool.get().await?;
+    let fresh_id = fresh.connection_id();
+
+    drop(fresh);
+    compio::time::sleep(CHECK_IN_WAIT).await;
+    drop(expired);
+    compio::time::sleep(CHECK_IN_WAIT).await;
+
+    let conn = pool.get().await?;
+    assert_eq!(conn.connection_id(), fresh_id);
     Ok(())
 }
 

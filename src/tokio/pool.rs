@@ -51,12 +51,7 @@ impl Pool {
             };
             let conn = 'conn: {
                 for _ in 0..MAX_IDLE_PINGS {
-                    let idle = self
-                        .conns
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .pop();
-                    let Some(mut conn) = idle else {
+                    let Some(mut conn) = self.pop_idle() else {
                         break;
                     };
                     if conn.ping().await.is_ok() {
@@ -81,6 +76,23 @@ impl Pool {
             })
         })
         .await
+    }
+
+    fn pop_idle(&self) -> Option<Conn> {
+        loop {
+            let conn = self
+                .conns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop()?;
+            match self.opts.pool_max_lifetime {
+                None => return Some(conn),
+                Some(max_lifetime) if conn.connected_at.elapsed() < max_lifetime => {
+                    return Some(conn);
+                }
+                Some(_) => {}
+            }
+        }
     }
 
     fn check_in(self: &Arc<Self>, mut conn: Conn, permit: Option<OwnedSemaphorePermit>) {

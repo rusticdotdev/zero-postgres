@@ -195,6 +195,8 @@ pub struct Opts {
     /// Default: `None`
     pub pool_max_concurrency: Option<usize>,
 
+    pub pool_max_lifetime: Option<Duration>,
+
     pub client_timeout: ClientTimeout,
 
     /// Buffer pool for reusing buffers across connections.
@@ -287,6 +289,7 @@ impl Default for Opts {
             params: Vec::new(),
             pool_max_idle_conn: 100,
             pool_max_concurrency: None,
+            pool_max_lifetime: None,
             client_timeout: ClientTimeout::default(),
             buffer_pool: Arc::clone(&GLOBAL_BUFFER_POOL),
             type_registry: Arc::clone(&EMPTY_TYPE_REGISTRY),
@@ -365,6 +368,9 @@ impl TryFrom<&Url> for Opts {
                     opts.pool_max_concurrency = Some(value.parse().map_err(|_unhelpful_err| {
                         Error::InvalidOpts(format!("Invalid pool_max_concurrency: {}", value))
                     })?);
+                }
+                "pool_max_lifetime" => {
+                    opts.pool_max_lifetime = parse_seconds(&key, &value)?;
                 }
                 "client_timeout.async_startup" => {
                     opts.client_timeout.async_startup = parse_seconds(&key, &value)?;
@@ -588,6 +594,24 @@ mod tests {
         assert!(opts.password_fn.is_none());
         assert!(opts.oauth_bearer_token_fn.is_none());
         assert!(opts.oauth_discovery_fn.is_none());
+    }
+
+    #[test]
+    fn parses_pool_max_lifetime() {
+        let max_lifetime = |url: &str| Opts::try_from(url).map(|opts| opts.pool_max_lifetime);
+        assert_eq!(max_lifetime("postgres://localhost").unwrap(), None);
+        assert_eq!(
+            max_lifetime("postgres://localhost?pool_max_lifetime=1800").unwrap(),
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(
+            max_lifetime("postgres://localhost?pool_max_lifetime=0").unwrap(),
+            None
+        );
+        assert!(matches!(
+            max_lifetime("postgres://localhost?pool_max_lifetime=-1"),
+            Err(Error::InvalidOpts(_))
+        ));
     }
 
     #[test]

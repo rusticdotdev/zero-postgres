@@ -4,9 +4,13 @@
 #![allow(clippy::panic_in_result_fn)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use zero_postgres::tokio::Pool;
 use zero_postgres::{Error, Opts};
+
+const MAX_LIFETIME: Duration = Duration::from_secs(1);
+const CHECK_IN_WAIT: Duration = Duration::from_millis(200);
 
 fn test_opts() -> Result<Opts, Error> {
     let db_url = std::env::var("DATABASE_URL")
@@ -47,6 +51,29 @@ async fn zero_max_idle_keeps_no_conns() {
     // The only permit is released after check-in, so this waits for it.
     let second = pool.get().await.unwrap();
     assert_ne!(second.connection_id(), first_id);
+}
+
+#[tokio::test]
+async fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
+    let mut opts = test_opts()?;
+    opts.pool_max_lifetime = Some(MAX_LIFETIME);
+    let pool = Arc::new(Pool::new(opts)?);
+    let mut expired = Vec::new();
+    for _ in 0..3 {
+        expired.push(pool.get().await?);
+    }
+    tokio::time::sleep(MAX_LIFETIME).await;
+    let fresh = pool.get().await?;
+    let fresh_id = fresh.connection_id();
+
+    drop(fresh);
+    tokio::time::sleep(CHECK_IN_WAIT).await;
+    drop(expired);
+    tokio::time::sleep(CHECK_IN_WAIT).await;
+
+    let conn = pool.get().await?;
+    assert_eq!(conn.connection_id(), fresh_id);
+    Ok(())
 }
 
 #[tokio::test]

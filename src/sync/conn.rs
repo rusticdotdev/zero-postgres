@@ -9,7 +9,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::buffer_pool::PooledBuffer;
 use crate::buffer_set::BufferSet;
@@ -47,6 +47,7 @@ pub struct Conn {
     backend_key: Option<BackendKeyData>,
     pub(crate) transaction_status: TransactionStatus,
     pub(crate) is_broken: bool,
+    pub(crate) connected_at: Instant,
     pub(crate) client_connection_id: u64,
     async_message_handler: Option<Box<dyn AsyncMessageHandler>>,
     pub(crate) context: ConnContext,
@@ -117,6 +118,7 @@ impl Conn {
 
     /// Connect using an existing stream.
     pub fn new_with_stream(mut stream: Stream, options: Opts) -> Result<Self> {
+        let connected_at = Instant::now();
         let mut buffer_set = options.buffer_pool.get_buffer_set();
         let mut state_machine = ConnectionStateMachine::new(&options, cfg!(feature = "sync-tls"));
 
@@ -169,6 +171,7 @@ impl Conn {
             backend_key: state_machine.backend_key().cloned(),
             transaction_status,
             is_broken: false,
+            connected_at,
             client_connection_id: next_object_id(),
             async_message_handler: None,
             context: ConnContext::new(

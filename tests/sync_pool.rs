@@ -12,6 +12,8 @@ use std::time::Duration;
 use zero_postgres::sync::Pool;
 use zero_postgres::{Error, Opts};
 
+const MAX_LIFETIME: Duration = Duration::from_secs(1);
+
 fn test_opts() -> Result<Opts, Error> {
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://localhost/postgres".to_string());
@@ -56,6 +58,27 @@ fn zero_max_concurrency_is_rejected() {
     let mut opts = test_opts().unwrap();
     opts.pool_max_concurrency = Some(0);
     assert!(matches!(Pool::new(opts), Err(Error::InvalidOpts(_))));
+}
+
+#[test]
+fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
+    let mut opts = test_opts()?;
+    opts.pool_max_lifetime = Some(MAX_LIFETIME);
+    let pool = Arc::new(Pool::new(opts)?);
+    let mut expired = Vec::new();
+    for _ in 0..3 {
+        expired.push(pool.get()?);
+    }
+    thread::sleep(MAX_LIFETIME);
+    let fresh = pool.get()?;
+    let fresh_id = fresh.connection_id();
+
+    drop(fresh);
+    drop(expired);
+
+    let conn = pool.get()?;
+    assert_eq!(conn.connection_id(), fresh_id);
+    Ok(())
 }
 
 #[test]
