@@ -7,6 +7,8 @@ mod tests;
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use socket2::SockRef;
 #[cfg(unix)]
 use tokio::net::UnixStream;
 use tokio::net::{TcpStream, lookup_host};
@@ -64,39 +66,34 @@ impl Conn {
     }
 
     async fn connect(opts: Opts) -> Result<Self> {
-        let stream = if let Some(socket_path) = &opts.socket {
+        let stream = match &opts.socket {
             #[cfg(unix)]
-            {
+            Some(socket_path) => {
                 Stream::unix(UnixStream::connect(socket_path).await?, opts.client_timeout)
             }
             #[cfg(not(unix))]
-            {
-                let _ = socket_path;
+            Some(_) => {
                 return Err(Error::InvalidOpts(
                     "Unix sockets are not supported on this platform".into(),
                 ));
             }
-        } else {
-            if opts.host.is_empty() {
-                return Err(Error::InvalidOpts("host is empty".into()));
-            }
-            let addr = format!("{}:{}", opts.host, opts.port);
-            let tcp = Self::connect_tcp(&addr, opts.client_timeout.tcp_connect_ms).await?;
-            tcp.set_nodelay(true)?;
-            opts.set_tcp_keepalive(&tcp)?;
-            Stream::tcp(tcp, opts.client_timeout)
+            None => Stream::tcp(Self::connect_tcp(&opts).await?, opts.client_timeout),
         };
 
         Self::startup(stream, opts).await
     }
 
-    async fn connect_tcp(addr: &str, tcp_connect_ms: Option<u32>) -> Result<TcpStream> {
+    async fn connect_tcp(opts: &Opts) -> Result<TcpStream> {
+        if opts.host.is_empty() {
+            return Err(Error::InvalidOpts("host is empty".into()));
+        }
+        let addr = format!("{}:{}", opts.host, opts.port);
         let mut result = Err(Error::Network(std::io::Error::new(
             ErrorKind::InvalidInput,
             "could not resolve to any address",
         )));
-        for socket_addr in lookup_host(addr).await? {
-            result = socket_timeout(tcp_connect_ms, async {
+        for socket_addr in lookup_host(&addr).await? {
+            result = socket_timeout(opts.client_timeout.tcp_connect_ms, async {
                 Ok(TcpStream::connect(socket_addr).await?)
             })
             .await;
@@ -104,16 +101,10 @@ impl Conn {
                 break;
             }
         }
-        result
-    }
-
-    /// Connect using an existing stream.
-    pub async fn new_with_stream(stream: Stream, options: Opts) -> Result<Self> {
-        timeout(
-            options.client_timeout.async_startup,
-            Self::startup(stream, options),
-        )
-        .await
+        let tcp = result?;
+        tcp.set_nodelay(true)?;
+        SockRef::from(&tcp).set_tcp_keepalive(&opts.tcp_keepalive()?)?;
+        Ok(tcp)
     }
 
     async fn startup(mut stream: Stream, options: Opts) -> Result<Self> {

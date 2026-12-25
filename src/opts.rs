@@ -216,10 +216,7 @@ impl Opts {
         Ok(self.password.as_deref().map(Cow::Borrowed))
     }
 
-    pub(crate) fn set_tcp_keepalive<S>(&self, socket: &S) -> Result<(), Error>
-    where
-        for<'a> socket2::SockRef<'a>: From<&'a S>,
-    {
+    pub(crate) fn tcp_keepalive(&self) -> Result<socket2::TcpKeepalive, Error> {
         if self.client_timeout.tcp_keepalive_idle_secs == 0
             || self.client_timeout.tcp_keepalive_interval_secs == 0
             || self.client_timeout.tcp_keepalive_count == 0
@@ -250,23 +247,7 @@ impl Opts {
                 self.client_timeout.tcp_keepalive_interval_secs,
             )))
             .with_retries(self.client_timeout.tcp_keepalive_count);
-        socket2::SockRef::from(socket).set_tcp_keepalive(&keepalive)?;
-        Ok(())
-    }
-
-    #[cfg(feature = "sync")]
-    pub(crate) fn set_socket_timeouts<S>(&self, socket: &S) -> Result<(), Error>
-    where
-        for<'a> socket2::SockRef<'a>: From<&'a S>,
-    {
-        let socket = socket2::SockRef::from(socket);
-        if let Some(ms) = self.client_timeout.socket_read_ms {
-            socket.set_read_timeout(Some(Duration::from_millis(ms.into())))?;
-        }
-        if let Some(ms) = self.client_timeout.socket_write_ms {
-            socket.set_write_timeout(Some(Duration::from_millis(ms.into())))?;
-        }
-        Ok(())
+        Ok(keepalive)
     }
 }
 

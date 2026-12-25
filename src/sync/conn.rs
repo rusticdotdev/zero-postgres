@@ -11,6 +11,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use socket2::SockRef;
+
 use crate::buffer_pool::PooledBuffer;
 use crate::buffer_set::BufferSet;
 use crate::conn_context::ConnContext;
@@ -61,44 +63,36 @@ impl Conn {
     {
         let opts = opts.try_into()?;
 
-        let stream = if let Some(socket_path) = &opts.socket {
+        let stream = match &opts.socket {
             #[cfg(unix)]
-            {
+            Some(socket_path) => {
                 let unix = UnixStream::connect(socket_path)?;
-                opts.set_socket_timeouts(&unix)?;
+                Self::set_socket_timeouts(&SockRef::from(&unix), &opts)?;
                 Stream::unix(unix)
             }
             #[cfg(not(unix))]
-            {
-                let _ = socket_path;
+            Some(_) => {
                 return Err(Error::InvalidOpts(
                     "Unix sockets are not supported on this platform".into(),
                 ));
             }
-        } else {
-            if opts.host.is_empty() {
-                return Err(Error::InvalidOpts("host is empty".into()));
-            }
-            let addr = format!("{}:{}", opts.host, opts.port);
-            let tcp = Self::connect_tcp(&addr, opts.client_timeout.tcp_connect_ms)?;
-            tcp.set_nodelay(true)?;
-            opts.set_tcp_keepalive(&tcp)?;
-            opts.set_socket_timeouts(&tcp)?;
-            #[cfg(windows)]
-            tcp.set_nonblocking(true)?;
-            Stream::tcp(tcp)
+            None => Stream::tcp(Self::connect_tcp(&opts)?),
         };
 
-        Self::new_with_stream(stream, opts)
+        Self::startup(stream, opts)
     }
 
-    fn connect_tcp(addr: &str, tcp_connect_ms: Option<u32>) -> Result<TcpStream> {
+    fn connect_tcp(opts: &Opts) -> Result<TcpStream> {
+        if opts.host.is_empty() {
+            return Err(Error::InvalidOpts("host is empty".into()));
+        }
+        let addr = format!("{}:{}", opts.host, opts.port);
         let mut result = Err(Error::Network(std::io::Error::new(
             ErrorKind::InvalidInput,
             "could not resolve to any address",
         )));
         for socket_addr in addr.to_socket_addrs()? {
-            result = match tcp_connect_ms {
+            result = match opts.client_timeout.tcp_connect_ms {
                 None => TcpStream::connect(socket_addr),
                 Some(0) => TcpStream::connect(socket_addr),
                 Some(ms) => {
@@ -113,11 +107,26 @@ impl Conn {
                 break;
             }
         }
-        result
+        let tcp = result?;
+        tcp.set_nodelay(true)?;
+        SockRef::from(&tcp).set_tcp_keepalive(&opts.tcp_keepalive()?)?;
+        Self::set_socket_timeouts(&SockRef::from(&tcp), opts)?;
+        #[cfg(windows)]
+        tcp.set_nonblocking(true)?;
+        Ok(tcp)
     }
 
-    /// Connect using an existing stream.
-    pub fn new_with_stream(mut stream: Stream, options: Opts) -> Result<Self> {
+    fn set_socket_timeouts(socket: &SockRef<'_>, opts: &Opts) -> Result<()> {
+        if let Some(ms) = opts.client_timeout.socket_read_ms {
+            socket.set_read_timeout(Some(Duration::from_millis(ms.into())))?;
+        }
+        if let Some(ms) = opts.client_timeout.socket_write_ms {
+            socket.set_write_timeout(Some(Duration::from_millis(ms.into())))?;
+        }
+        Ok(())
+    }
+
+    fn startup(mut stream: Stream, options: Opts) -> Result<Self> {
         let connected_at = Instant::now();
         let mut buffer_set = options.buffer_pool.get_buffer_set();
         let mut state_machine = ConnectionStateMachine::new(&options, cfg!(feature = "sync-tls"));
