@@ -651,6 +651,44 @@ async fn compio_tcp_connect_timeout() -> TestResult {
     Ok(())
 }
 
+fn unreachable_opts() -> Result<Opts, Box<dyn std::error::Error>> {
+    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    Ok(Opts {
+        host: "127.0.0.1".into(),
+        port,
+        user: "u".into(),
+        ..Opts::default()
+    })
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn sync_invalid_keepalive_is_rejected_before_connecting() -> TestResult {
+    let mut opts = unreachable_opts()?;
+    opts.client_timeout.tcp_keepalive_count = 0;
+    let result = zero_postgres::sync::Conn::new(opts);
+    assert!(matches!(result, Err(Error::InvalidOpts(_))));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tokio_invalid_keepalive_is_rejected_before_connecting() -> TestResult {
+    let mut opts = unreachable_opts()?;
+    opts.client_timeout.tcp_keepalive_count = 0;
+    let result = zero_postgres::tokio::Conn::new(opts).await;
+    assert!(matches!(result, Err(Error::InvalidOpts(_))));
+    Ok(())
+}
+
+#[compio::test]
+async fn compio_invalid_keepalive_is_rejected_before_connecting() -> TestResult {
+    let mut opts = unreachable_opts()?;
+    opts.client_timeout.tcp_keepalive_count = 0;
+    let result = zero_postgres::compio::Conn::new(opts).await;
+    assert!(matches!(result, Err(Error::InvalidOpts(_))));
+    Ok(())
+}
+
 // ─── Pool Get Timeout ─────────────────────────────────────────────────────────
 
 const POOL_GET_TIMEOUT: Duration = Duration::from_millis(500);

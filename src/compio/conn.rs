@@ -82,6 +82,7 @@ impl Conn {
         if opts.host.is_empty() {
             return Err(Error::InvalidOpts("host is empty".into()));
         }
+        let keepalive = opts.tcp_keepalive()?;
         let addr = format!("{}:{}", opts.host, opts.port);
         let mut result = Err(Error::Network(std::io::Error::new(
             ErrorKind::InvalidInput,
@@ -98,7 +99,7 @@ impl Conn {
         }
         let tcp = result?;
         tcp.set_nodelay(true)?;
-        SockRef::from(&tcp).set_tcp_keepalive(&opts.tcp_keepalive()?)?;
+        SockRef::from(&tcp).set_tcp_keepalive(&keepalive)?;
         Ok(tcp)
     }
 
