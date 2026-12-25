@@ -7,7 +7,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zero_postgres::sync::Pool;
 use zero_postgres::{Error, Opts};
@@ -39,6 +39,25 @@ fn max_concurrency_limits_checked_out_conns() {
             });
         }
     });
+}
+
+#[test]
+fn get_times_out_waiting_for_permit() -> Result<(), Error> {
+    const POOL_GET: Duration = Duration::from_millis(200);
+    let mut opts = test_opts()?;
+    opts.pool_max_concurrency = Some(1);
+    opts.client_timeout.pool_get = Some(POOL_GET);
+    let pool = Arc::new(Pool::new(opts)?);
+    let held = pool.get()?;
+
+    let started = Instant::now();
+    let result = pool.get();
+    assert!(matches!(result, Err(Error::Timeout)));
+    assert!(started.elapsed() >= POOL_GET);
+
+    drop(held);
+    pool.get()?;
+    Ok(())
 }
 
 #[test]

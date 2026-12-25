@@ -4,6 +4,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use crate::error::{Error, Result};
 
 pub struct Semaphore {
     state: Mutex<State>,
@@ -35,14 +38,14 @@ impl Semaphore {
         }
     }
 
-    pub fn acquire(self: &Arc<Self>) -> Permit {
+    pub fn acquire(self: &Arc<Self>, deadline: Option<Instant>) -> Result<Permit> {
         let waiter = {
             let mut state = self.lock_state();
             if state.permits > 0 {
                 state.permits -= 1;
-                return Permit {
+                return Ok(Permit {
                     semaphore: Arc::clone(self),
-                };
+                });
             }
             let waiter = Arc::new(Waiter {
                 thread: thread::current(),
@@ -54,10 +57,31 @@ impl Semaphore {
 
         // `park` can return spuriously, so it is only a hint to check `granted`.
         while !waiter.granted.load(Ordering::Acquire) {
-            thread::park();
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            match remaining {
+                None => thread::park(),
+                Some(Duration::ZERO) => self.stop_waiting(&waiter)?,
+                Some(remaining) => thread::park_timeout(remaining),
+            }
         }
-        Permit {
+        Ok(Permit {
             semaphore: Arc::clone(self),
+        })
+    }
+
+    fn stop_waiting(&self, waiter: &Arc<Waiter>) -> Result<()> {
+        let mut state = self.lock_state();
+        match state
+            .waiters
+            .iter()
+            .position(|queued| Arc::ptr_eq(queued, waiter))
+        {
+            Some(position) => {
+                state.waiters.remove(position);
+                Err(Error::Timeout)
+            }
+            None => Ok(()),
         }
     }
 
@@ -115,7 +139,7 @@ mod tests {
             for _ in 0..16 {
                 scope.spawn(|| {
                     for _ in 0..20_000 {
-                        let _permit = semaphore.acquire();
+                        let _permit = semaphore.acquire(None).unwrap();
                         let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
                         assert!(now_active <= 4, "{now_active} permits held at once");
                         active.fetch_sub(1, Ordering::SeqCst);
@@ -132,12 +156,12 @@ mod tests {
     fn grants_in_arrival_order() {
         let semaphore = Arc::new(Semaphore::new(1));
         let order = Mutex::new(Vec::new());
-        let held = semaphore.acquire();
+        let held = semaphore.acquire(None).unwrap();
         thread::scope(|scope| {
             for id in 0..8 {
                 let (semaphore, order) = (&semaphore, &order);
                 scope.spawn(move || {
-                    let _permit = semaphore.acquire();
+                    let _permit = semaphore.acquire(None).unwrap();
                     order.lock().unwrap().push(id);
                 });
                 // Wait until this thread is queued before starting the next.
@@ -151,12 +175,12 @@ mod tests {
     #[test]
     fn released_permit_cannot_be_taken_by_newcomer() {
         let semaphore = Arc::new(Semaphore::new(1));
-        let held = semaphore.acquire();
+        let held = semaphore.acquire(None).unwrap();
         let (checked_sender, checked_receiver) = mpsc::channel::<()>();
         thread::scope(|scope| {
             let waiter_semaphore = &semaphore;
             scope.spawn(move || {
-                let _permit = waiter_semaphore.acquire();
+                let _permit = waiter_semaphore.acquire(None).unwrap();
                 // Hold the permit so it cannot return to the count before the
                 // main thread checks.
                 checked_receiver.recv().unwrap();
@@ -166,5 +190,48 @@ mod tests {
             assert!(try_acquire(&semaphore).is_none());
             checked_sender.send(()).unwrap();
         });
+    }
+
+    #[test]
+    fn timed_out_waiter_leaves_the_queue() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        let held = semaphore.acquire(None).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let result = semaphore.acquire(Some(deadline));
+        assert!(matches!(result, Err(Error::Timeout)));
+        assert!(Instant::now() >= deadline);
+        assert!(semaphore.lock_state().waiters.is_empty());
+        drop(held);
+        assert!(try_acquire(&semaphore).is_some());
+    }
+
+    #[test]
+    fn expired_deadline_still_takes_a_free_permit() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        semaphore.acquire(Some(Instant::now())).unwrap();
+    }
+
+    #[test]
+    fn grants_racing_with_timeouts_lose_no_permits() {
+        let semaphore = Arc::new(Semaphore::new(2));
+        let timeouts = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..5_000 {
+                        match semaphore.acquire(Some(Instant::now() + Duration::from_micros(20))) {
+                            Ok(_permit) => thread::yield_now(),
+                            Err(_) => {
+                                timeouts.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        assert!(timeouts.load(Ordering::Relaxed) > 0);
+        let state = semaphore.lock_state();
+        assert_eq!(state.permits, 2);
+        assert!(state.waiters.is_empty());
     }
 }

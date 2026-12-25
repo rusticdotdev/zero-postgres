@@ -40,8 +40,15 @@ impl Pool {
     }
 
     pub fn get(self: &Arc<Self>) -> Result<PooledConn> {
-        let started = Instant::now();
-        let permit = self.semaphore.as_ref().map(Semaphore::acquire);
+        let deadline = self
+            .opts
+            .client_timeout
+            .pool_get
+            .and_then(|pool_get| Instant::now().checked_add(pool_get));
+        let permit = match &self.semaphore {
+            Some(semaphore) => Some(semaphore.acquire(deadline)?),
+            None => None,
+        };
         let conn = 'conn: {
             for _ in 0..MAX_IDLE_PINGS {
                 let Some(mut conn) = self.pop_idle() else {
@@ -58,8 +65,7 @@ impl Pool {
                     Err(error) if is_permanent(&error) => return Err(error),
                     Err(_) => {}
                 }
-                let pool_get = self.opts.client_timeout.pool_get;
-                if pool_get.is_some_and(|pool_get| started.elapsed() >= pool_get) {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     return Err(Error::Timeout);
                 }
                 thread::sleep(full_jitter(attempt));
