@@ -56,7 +56,8 @@ pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
         NUMERIC_NAN => return Ok("NaN".to_string()),
         NUMERIC_PINF => return Ok("Infinity".to_string()),
         NUMERIC_NINF => return Ok("-Infinity".to_string()),
-        _ => {}
+        NUMERIC_POS | NUMERIC_NEG => {}
+        _ => return Err(ConversionReason::Malformed("invalid NUMERIC sign")),
     }
 
     // Zero case
@@ -79,7 +80,11 @@ pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
         .as_chunks::<2>();
     let mut digits = Vec::with_capacity(ndigits);
     for pair in digit_pairs {
-        digits.push(i16::from_be_bytes(*pair));
+        let digit = i16::from_be_bytes(*pair);
+        if !(0..=9999).contains(&digit) {
+            return Err(ConversionReason::Malformed("invalid NUMERIC digit"));
+        }
+        digits.push(digit);
     }
 
     // Build the string representation
@@ -234,7 +239,8 @@ pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64, ConversionReason> {
         NUMERIC_NAN => return Ok(f64::NAN),
         NUMERIC_PINF => return Ok(f64::INFINITY),
         NUMERIC_NINF => return Ok(f64::NEG_INFINITY),
-        _ => {}
+        NUMERIC_POS | NUMERIC_NEG => {}
+        _ => return Err(ConversionReason::Malformed("invalid NUMERIC sign")),
     }
 
     // Zero case
@@ -275,7 +281,8 @@ pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32, ConversionReason> {
         NUMERIC_NAN => return Ok(f32::NAN),
         NUMERIC_PINF => return Ok(f32::INFINITY),
         NUMERIC_NINF => return Ok(f32::NEG_INFINITY),
-        _ => {}
+        NUMERIC_POS | NUMERIC_NEG => {}
+        _ => return Err(ConversionReason::Malformed("invalid NUMERIC sign")),
     }
 
     // Zero case
@@ -1111,6 +1118,49 @@ mod tests {
         numeric_to_string(&[0; 7]).unwrap_err();
         numeric_to_string(&make_numeric(2, 0, 0x0000, 0, &[1])).unwrap_err();
         numeric_to_string(&make_numeric(1, 0, 0x0000, 0, &[1])[..9]).unwrap_err();
+    }
+
+    #[test]
+    fn numeric_to_string_invalid_digit_group() {
+        for digits in [&[10000][..], &[12345], &[-1], &[1, 10000], &[1, -1]] {
+            for weight in [-1, 0, 1] {
+                let bytes = make_numeric(digits.len() as i16, weight, 0x0000, 4, digits);
+                assert!(matches!(
+                    numeric_to_string(&bytes).unwrap_err(),
+                    ConversionReason::Malformed("invalid NUMERIC digit")
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_to_string_invalid_sign() {
+        for sign in [0x0001, 0x8000, 0xC001] {
+            for digits in [&[][..], &[5]] {
+                let bytes = make_numeric(digits.len() as i16, 0, sign, 0, digits);
+                assert!(matches!(
+                    numeric_to_string(&bytes).unwrap_err(),
+                    ConversionReason::Malformed("invalid NUMERIC sign")
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_to_float_invalid_sign() {
+        for sign in [0x0001, 0x8000, 0xC001] {
+            for digits in [&[][..], &[5]] {
+                let bytes = make_numeric(digits.len() as i16, 0, sign, 0, digits);
+                assert!(matches!(
+                    numeric_to_f64(&bytes).unwrap_err(),
+                    ConversionReason::Malformed("invalid NUMERIC sign")
+                ));
+                assert!(matches!(
+                    numeric_to_f32(&bytes).unwrap_err(),
+                    ConversionReason::Malformed("invalid NUMERIC sign")
+                ));
+            }
+        }
     }
 
     #[test]
