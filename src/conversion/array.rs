@@ -286,34 +286,46 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(
     })
 }
 
-fn take_start_indices_from_text(
-    unread: &mut &[u8],
-) -> Result<([i32; MAX_DIMENSIONS], usize), ConversionReason> {
+type AxisBounds = (
+    ArrayVec<i32, MAX_DIMENSIONS>,
+    ArrayVec<usize, MAX_DIMENSIONS>,
+);
+
+#[inline(never)]
+fn take_bounds_from_text(unread: &mut &[u8]) -> Result<AxisBounds, ConversionReason> {
     let malformed = |message: &'static str| ConversionReason::Malformed(message);
-    let mut start_indices = [0; MAX_DIMENSIONS];
-    let mut start_index_count = 0;
+    let parse_index = |index: &str| {
+        index
+            .parse::<i32>()
+            .map_err(|_unhelpful_err| malformed("array bound is not an integer"))
+    };
+    let mut start_indices = ArrayVec::new();
+    let mut axis_lengths = ArrayVec::new();
     while let Some(after_bracket) = unread.strip_prefix(b"[") {
-        let (start_index, rest) = memchr::memchr(b':', after_bracket)
-            .and_then(|colon| after_bracket.split_at_checked(colon))
-            .ok_or_else(|| malformed("array bounds have no colon"))?;
-        let stored = start_indices
-            .get_mut(start_index_count)
-            .ok_or_else(|| malformed("array has too many dimensions"))?;
-        *stored = core::str::from_utf8(start_index)
-            .ok()
-            .and_then(|start_index| start_index.parse().ok())
-            .ok_or_else(|| malformed("array start index is not an integer"))?;
-        start_index_count += 1;
-        *unread = memchr::memchr(b']', rest)
-            .and_then(|closing_bracket| rest.get(closing_bracket + 1..))
+        let closing_bracket = memchr::memchr(b']', after_bracket)
             .ok_or_else(|| malformed("array bounds have no closing bracket"))?;
+        let (start_index, end_index) = core::str::from_utf8(&after_bracket[..closing_bracket])
+            .ok()
+            .and_then(|bounds| bounds.split_once(':'))
+            .ok_or_else(|| malformed("array bounds have no colon"))?;
+        let start_index = parse_index(start_index)?;
+        let axis_length = i64::from(parse_index(end_index)?) - i64::from(start_index) + 1;
+        let axis_length = usize::try_from(axis_length)
+            .ok()
+            .filter(|axis_length| *axis_length != 0)
+            .ok_or_else(|| malformed("array end index is below its start index"))?;
+        start_indices
+            .try_push(start_index)
+            .map_err(|_unhelpful_err| malformed("array has too many dimensions"))?;
+        axis_lengths
+            .try_push(axis_length)
+            .map_err(|_unhelpful_err| malformed("array has too many dimensions"))?;
+        *unread = &after_bracket[closing_bracket + 1..];
     }
-    if start_index_count != 0 {
-        *unread = unread
-            .strip_prefix(b"=")
-            .ok_or_else(|| malformed("array bounds are not followed by ="))?;
-    }
-    Ok((start_indices, start_index_count))
+    *unread = unread
+        .strip_prefix(b"=")
+        .ok_or_else(|| malformed("array bounds are not followed by ="))?;
+    Ok((start_indices, axis_lengths))
 }
 
 fn unescape_quoted_element<'text>(
@@ -361,6 +373,7 @@ fn take_element_from_text<'a, 'text, T: FromWireValue<'a>>(
     element_oid: Oid,
     unread: &mut &'text [u8],
     unescaped: &mut Vec<u8>,
+    length_from_next_special: &mut usize,
     context: &ConnContext,
     decode_element: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
 ) -> Result<T, ValueDecodeError> {
@@ -386,6 +399,22 @@ fn take_element_from_text<'a, 'text, T: FromWireValue<'a>>(
     }
     let (value, rest) =
         unread.split_at(memchr::memchr2(b',', b'}', unread).unwrap_or(unread.len()));
+    if value.is_empty() {
+        return Err(ValueDecodeError::malformed::<PgArray<T>>(
+            oid,
+            "array element is missing",
+        ));
+    }
+    if *length_from_next_special > unread.len() {
+        *length_from_next_special = memchr::memchr3(b'{', b'"', b'\\', unread)
+            .map_or(0, |position| unread.len() - position);
+    }
+    if *length_from_next_special > rest.len() {
+        return Err(ValueDecodeError::malformed::<PgArray<T>>(
+            oid,
+            "array element has an unquoted special character",
+        ));
+    }
     *unread = rest;
     if value.eq_ignore_ascii_case(b"NULL") {
         T::from_null(element_oid)
@@ -405,71 +434,99 @@ fn array_from_text<'a, 'text, T: FromWireValue<'a>>(
         .or_else(|| element_oid_of_registered_array(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<PgArray<T>>(oid))?;
     let mut unread = text;
-    let (mut start_indices, start_index_count) = take_start_indices_from_text(&mut unread)
-        .map_err(|reason| ValueDecodeError::new::<PgArray<T>>(oid, reason))?;
+    let bounds = if unread.starts_with(b"[") {
+        let bounds = take_bounds_from_text(&mut unread)
+            .map_err(|reason| ValueDecodeError::new::<PgArray<T>>(oid, reason))?;
+        Some(bounds)
+    } else {
+        None
+    };
+    let ndim = unread.iter().take_while(|&&byte| byte == b'{').count();
+    if ndim == 0 {
+        return Err(malformed("array has no opening {"));
+    }
+    if ndim > MAX_DIMENSIONS {
+        return Err(malformed("array has too many dimensions"));
+    }
 
-    let mut ndim = 0;
-    let mut depth = 0;
     let mut shape = [0; MAX_DIMENSIONS];
-    let mut axis_length_is_known = [false; MAX_DIMENSIONS];
+    let mut outermost_known_axis = ndim;
     let mut item_counts = [0_usize; MAX_DIMENSIONS];
+    let mut depth = 0;
     let mut unescaped = Vec::new();
+    let mut length_from_next_special = usize::MAX;
     let mut elements = Vec::new();
     loop {
-        match unread.split_first() {
-            Some((b'{', rest)) => {
-                *item_counts
-                    .get_mut(depth)
-                    .ok_or_else(|| malformed("array has too many dimensions"))? = 0;
-                depth += 1;
-                ndim = ndim.max(depth);
-                unread = rest;
-            }
-            Some((b'}', rest)) => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| malformed("array has an unmatched }"))?;
-                let item_count = item_counts.get(depth).copied().unwrap_or_default();
-                if let (Some(axis_length), Some(is_known)) =
-                    (shape.get_mut(depth), axis_length_is_known.get_mut(depth))
-                {
-                    if *is_known && *axis_length != item_count {
-                        return Err(malformed("array is not rectangular"));
-                    }
-                    *axis_length = item_count;
-                    *is_known = true;
-                }
-                unread = rest;
-                let Some(parent_depth) = depth.checked_sub(1) else {
-                    break;
-                };
-                if let Some(parent_item_count) = item_counts.get_mut(parent_depth) {
-                    *parent_item_count += 1;
-                }
-            }
-            Some((b',', rest)) => unread = rest,
-            Some(_) => {
-                let item_count = depth
-                    .checked_sub(1)
-                    .and_then(|element_depth| item_counts.get_mut(element_depth))
-                    .ok_or_else(|| malformed("array has no opening {"))?;
-                *item_count += 1;
+        for item_count in &mut item_counts[depth..ndim] {
+            unread = unread
+                .strip_prefix(b"{")
+                .ok_or_else(|| malformed("array has an element in place of a sub-array"))?;
+            *item_count = 0;
+        }
+        depth = ndim;
+
+        let preceding_element_count = elements.len();
+        if !unread.starts_with(b"}") {
+            loop {
                 elements.push(take_element_from_text(
                     oid,
                     element_oid,
                     &mut unread,
                     &mut unescaped,
+                    &mut length_from_next_special,
                     context,
                     &decode_element,
                 )?);
+                let Some(after_comma) = unread.strip_prefix(b",") else {
+                    break;
+                };
+                unread = after_comma;
             }
-            None => return Err(malformed("array has no closing }")),
         }
+        item_counts[ndim - 1] = elements.len() - preceding_element_count;
+
+        while depth != 0
+            && let Some(after_brace) = unread.strip_prefix(b"}")
+        {
+            unread = after_brace;
+            depth -= 1;
+            let item_count = item_counts[depth];
+            if depth < outermost_known_axis {
+                shape[depth] = item_count;
+                outermost_known_axis = depth;
+            } else if shape[depth] != item_count {
+                return Err(malformed("array is not rectangular"));
+            }
+            if depth != 0 {
+                item_counts[depth - 1] += 1;
+            }
+        }
+        if depth == 0 {
+            break;
+        }
+        if unread.is_empty() {
+            return Err(malformed("array has no closing }"));
+        }
+        unread = unread
+            .strip_prefix(b",")
+            .ok_or_else(|| malformed("array items are not separated by a comma"))?;
     }
     if !unread.is_empty() {
         return Err(malformed("array has trailing bytes"));
     }
 
+    let mut shape = ArrayVec::from(shape);
+    shape.truncate(ndim);
+    let start_indices = if let Some((start_indices, axis_lengths)) = bounds {
+        if axis_lengths != shape {
+            return Err(malformed("array bounds do not match its dimensions"));
+        }
+        start_indices
+    } else {
+        let mut start_indices = ArrayVec::from([1; MAX_DIMENSIONS]);
+        start_indices.truncate(ndim);
+        start_indices
+    };
     if elements.is_empty() {
         return Ok(PgArray {
             shape: ArrayVec::new(),
@@ -477,17 +534,6 @@ fn array_from_text<'a, 'text, T: FromWireValue<'a>>(
             elements,
         });
     }
-    if start_index_count == 0 {
-        for start_index in start_indices.iter_mut().take(ndim) {
-            *start_index = 1;
-        }
-    } else if start_index_count != ndim {
-        return Err(malformed("array dimensions and bounds differ in number"));
-    }
-    let mut shape = ArrayVec::from(shape);
-    shape.truncate(ndim);
-    let mut start_indices = ArrayVec::from(start_indices);
-    start_indices.truncate(ndim);
     Ok(PgArray {
         shape,
         start_indices,

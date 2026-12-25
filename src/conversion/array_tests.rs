@@ -271,6 +271,25 @@ fn from_text_rejects_malformed_arrays() {
         b"{1,2}}",
         b"{1,2}x",
         b"{{1,2},{3}}",
+        b"{{1,2},3}",
+        b"{{1},2}",
+        b"{1,{2,3}}",
+        b"{1,{2}}",
+        b"{1,{}}",
+        b"{{},1}",
+        b"{",
+        b"{1",
+        b"{1,",
+        b"{1,}",
+        b"{,1}",
+        b"{,}",
+        b"{1,,2}",
+        b"{{1}{2}}",
+        b"{{1},}",
+        b"{,{1}}",
+        b"{{1},,{2}}",
+        b"{{},{{}}}",
+        b"{{{1}},{2}}",
         b"[1:2]{1,2}",
         b"[1:2][1:1]={1,2}",
         b"[a:2]={1,2}",
@@ -474,6 +493,14 @@ fn from_text_rejects_malformed_bounds() {
         b"[1:1]",
         b"[1:1]=",
         b"[1:1]x{1}",
+        b"[1:3]={1,2}",
+        b"[1:2]={}",
+        b"[1:0]={}",
+        b"[2:1:2]={1}",
+        b"[1:]={1}",
+        b"[2:0]={1}",
+        b"[-2147483648:2147483647]={1}",
+        b"[1:2][1:1]={{1,2}}",
     ] {
         PgArray::<i32>::from_text(oid::INT4_ARRAY, malformed, &ConnContext::default()).unwrap_err();
     }
@@ -630,6 +657,27 @@ fn from_text_rejects_unterminated_quoted_elements() {
         PgArray::<String>::from_text(oid::TEXT_ARRAY, br#"{"a\"b""#, &ConnContext::default()),
         "array has no closing }",
     );
+}
+
+#[test]
+fn from_text_rejects_malformed_text_elements() {
+    for text in [
+        &b"{a,,b}"[..],
+        b"{a,}",
+        b"{,a}",
+        br#"{"a"b}"#,
+        br#"{"a""b"}"#,
+        br#"{"a"{b}}"#,
+        br#"{a"b"}"#,
+        br"{a\b}",
+        b"{a{b}",
+        b"{a,{b}",
+        br#"{{"a"},"b"}"#,
+        br#"{"a",{"b"}}"#,
+        br#"{{"a"}{"b"}}"#,
+    ] {
+        PgArray::<String>::from_text(oid::TEXT_ARRAY, text, &ConnContext::default()).unwrap_err();
+    }
 }
 
 #[test]
