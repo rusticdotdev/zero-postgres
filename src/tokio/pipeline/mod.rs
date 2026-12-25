@@ -113,10 +113,8 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             .count();
         self.expectations.clear();
         if sync_count > 0 {
-            let _ = self
-                .conn
-                .drive(&mut PipelineDrainStateMachine::new(sync_count))
-                .await;
+            let mut state_machine = PipelineDrainStateMachine::new(sync_count);
+            let _ = timeout(self.conn.query_timeout, self.conn.drive(&mut state_machine)).await;
         }
         self.aborted = false;
     }

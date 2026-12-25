@@ -278,6 +278,40 @@ async fn compio_async_query_timeout_is_per_request() -> TestResult {
     server.join_on_compio().await
 }
 
+#[tokio::test]
+async fn tokio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult {
+    let server = FakeServer::unresponsive_after_startup()?;
+    let mut opts = server.opts();
+    opts.client_timeout.async_query = Some(TIMEOUT);
+    let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
+    let started = Instant::now();
+    conn.pipeline(async |pipeline| pipeline.exec("SELECT 1", ()))
+        .await?;
+    let elapsed = started.elapsed();
+    assert!(elapsed >= TIMEOUT.saturating_sub(TIMEOUT_TOLERANCE));
+    assert!(elapsed < UPPER_BOUND);
+    assert!(conn.is_broken());
+    drop(conn);
+    server.join()
+}
+
+#[compio::test]
+async fn compio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult {
+    let server = FakeServer::unresponsive_after_startup()?;
+    let mut opts = server.opts();
+    opts.client_timeout.async_query = Some(TIMEOUT);
+    let mut conn = zero_postgres::compio::Conn::new(opts).await?;
+    let started = Instant::now();
+    conn.pipeline(async |pipeline| pipeline.exec("SELECT 1", ()))
+        .await?;
+    let elapsed = started.elapsed();
+    assert!(elapsed >= TIMEOUT.saturating_sub(TIMEOUT_TOLERANCE));
+    assert!(elapsed < UPPER_BOUND);
+    assert!(conn.is_broken());
+    drop(conn);
+    server.join_on_compio().await
+}
+
 // ─── Socket Timeouts ──────────────────────────────────────────────────────────
 
 const TIMEOUT_MS: Option<u32> = Some(300);
