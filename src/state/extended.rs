@@ -442,11 +442,12 @@ enum BindState {
     Finished,
 }
 
-/// State machine for binding a portal (Parse + Bind, no Execute/Sync).
+/// State machine for binding a portal (Parse + Bind, no Execute).
 ///
 /// Used by `exec_iter` to create a portal that can be executed multiple times.
 pub struct BindStateMachine {
     state: BindState,
+    sync_follows: bool,
 }
 
 impl BindStateMachine {
@@ -456,6 +457,7 @@ impl BindStateMachine {
         statement: Statement<'_>,
         params: &P,
         context: &ConnContext,
+        sync_follows: bool,
     ) -> Result<Self> {
         if let Statement::Sql(_) = statement {
             buffer_set.save_natural_oids(params, context)?;
@@ -480,11 +482,17 @@ impl BindStateMachine {
                     BindState::WaitingBind
                 }
             };
-            write_flush(buf);
+            match sync_follows {
+                true => write_sync(buf),
+                false => write_flush(buf),
+            }
             Ok(state)
         })?;
 
-        Ok(Self { state })
+        Ok(Self {
+            state,
+            sync_follows,
+        })
     }
 }
 
@@ -500,7 +508,9 @@ impl StateMachine for BindStateMachine {
                 (true, _) => Err(error),
                 (false, BindState::WaitingReadyForQuery) => Ok(Action::NonFatalError(error)),
                 (false, _) => {
-                    write_sync(&mut buffer_set.write_buffer.bytes);
+                    if !self.sync_follows {
+                        write_sync(&mut buffer_set.write_buffer.bytes);
+                    }
                     self.state = BindState::WaitingReadyForQuery;
                     Ok(Action::NonFatalError(error))
                 }
@@ -527,8 +537,16 @@ impl StateMachine for BindStateMachine {
                     )));
                 }
                 BindComplete::parse(buffer_set.payload())?;
-                self.state = BindState::Finished;
-                Ok(Action::Finished)
+                match self.sync_follows {
+                    true => {
+                        self.state = BindState::WaitingReadyForQuery;
+                        Ok(Action::ReadMessage)
+                    }
+                    false => {
+                        self.state = BindState::Finished;
+                        Ok(Action::Finished)
+                    }
+                }
             }
             BindState::WaitingReadyForQuery => {
                 if type_byte != msg_type::READY_FOR_QUERY {
@@ -706,6 +724,7 @@ pub struct ExecutePortalStateMachine<'a, H: ExtendedHandler> {
     handler: &'a mut H,
     handler_error: Option<H::Error>,
     has_more: bool,
+    sync_follows: bool,
 }
 
 impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
@@ -714,11 +733,15 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
         buffer_set: &mut BufferSet,
         portal: &str,
         max_rows: u32,
+        sync_follows: bool,
     ) -> Result<Self> {
         buffer_set.write_messages(|buf| {
             write_describe_portal(buf, portal)?;
             write_execute(buf, portal, max_rows)?;
-            write_flush(buf);
+            match sync_follows {
+                true => write_sync(buf),
+                false => write_flush(buf),
+            }
             Ok(())
         })?;
 
@@ -727,6 +750,7 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
             handler,
             handler_error: None,
             has_more: false,
+            sync_follows,
         })
     }
 
@@ -736,6 +760,17 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
 
     pub fn has_more(&self) -> bool {
         self.has_more
+    }
+
+    fn finish_execute(&mut self, has_more: bool) -> Action {
+        self.has_more = has_more;
+        match self.sync_follows {
+            true => {
+                self.state = ExecutePortalState::WaitingReadyForQuery;
+                Action::ReadMessage
+            }
+            false => Action::Finished,
+        }
     }
 }
 
@@ -751,7 +786,9 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                     Ok(Action::NonFatalError(error))
                 }
                 (false, _) => {
-                    write_sync(&mut buffer_set.write_buffer.bytes);
+                    if !self.sync_follows {
+                        write_sync(&mut buffer_set.write_buffer.bytes);
+                    }
                     self.state = ExecutePortalState::WaitingReadyForQuery;
                     Ok(Action::NonFatalError(error))
                 }
@@ -797,18 +834,15 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.result_end(complete)
                 });
-                self.has_more = false;
-                Ok(Action::Finished)
+                Ok(self.finish_execute(false))
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
                 EmptyQueryResponse::parse(buffer_set.payload())?;
-                self.has_more = false;
-                Ok(Action::Finished)
+                Ok(self.finish_execute(false))
             }
             msg_type::PORTAL_SUSPENDED => {
                 PortalSuspended::parse(buffer_set.payload())?;
-                self.has_more = true;
-                Ok(Action::Finished)
+                Ok(self.finish_execute(true))
             }
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message in execute: '{}'",
@@ -834,7 +868,7 @@ impl ClosePortalStateMachine {
     pub fn new(buffer_set: &mut BufferSet, portal: &str) -> Result<Self> {
         buffer_set.write_messages(|buf| {
             write_close_portal(buf, portal)?;
-            write_flush(buf);
+            write_sync(buf);
             Ok(())
         })?;
         Ok(Self {
@@ -850,11 +884,7 @@ impl StateMachine for ClosePortalStateMachine {
                 let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
                 match (error.is_connection_broken(), self.state) {
                     (true, _) => Err(error),
-                    (false, ClosePortalState::WaitingReadyForQuery) => {
-                        Ok(Action::NonFatalError(error))
-                    }
-                    (false, ClosePortalState::WaitingCloseComplete) => {
-                        write_sync(&mut buffer_set.write_buffer.bytes);
+                    (false, _) => {
                         self.state = ClosePortalState::WaitingReadyForQuery;
                         Ok(Action::NonFatalError(error))
                     }
@@ -862,7 +892,8 @@ impl StateMachine for ClosePortalStateMachine {
             }
             (ClosePortalState::WaitingCloseComplete, msg_type::CLOSE_COMPLETE) => {
                 CloseComplete::parse(buffer_set.payload())?;
-                Ok(Action::Finished)
+                self.state = ClosePortalState::WaitingReadyForQuery;
+                Ok(Action::ReadMessage)
             }
             (ClosePortalState::WaitingReadyForQuery, msg_type::READY_FOR_QUERY) => {
                 let ready = ReadyForQuery::parse(buffer_set.payload())?;

@@ -1,5 +1,7 @@
 //! Transaction support for synchronous PostgreSQL connections.
 
+use std::marker::PhantomData;
+
 use super::Conn;
 use super::named_portal::NamedPortal;
 use crate::conversion::ToParams;
@@ -10,14 +12,18 @@ use crate::statement::IntoStatement;
 ///
 /// This struct provides transaction control. The connection is passed
 /// to `commit` and `rollback` methods to execute the transaction commands.
-pub struct Transaction {
+pub struct Transaction<'tx> {
     connection_id: u32,
+    _marker: PhantomData<&'tx ()>,
 }
 
-impl Transaction {
+impl Transaction<'_> {
     /// Create a new transaction (internal use only).
     pub(crate) fn new(connection_id: u32) -> Self {
-        Self { connection_id }
+        Self {
+            connection_id,
+            _marker: PhantomData,
+        }
     }
 
     /// Commit the transaction.
@@ -36,6 +42,7 @@ impl Transaction {
                 self.connection_id, actual
             )));
         }
+        conn.expects_open_transaction = false;
         conn.query_drop("COMMIT")?;
         Ok(())
     }
@@ -57,6 +64,7 @@ impl Transaction {
                 self.connection_id, actual
             )));
         }
+        conn.expects_open_transaction = false;
         conn.query_drop("ROLLBACK")?;
         Ok(())
     }
@@ -73,16 +81,17 @@ impl Transaction {
     /// # Example
     ///
     /// ```ignore
-    /// let tx = conn.begin()?;
-    /// let mut portal = tx.exec_portal_named(&mut conn, &stmt, ())?;
+    /// conn.transaction(|conn, tx| {
+    ///     let mut portal = tx.exec_portal_named(conn, &stmt, ())?;
     ///
-    /// while !portal.is_complete() {
-    ///     let rows: Vec<(i32,)> = portal.exec_collect(&mut conn, 100)?;
-    ///     process(rows);
-    /// }
+    ///     while !portal.is_complete() {
+    ///         let rows: Vec<(i32,)> = portal.exec_collect(conn, 100)?;
+    ///         process(rows);
+    ///     }
     ///
-    /// portal.close(&mut conn)?;
-    /// tx.commit(&mut conn)?;
+    ///     portal.close(conn)?;
+    ///     tx.commit(conn)
+    /// })?;
     /// ```
     ///
     /// # Errors

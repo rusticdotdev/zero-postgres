@@ -48,6 +48,7 @@ fn bind<S: IntoStatement, P: ToParams>(
         statement.into_statement(),
         &params,
         &conn.context,
+        false,
     )?;
     conn.drive(&mut state_machine)
 }
@@ -59,7 +60,7 @@ fn execute<H: ExtendedHandler<Error = Error>>(
     handler: &mut H,
 ) -> Result<bool> {
     let mut state_machine =
-        ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, portal, max_rows)?;
+        ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, portal, max_rows, false)?;
     let result = conn.drive(&mut state_machine);
     let handler_error = state_machine.take_handler_error();
     merge_handler_error(result.map(|()| state_machine.has_more()), handler_error)

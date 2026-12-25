@@ -25,6 +25,7 @@ async fn bind<S: IntoStatement, P: ToParams>(
         statement.into_statement(),
         &params,
         &conn.context,
+        false,
     )?;
     conn.drive(&mut state_machine).await
 }

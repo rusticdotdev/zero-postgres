@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 use zero_postgres::Error;
+use zero_postgres::handler::DropHandler;
 use zero_postgres::tokio::Conn;
 
 static TABLE_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -331,5 +332,111 @@ async fn transaction_closure_error_keeps_connection_usable() -> Result<(), Error
     assert!(!conn.in_transaction());
     let rows: Vec<(i32,)> = conn.query_collect("SELECT 1").await?;
     assert_eq!(rows, vec![(1,)]);
+    Ok(())
+}
+
+fn assert_transaction_ended_by_query<T: std::fmt::Debug>(conn: &Conn, result: &Result<T, Error>) {
+    assert!(
+        matches!(result, Err(Error::InvalidUsage(message)) if message.contains("requires Transaction::commit or Transaction::rollback")),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+}
+
+#[tokio::test]
+async fn transaction_ended_by_query_returns_error() -> Result<(), Error> {
+    for sql in ["COMMIT", "ROLLBACK", "END"] {
+        let mut conn = get_conn().await?;
+        let result = conn
+            .transaction(async |conn, _tx| conn.query_drop(sql).await)
+            .await;
+        assert_transaction_ended_by_query(&conn, &result);
+
+        let mut conn = get_conn().await?;
+        let result = conn
+            .transaction(async |conn, _tx| conn.exec_drop(sql, ()).await)
+            .await;
+        assert_transaction_ended_by_query(&conn, &result);
+
+        let mut conn = get_conn().await?;
+        let result = conn
+            .transaction(async |conn, tx| {
+                let mut portal = tx.exec_portal_named(conn, sql, ()).await?;
+                portal.exec(conn, 0, &mut DropHandler::new()).await
+            })
+            .await;
+        assert_transaction_ended_by_query(&conn, &result);
+
+        let mut conn = get_conn().await?;
+        let result = conn
+            .transaction(async |conn, _tx| {
+                conn.pipeline(async |p| {
+                    p.exec(sql, ())?;
+                    p.sync();
+                    p.read_drop().await
+                })
+                .await
+            })
+            .await;
+        assert_transaction_ended_by_query(&conn, &result);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn transaction_failed_then_rollback_by_query_returns_error() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    let result = conn
+        .transaction(async |conn, _tx| {
+            conn.query_drop("SELECT 1/0").await.unwrap_err();
+            conn.query_drop("ROLLBACK").await
+        })
+        .await;
+    assert_transaction_ended_by_query(&conn, &result);
+    Ok(())
+}
+
+#[tokio::test]
+async fn transaction_ignoring_commit_by_query_error_returns_error() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    let table = TestTable::new(&mut conn).await?;
+    let sql = table.insert_sql();
+
+    let result = conn
+        .transaction(async |conn, _tx| {
+            conn.exec_drop(sql.as_str(), (1,)).await?;
+            let _ = conn.query_drop("COMMIT").await;
+            let insert = conn.exec_drop(sql.as_str(), (2,)).await;
+            assert!(matches!(insert, Err(Error::ConnectionBroken)), "{insert:?}");
+            Ok::<_, Error>(())
+        })
+        .await;
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+
+    let mut conn = get_conn().await?;
+    assert_eq!(table.count(&mut conn).await?, 1);
+    table.cleanup(&mut conn).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn transaction_allows_savepoint_and_transaction_after_commit() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    conn.transaction(async |conn, tx| {
+        conn.query_drop("SAVEPOINT s").await?;
+        conn.query_drop("SELECT 1/0").await.unwrap_err();
+        conn.query_drop("ROLLBACK TO s").await?;
+        conn.query_drop("RELEASE s").await?;
+        tx.commit(conn).await?;
+        conn.query_drop("SELECT 1").await?;
+        conn.query_drop("BEGIN").await?;
+        conn.query_drop("ROLLBACK").await
+    })
+    .await?;
+
+    conn.query_drop("BEGIN").await?;
+    conn.query_drop("COMMIT").await?;
+    assert!(!conn.is_broken());
     Ok(())
 }

@@ -25,8 +25,13 @@ impl<'a> UnnamedPortal<'a> {
         max_rows: u32,
         handler: &mut H,
     ) -> Result<bool, H::Error> {
-        let mut state_machine =
-            ExecutePortalStateMachine::new(handler, &mut self.conn.buffer_set, "", max_rows)?;
+        let mut state_machine = ExecutePortalStateMachine::new(
+            handler,
+            &mut self.conn.buffer_set,
+            "",
+            max_rows,
+            false,
+        )?;
         let result = self.conn.drive(&mut state_machine);
         let handler_error = state_machine.take_handler_error();
         merge_handler_error(result.map(|()| state_machine.has_more()), handler_error)

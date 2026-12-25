@@ -1,5 +1,7 @@
 //! Transaction support for asynchronous PostgreSQL connections.
 
+use std::marker::PhantomData;
+
 use super::Conn;
 use super::conn::timeout;
 use super::named_portal::NamedPortal;
@@ -11,14 +13,18 @@ use crate::statement::IntoStatement;
 ///
 /// This struct provides transaction control. The connection is passed
 /// to `commit` and `rollback` methods to execute the transaction commands.
-pub struct Transaction {
+pub struct Transaction<'tx> {
     connection_id: u32,
+    _marker: PhantomData<&'tx ()>,
 }
 
-impl Transaction {
+impl Transaction<'_> {
     /// Create a new transaction (internal use only).
     pub(crate) fn new(connection_id: u32) -> Self {
-        Self { connection_id }
+        Self {
+            connection_id,
+            _marker: PhantomData,
+        }
     }
 
     /// Commit the transaction.
@@ -30,6 +36,7 @@ impl Transaction {
                 self.connection_id, actual
             )));
         }
+        conn.expects_open_transaction = false;
         conn.query_drop("COMMIT").await?;
         Ok(())
     }
@@ -43,6 +50,7 @@ impl Transaction {
                 self.connection_id, actual
             )));
         }
+        conn.expects_open_transaction = false;
         conn.query_drop("ROLLBACK").await?;
         Ok(())
     }

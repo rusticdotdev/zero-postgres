@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use crate::conversion::FromRow;
 use crate::error::{Error, Result};
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
-use crate::state::extended::{ExecutePortalStateMachine, SyncStateMachine};
+use crate::state::extended::ExecutePortalStateMachine;
 use crate::state::merge_handler_error;
 
 use super::Conn;
@@ -14,8 +14,7 @@ use super::conn::timeout;
 /// Handle to a named portal for async iterative row fetching.
 ///
 /// Created by [`Transaction::exec_portal_named()`](super::Transaction::exec_portal_named). Use [`exec()`](Self::exec) to retrieve rows
-/// in batches. The lifetime parameter ties the portal to the transaction that created it,
-/// preventing the transaction from being committed/rolled back while the portal is alive.
+/// in batches.
 ///
 /// # Example
 ///
@@ -81,8 +80,13 @@ impl<'tx> NamedPortal<'tx> {
         handler: &mut H,
     ) -> std::result::Result<(), H::Error> {
         self.check_client_connection_id(conn)?;
-        let mut state_machine =
-            ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, &self.name, max_rows)?;
+        let mut state_machine = ExecutePortalStateMachine::new(
+            handler,
+            &mut conn.buffer_set,
+            &self.name,
+            max_rows,
+            true,
+        )?;
         let result = timeout(conn.query_timeout, conn.drive(&mut state_machine)).await;
         let handler_error = state_machine.take_handler_error();
         let library_result = result.map(|()| state_machine.has_more());
@@ -124,12 +128,8 @@ impl<'tx> NamedPortal<'tx> {
     }
 
     /// Close the portal and sync.
-    ///
-    /// This sends Close(Portal) followed by Sync to end the transaction.
     pub async fn close(self, conn: &mut Conn) -> Result<()> {
         self.check_client_connection_id(conn)?;
-        conn.lowlevel_close_portal(&self.name).await?;
-        let mut sync = SyncStateMachine::new(&mut conn.buffer_set);
-        timeout(conn.query_timeout, conn.drive(&mut sync)).await
+        conn.lowlevel_close_portal(&self.name).await
     }
 }

@@ -6,6 +6,8 @@
 use std::env;
 use zero_postgres::Error;
 use zero_postgres::compio::Conn;
+use zero_postgres::handler::DropHandler;
+use zero_postgres::protocol::TransactionStatus;
 
 async fn get_conn() -> Result<Conn, Error> {
     let db_url =
@@ -284,5 +286,45 @@ async fn exec_portal_foreach_batched() -> Result<(), Error> {
         tx.commit(conn).await
     })
     .await?;
+    Ok(())
+}
+
+#[compio::test]
+async fn named_portal_updates_transaction_status() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+
+    let bind_error = conn
+        .transaction(async |conn, tx| {
+            let result = tx
+                .exec_portal_named(conn, "SELECT $1::int4", ("abc",))
+                .await;
+            assert_eq!(conn.transaction_status(), TransactionStatus::Failed);
+            result.map(|_| ())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bind_error.sqlstate_code(), Some("22P02"), "{bind_error}");
+
+    let execute_error = conn
+        .transaction(async |conn, tx| {
+            let mut portal = tx
+                .exec_portal_named(conn, "SELECT 1 / $1::int4", (0_i32,))
+                .await?;
+            let result = portal.exec(conn, 0, &mut DropHandler::new()).await;
+            assert_eq!(conn.transaction_status(), TransactionStatus::Failed);
+            portal.close(conn).await?;
+            assert_eq!(conn.transaction_status(), TransactionStatus::Failed);
+            result
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        execute_error.sqlstate_code(),
+        Some("22012"),
+        "{execute_error}"
+    );
+
+    assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
+    assert_eq!(conn.query_first::<(i32,)>("SELECT 1").await?, Some((1,)));
     Ok(())
 }

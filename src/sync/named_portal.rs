@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use crate::conversion::FromRow;
 use crate::error::{Error, Result};
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
-use crate::state::extended::{ExecutePortalStateMachine, SyncStateMachine};
+use crate::state::extended::ExecutePortalStateMachine;
 use crate::state::merge_handler_error;
 
 use super::Conn;
@@ -13,22 +13,22 @@ use super::Conn;
 /// Handle to a named portal for iterative row fetching.
 ///
 /// Created by [`Transaction::exec_portal_named()`](super::Transaction::exec_portal_named). Use [`exec()`](Self::exec) to retrieve rows
-/// in batches. The lifetime parameter ties the portal to the transaction that created it,
-/// preventing the transaction from being committed/rolled back while the portal is alive.
+/// in batches.
 ///
 /// # Example
 ///
 /// ```ignore
-/// let tx = conn.begin()?;
-/// let mut portal = tx.exec_portal_named(&mut conn, &stmt, ())?;
+/// conn.transaction(|conn, tx| {
+///     let mut portal = tx.exec_portal_named(conn, &stmt, ())?;
 ///
-/// while !portal.is_complete() {
-///     let rows: Vec<(i32,)> = portal.exec_collect(&mut conn, 100)?;
-///     process(rows);
-/// }
+///     while !portal.is_complete() {
+///         let rows: Vec<(i32,)> = portal.exec_collect(conn, 100)?;
+///         process(rows);
+///     }
 ///
-/// portal.close(&mut conn)?;
-/// tx.commit(&mut conn)?;
+///     portal.close(conn)?;
+///     tx.commit(conn)
+/// })?;
 /// ```
 pub struct NamedPortal<'tx> {
     pub(crate) name: String,
@@ -79,8 +79,13 @@ impl<'tx> NamedPortal<'tx> {
         handler: &mut H,
     ) -> std::result::Result<(), H::Error> {
         self.check_client_connection_id(conn)?;
-        let mut state_machine =
-            ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, &self.name, max_rows)?;
+        let mut state_machine = ExecutePortalStateMachine::new(
+            handler,
+            &mut conn.buffer_set,
+            &self.name,
+            max_rows,
+            true,
+        )?;
         let result = conn.drive(&mut state_machine);
         let handler_error = state_machine.take_handler_error();
         let library_result = result.map(|()| state_machine.has_more());
@@ -122,12 +127,8 @@ impl<'tx> NamedPortal<'tx> {
     }
 
     /// Close the portal and sync.
-    ///
-    /// This sends Close(Portal) followed by Sync to end the transaction.
     pub fn close(self, conn: &mut Conn) -> Result<()> {
         self.check_client_connection_id(conn)?;
-        conn.lowlevel_close_portal(&self.name)?;
-        let mut sync = SyncStateMachine::new(&mut conn.buffer_set);
-        conn.drive(&mut sync)
+        conn.lowlevel_close_portal(&self.name)
     }
 }

@@ -28,7 +28,7 @@ use crate::state::extended::{
     BindStateMachine, ClosePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
     SyncStateMachine,
 };
-use crate::state::{StateMachine, merge_handler_error};
+use crate::state::{StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_error};
 use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
@@ -42,6 +42,7 @@ pub struct Conn {
     pub(crate) buffer_set: PooledBuffer<BufferSet>,
     backend_key: Option<BackendKeyData>,
     pub(crate) transaction_status: TransactionStatus,
+    pub(crate) expects_open_transaction: bool,
     pub(crate) is_broken: bool,
     pub(crate) connected_at: Instant,
     pub(crate) client_connection_id: u64,
@@ -168,6 +169,7 @@ impl Conn {
             buffer_set,
             backend_key: state_machine.backend_key().cloned(),
             transaction_status,
+            expects_open_transaction: false,
             is_broken: false,
             connected_at,
             client_connection_id: next_object_id(),
@@ -255,6 +257,7 @@ impl Conn {
                 .check_client_connection_id(self.client_connection_id)?,
             params,
             &self.context,
+            true,
         )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
@@ -361,6 +364,9 @@ impl Conn {
                     first_error.get_or_insert(error);
                 }
                 Action::ReadyForQuery(transaction_status) => {
+                    if conn.expects_open_transaction && !transaction_status.in_transaction() {
+                        return Err(Error::InvalidUsage(TRANSACTION_ENDED_BY_QUERY.into()));
+                    }
                     conn.transaction_status = transaction_status;
                     break;
                 }
@@ -728,6 +734,7 @@ impl Conn {
                 .check_client_connection_id(self.client_connection_id)?,
             params,
             &self.context,
+            false,
         )?;
 
         // Drive the state machine to completion (ParseComplete + BindComplete)
@@ -752,7 +759,7 @@ impl Conn {
         }
     }
 
-    /// Low-level close portal: send Close(Portal) and receive CloseComplete.
+    /// Low-level close portal: send Close(Portal) and Sync, receive CloseComplete and ReadyForQuery.
     pub async fn lowlevel_close_portal(&mut self, portal: &str) -> Result<()> {
         timeout(self.query_timeout, self.close_portal_inner(portal)).await
     }
@@ -785,7 +792,7 @@ impl Conn {
     /// See [`sync::Conn::transaction()`](crate::sync::Conn::transaction).
     pub async fn transaction<F, R, E>(&mut self, f: F) -> std::result::Result<R, E>
     where
-        F: AsyncFnOnce(&mut Conn, super::transaction::Transaction) -> std::result::Result<R, E>,
+        F: AsyncFnOnce(&mut Conn, super::transaction::Transaction<'_>) -> std::result::Result<R, E>,
         E: From<Error>,
     {
         if self.in_transaction() {
@@ -793,6 +800,7 @@ impl Conn {
         }
 
         self.query_drop("BEGIN").await?;
+        self.expects_open_transaction = true;
 
         let tx = super::transaction::Transaction::new(self.connection_id());
 
@@ -800,6 +808,7 @@ impl Conn {
         let conn: &mut Self = &mut guard;
         let result = f(conn, tx).await;
         std::mem::DropGuard::dismiss(guard);
+        self.expects_open_transaction = false;
 
         // If still in a transaction (not committed or rolled back explicitly)
         if self.in_transaction() {

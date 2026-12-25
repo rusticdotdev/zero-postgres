@@ -4,6 +4,8 @@
 
 use std::env;
 use zero_postgres::Error;
+use zero_postgres::handler::DropHandler;
+use zero_postgres::protocol::TransactionStatus;
 use zero_postgres::sync::Conn;
 
 fn get_conn() -> Result<Conn, Error> {
@@ -262,5 +264,39 @@ fn exec_portal_foreach_batched() -> Result<(), Error> {
         portal.close(conn)?;
         tx.commit(conn)
     })?;
+    Ok(())
+}
+
+#[test]
+fn named_portal_updates_transaction_status() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let bind_error = conn
+        .transaction(|conn, tx| {
+            let result = tx.exec_portal_named(conn, "SELECT $1::int4", ("abc",));
+            assert_eq!(conn.transaction_status(), TransactionStatus::Failed);
+            result.map(|_| ())
+        })
+        .unwrap_err();
+    assert_eq!(bind_error.sqlstate_code(), Some("22P02"), "{bind_error}");
+
+    let execute_error = conn
+        .transaction(|conn, tx| {
+            let mut portal = tx.exec_portal_named(conn, "SELECT 1 / $1::int4", (0_i32,))?;
+            let result = portal.exec(conn, 0, &mut DropHandler::new());
+            assert_eq!(conn.transaction_status(), TransactionStatus::Failed);
+            portal.close(conn)?;
+            assert_eq!(conn.transaction_status(), TransactionStatus::Failed);
+            result
+        })
+        .unwrap_err();
+    assert_eq!(
+        execute_error.sqlstate_code(),
+        Some("22012"),
+        "{execute_error}"
+    );
+
+    assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
+    assert_eq!(conn.query_first::<(i32,)>("SELECT 1")?, Some((1,)));
     Ok(())
 }
