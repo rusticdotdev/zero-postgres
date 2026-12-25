@@ -21,8 +21,11 @@ use compio::runtime::{Submit, submit};
 use crate::buffer_pool::{BufferPool, PooledBuffer};
 use crate::buffer_set::{BufferSet, ReadBuffer, WriteBuffer};
 use crate::error::Result;
+use crate::opts::ClientTimeout;
 #[cfg(feature = "compio-tls")]
 use crate::tls::TlsStream;
+
+use super::conn::socket_timeout;
 
 #[cfg(not(any(windows, target_vendor = "apple")))]
 const SEND_FLAGS: SendFlags = SendFlags::NOSIGNAL;
@@ -46,21 +49,24 @@ struct PendingOps {
 pub struct Stream {
     inner: StreamInner,
     pending_ops: PendingOps,
+    client_timeout: ClientTimeout,
 }
 
 impl Stream {
-    pub fn tcp(stream: TcpStream) -> Self {
+    pub fn tcp(stream: TcpStream, client_timeout: ClientTimeout) -> Self {
         Self {
             inner: StreamInner::Tcp(stream),
             pending_ops: PendingOps::default(),
+            client_timeout,
         }
     }
 
     #[cfg(unix)]
-    pub fn unix(stream: UnixStream) -> Self {
+    pub fn unix(stream: UnixStream, client_timeout: ClientTimeout) -> Self {
         Self {
             inner: StreamInner::Unix(stream),
             pending_ops: PendingOps::default(),
+            client_timeout,
         }
     }
 
@@ -85,10 +91,12 @@ impl Stream {
                     config,
                     &mut buffer_set.ciphertext_read,
                 )?);
-                tls.handshake(&mut pending_ops, pool, buffer_set).await?;
+                tls.handshake(&mut pending_ops, pool, buffer_set, &self.client_timeout)
+                    .await?;
                 Ok(Self {
                     inner: StreamInner::Tls(tls),
                     pending_ops,
+                    client_timeout: self.client_timeout,
                 })
             }
             StreamInner::Tls(_) => Err(crate::error::Error::ProtocolBug(
@@ -151,27 +159,36 @@ impl Stream {
         let pending_ops = &mut self.pending_ops;
         let (pool, buffer_set) = buffer_set.pool_and_buffer();
         match &mut self.inner {
-            StreamInner::Tcp(stream) => Ok(pending_ops
-                .write_or_read_socket(
-                    stream,
-                    pool,
-                    &mut buffer_set.read_buffer,
-                    &mut buffer_set.write_buffer,
-                    &mut buffer_set.spare_buffer,
-                )
-                .await?),
+            StreamInner::Tcp(stream) => {
+                pending_ops
+                    .write_or_read_socket(
+                        stream,
+                        pool,
+                        &mut buffer_set.read_buffer,
+                        &mut buffer_set.write_buffer,
+                        &mut buffer_set.spare_buffer,
+                        &self.client_timeout,
+                    )
+                    .await
+            }
             #[cfg(feature = "compio-tls")]
-            StreamInner::Tls(tls) => tls.write_or_read(pending_ops, pool, buffer_set).await,
+            StreamInner::Tls(tls) => {
+                tls.write_or_read(pending_ops, pool, buffer_set, &self.client_timeout)
+                    .await
+            }
             #[cfg(unix)]
-            StreamInner::Unix(stream) => Ok(pending_ops
-                .write_or_read_socket(
-                    stream,
-                    pool,
-                    &mut buffer_set.read_buffer,
-                    &mut buffer_set.write_buffer,
-                    &mut buffer_set.spare_buffer,
-                )
-                .await?),
+            StreamInner::Unix(stream) => {
+                pending_ops
+                    .write_or_read_socket(
+                        stream,
+                        pool,
+                        &mut buffer_set.read_buffer,
+                        &mut buffer_set.write_buffer,
+                        &mut buffer_set.spare_buffer,
+                        &self.client_timeout,
+                    )
+                    .await
+            }
         }
     }
 }
@@ -184,16 +201,21 @@ impl PendingOps {
         read_buffer: &mut ReadBuffer,
         write_buffer: &mut WriteBuffer,
         spare_buffer: &mut Vec<u8>,
-    ) -> std::io::Result<()> {
-        poll_fn(|cx| {
+        client_timeout: &ClientTimeout,
+    ) -> Result<()> {
+        let socket_timeout_ms = match self.send.is_none() && write_buffer.is_empty() {
+            true => client_timeout.socket_read_ms,
+            false => client_timeout.socket_write_ms,
+        };
+        let write_or_read = poll_fn(|cx| {
             let sent = self.poll_send(cx, stream, pool, write_buffer, spare_buffer)?;
             let received = self.poll_recv(cx, stream, pool, read_buffer)?;
             match (sent, received) {
                 (Poll::Pending, Poll::Pending) => Poll::Pending,
                 (Poll::Ready(()), _) | (_, Poll::Ready(())) => Poll::Ready(Ok(())),
             }
-        })
-        .await
+        });
+        socket_timeout(socket_timeout_ms, write_or_read).await
     }
 
     fn poll_send(
@@ -215,7 +237,10 @@ impl PendingOps {
                         .insert(Self::submit_send(stream, bytes.slice(write_pos..)))
                 }
             };
-            let BufResult(sent, op) = std::task::ready!(Pin::new(send).poll(cx));
+            let BufResult(sent, op) = match Pin::new(send).poll(cx) {
+                Poll::Pending => return progress.map(Ok),
+                Poll::Ready(result) => result,
+            };
             self.send = None;
             let unsent = op.into_inner();
             let write_pos = match sent? {
@@ -228,9 +253,9 @@ impl PendingOps {
                 false => {
                     bytes.clear();
                     *spare_buffer = std::mem::take(&mut *bytes);
-                    progress = Poll::Ready(());
                 }
             }
+            progress = Poll::Ready(());
         }
     }
 
@@ -274,9 +299,11 @@ impl TlsStream<TcpStream> {
         pending_ops: &mut PendingOps,
         pool: &Arc<BufferPool>,
         buffer_set: &mut BufferSet,
+        client_timeout: &ClientTimeout,
     ) -> Result<()> {
         while self.is_handshaking() {
-            self.write_or_read(pending_ops, pool, buffer_set).await?;
+            self.write_or_read(pending_ops, pool, buffer_set, client_timeout)
+                .await?;
         }
         Ok(())
     }
@@ -286,6 +313,7 @@ impl TlsStream<TcpStream> {
         pending_ops: &mut PendingOps,
         pool: &Arc<BufferPool>,
         buffer_set: &mut BufferSet,
+        client_timeout: &ClientTimeout,
     ) -> Result<()> {
         self.step(buffer_set)?;
         pending_ops
@@ -295,6 +323,7 @@ impl TlsStream<TcpStream> {
                 &mut buffer_set.ciphertext_read,
                 &mut buffer_set.ciphertext_write,
                 &mut buffer_set.spare_buffer,
+                client_timeout,
             )
             .await?;
         self.step(buffer_set)

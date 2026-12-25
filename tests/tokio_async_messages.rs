@@ -186,7 +186,7 @@ impl ObservedConnection {
         let db_url = env::var("DATABASE_URL")
             .unwrap_or_else(|_| "postgres://localhost/postgres".to_string());
         let mut opts = Opts::try_from(db_url.as_str())?;
-        opts.client_timeout.query = None;
+        opts.client_timeout.async_query = None;
         Ok(opts)
     }
 

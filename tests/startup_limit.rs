@@ -178,7 +178,7 @@ async fn tokio_startup_message_length() -> TestResult {
     for (type_byte, length, expected) in length_cases()? {
         let server = FakeServer::header_only(type_byte, length)?;
         let mut opts = server.opts();
-        opts.client_timeout.connect = Some(UPPER_BOUND);
+        opts.client_timeout.async_startup = Some(UPPER_BOUND);
         let started = Instant::now();
         let result = zero_postgres::tokio::Conn::new(opts).await;
         assert_error(result, started.elapsed(), length, expected);
@@ -192,7 +192,7 @@ async fn compio_startup_message_length() -> TestResult {
     for (type_byte, length, expected) in length_cases()? {
         let server = FakeServer::header_only(type_byte, length)?;
         let mut opts = server.opts();
-        opts.client_timeout.connect = Some(UPPER_BOUND);
+        opts.client_timeout.async_startup = Some(UPPER_BOUND);
         let started = Instant::now();
         let result = zero_postgres::compio::Conn::new(opts).await;
         assert_error(result, started.elapsed(), length, expected);

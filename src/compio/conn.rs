@@ -1,8 +1,9 @@
 //! Asynchronous PostgreSQL connection.
 
-use compio::net::TcpStream;
 #[cfg(unix)]
 use compio::net::UnixStream;
+use compio::net::{TcpStream, ToSocketAddrsAsync};
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,14 +54,14 @@ impl Conn {
         Error: From<O::Error>,
     {
         let opts = opts.try_into()?;
-        timeout(opts.client_timeout.connect, Self::connect(opts)).await
+        timeout(opts.client_timeout.async_startup, Self::connect(opts)).await
     }
 
     async fn connect(opts: Opts) -> Result<Self> {
         let stream = if let Some(socket_path) = &opts.socket {
             #[cfg(unix)]
             {
-                Stream::unix(UnixStream::connect(socket_path).await?)
+                Stream::unix(UnixStream::connect(socket_path).await?, opts.client_timeout)
             }
             #[cfg(not(unix))]
             {
@@ -74,19 +75,36 @@ impl Conn {
                 return Err(Error::InvalidOpts("host is empty".into()));
             }
             let addr = format!("{}:{}", opts.host, opts.port);
-            let tcp = TcpStream::connect(&addr).await?;
+            let tcp = Self::connect_tcp(&addr, opts.client_timeout.tcp_connect_ms).await?;
             tcp.set_nodelay(true)?;
             opts.set_tcp_keepalive(&tcp)?;
-            Stream::tcp(tcp)
+            Stream::tcp(tcp, opts.client_timeout)
         };
 
         Self::startup(stream, opts).await
     }
 
+    async fn connect_tcp(addr: &str, tcp_connect_ms: Option<u32>) -> Result<TcpStream> {
+        let mut result = Err(Error::Network(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )));
+        for socket_addr in addr.to_socket_addrs_async().await? {
+            result = socket_timeout(tcp_connect_ms, async {
+                Ok(TcpStream::connect(socket_addr).await?)
+            })
+            .await;
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
+    }
+
     /// Connect using an existing stream.
     pub async fn new_with_stream(stream: Stream, options: Opts) -> Result<Self> {
         timeout(
-            options.client_timeout.connect,
+            options.client_timeout.async_startup,
             Self::startup(stream, options),
         )
         .await
@@ -158,7 +176,7 @@ impl Conn {
             transaction_status,
             is_broken: false,
             client_connection_id: next_object_id(),
-            query_timeout: options.client_timeout.query,
+            query_timeout: options.client_timeout.async_query,
             async_message_handler: None,
             context: ConnContext::new(
                 Arc::clone(&options.type_registry),
@@ -808,6 +826,18 @@ impl Conn {
 }
 
 use crate::state::simple_query::SimpleQueryStateMachine;
+
+pub(crate) fn socket_timeout<T>(
+    milliseconds: Option<u32>,
+    future: impl Future<Output = Result<T>>,
+) -> impl Future<Output = Result<T>> {
+    let duration = match milliseconds {
+        None => None,
+        Some(0) => None,
+        Some(milliseconds) => Some(Duration::from_millis(milliseconds.into())),
+    };
+    timeout(duration, future)
+}
 
 pub(crate) async fn timeout<T>(
     duration: Option<Duration>,

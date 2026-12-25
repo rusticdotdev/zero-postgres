@@ -217,8 +217,8 @@ async fn tokio_message_length_after_startup() -> TestResult {
     for (type_byte, length, expected) in header_cases() {
         let server = FakeServer::header_after_query(type_byte, length)?;
         let mut opts = server.opts();
-        opts.client_timeout.connect = Some(UPPER_BOUND);
-        opts.client_timeout.query = Some(UPPER_BOUND);
+        opts.client_timeout.async_startup = Some(UPPER_BOUND);
+        opts.client_timeout.async_query = Some(UPPER_BOUND);
         let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
         let started = Instant::now();
         let result = conn.query_drop("SELECT 1").await;
@@ -235,8 +235,8 @@ async fn compio_message_length_after_startup() -> TestResult {
     for (type_byte, length, expected) in header_cases() {
         let server = FakeServer::header_after_query(type_byte, length)?;
         let mut opts = server.opts();
-        opts.client_timeout.connect = Some(UPPER_BOUND);
-        opts.client_timeout.query = Some(UPPER_BOUND);
+        opts.client_timeout.async_startup = Some(UPPER_BOUND);
+        opts.client_timeout.async_query = Some(UPPER_BOUND);
         let mut conn = zero_postgres::compio::Conn::new(opts).await?;
         let started = Instant::now();
         let result = conn.query_drop("SELECT 1").await;

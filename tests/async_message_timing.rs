@@ -490,8 +490,8 @@ impl FakeServer {
             user: "u".into(),
             ..Opts::default()
         };
-        opts.client_timeout.connect = Some(UPPER_BOUND);
-        opts.client_timeout.query = Some(UPPER_BOUND);
+        opts.client_timeout.async_startup = Some(UPPER_BOUND);
+        opts.client_timeout.async_query = Some(UPPER_BOUND);
         opts
     }
 

@@ -6,13 +6,14 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use rustix::buffer::spare_capacity;
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::AsFd;
 use rustix::io::Errno;
+use rustix::net::sockopt::{Timeout, socket_timeout};
 use rustix::net::{RecvFlags, SendFlags, recv, send};
 
 use crate::buffer_set::{BufferSet, ReadBuffer, WriteBuffer};
-use crate::error::Result;
+use crate::error::{Error, Result};
 #[cfg(feature = "sync-tls")]
 use crate::tls::TlsStream;
 
@@ -62,11 +63,9 @@ impl Stream {
                 tls.handshake(buffer_set)?;
                 Ok(Stream::Tls(tls))
             }
-            Stream::Tls(_) => Err(crate::error::Error::ProtocolBug(
-                "Stream is already TLS".into(),
-            )),
+            Stream::Tls(_) => Err(Error::ProtocolBug("Stream is already TLS".into())),
             #[cfg(unix)]
-            Stream::Unix(_) => Err(crate::error::Error::ProtocolBug(
+            Stream::Unix(_) => Err(Error::ProtocolBug(
                 "Cannot upgrade Unix socket to TLS".into(),
             )),
         }
@@ -120,19 +119,19 @@ impl Stream {
 
     fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         match self {
-            Stream::Tcp(stream) => Ok(Self::write_or_read_socket(
+            Stream::Tcp(stream) => Self::write_or_read_socket(
                 stream,
                 &mut buffer_set.read_buffer,
                 &mut buffer_set.write_buffer,
-            )?),
+            ),
             #[cfg(feature = "sync-tls")]
             Stream::Tls(tls) => tls.write_or_read(buffer_set),
             #[cfg(unix)]
-            Stream::Unix(stream) => Ok(Self::write_or_read_socket(
+            Stream::Unix(stream) => Self::write_or_read_socket(
                 stream,
                 &mut buffer_set.read_buffer,
                 &mut buffer_set.write_buffer,
-            )?),
+            ),
         }
     }
 
@@ -140,7 +139,7 @@ impl Stream {
         stream: &impl AsFd,
         read_buffer: &mut ReadBuffer,
         write_buffer: &mut WriteBuffer,
-    ) -> std::io::Result<()> {
+    ) -> Result<()> {
         let has_pending_write = !write_buffer.is_empty();
         if has_pending_write {
             match send(stream, write_buffer.unsent(), SEND_FLAGS) {
@@ -150,19 +149,26 @@ impl Stream {
                 }
                 Err(Errno::INTR) => return Ok(()),
                 Err(Errno::WOULDBLOCK) => {}
-                Err(errno) => return Err(errno.into()),
+                Err(errno) => return Err(Error::Network(errno.into())),
             }
         }
         if has_pending_write || cfg!(windows) {
-            let interest = match has_pending_write {
-                true => PollFlags::IN | PollFlags::OUT,
-                false => PollFlags::IN,
+            let (interest, timeout) = match has_pending_write {
+                true => (PollFlags::IN | PollFlags::OUT, Timeout::Send),
+                false => (PollFlags::IN, Timeout::Recv),
             };
+            let timeout = socket_timeout(stream, timeout)
+                .map_err(std::io::Error::from)?
+                .map(|timeout| Timespec {
+                    tv_sec: timeout.as_secs().cast_signed(),
+                    tv_nsec: timeout.subsec_nanos().into(),
+                });
             let mut fds = [PollFd::new(stream, interest)];
-            match poll(&mut fds, None) {
+            match poll(&mut fds, timeout.as_ref()) {
+                Ok(0) => return Err(Error::Timeout),
                 Ok(_) => {}
                 Err(Errno::INTR) => return Ok(()),
-                Err(errno) => return Err(errno.into()),
+                Err(errno) => return Err(Error::Network(errno.into())),
             }
             if fds[0].revents() == PollFlags::OUT {
                 return Ok(());
@@ -174,9 +180,10 @@ impl Stream {
             RecvFlags::empty(),
         );
         match received {
-            Ok((_, 0)) => Err(ErrorKind::UnexpectedEof.into()),
+            Ok((_, 0)) => Err(Error::Network(ErrorKind::UnexpectedEof.into())),
+            Err(Errno::WOULDBLOCK) if cfg!(unix) => Err(Error::Timeout),
             Ok(_) | Err(Errno::INTR | Errno::WOULDBLOCK) => Ok(()),
-            Err(errno) => Err(errno.into()),
+            Err(errno) => Err(Error::Network(errno.into())),
         }
     }
 }

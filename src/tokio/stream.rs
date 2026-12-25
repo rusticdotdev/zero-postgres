@@ -8,11 +8,14 @@ use tokio::net::TcpStream;
 use tokio::net::UnixStream;
 
 use crate::buffer_set::{BufferSet, ReadBuffer, WriteBuffer};
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::opts::ClientTimeout;
 #[cfg(feature = "tokio-tls")]
 use crate::tls::TlsStream;
 
-pub enum Stream {
+use super::conn::socket_timeout;
+
+enum StreamInner {
     Tcp(TcpStream),
     #[cfg(feature = "tokio-tls")]
     Tls(Box<TlsStream<TcpStream>>),
@@ -20,14 +23,25 @@ pub enum Stream {
     Unix(UnixStream),
 }
 
+pub struct Stream {
+    inner: StreamInner,
+    client_timeout: ClientTimeout,
+}
+
 impl Stream {
-    pub fn tcp(stream: TcpStream) -> Self {
-        Self::Tcp(stream)
+    pub fn tcp(stream: TcpStream, client_timeout: ClientTimeout) -> Self {
+        Self {
+            inner: StreamInner::Tcp(stream),
+            client_timeout,
+        }
     }
 
     #[cfg(unix)]
-    pub fn unix(stream: UnixStream) -> Self {
-        Self::Unix(stream)
+    pub fn unix(stream: UnixStream, client_timeout: ClientTimeout) -> Self {
+        Self {
+            inner: StreamInner::Unix(stream),
+            client_timeout,
+        }
     }
 
     /// Upgrade a TCP stream to TLS.
@@ -40,22 +54,23 @@ impl Stream {
         config: std::sync::Arc<rustls::ClientConfig>,
         buffer_set: &mut BufferSet,
     ) -> Result<Self> {
-        match self {
-            Stream::Tcp(stream) => {
+        match self.inner {
+            StreamInner::Tcp(stream) => {
                 let mut tls = Box::new(TlsStream::new(
                     stream,
                     host,
                     config,
                     &mut buffer_set.ciphertext_read,
                 )?);
-                tls.handshake(buffer_set).await?;
-                Ok(Stream::Tls(tls))
+                tls.handshake(buffer_set, &self.client_timeout).await?;
+                Ok(Self {
+                    inner: StreamInner::Tls(tls),
+                    client_timeout: self.client_timeout,
+                })
             }
-            Stream::Tls(_) => Err(crate::error::Error::ProtocolBug(
-                "Stream is already TLS".into(),
-            )),
+            StreamInner::Tls(_) => Err(Error::ProtocolBug("Stream is already TLS".into())),
             #[cfg(unix)]
-            Stream::Unix(_) => Err(crate::error::Error::ProtocolBug(
+            StreamInner::Unix(_) => Err(Error::ProtocolBug(
                 "Cannot upgrade Unix socket to TLS".into(),
             )),
         }
@@ -63,11 +78,11 @@ impl Stream {
 
     #[cfg(feature = "tokio-tls")]
     pub fn tls_server_end_point(&self) -> Option<Vec<u8>> {
-        match self {
-            Stream::Tls(tls) => tls.tls_server_end_point(),
-            Stream::Tcp(_) => None,
+        match &self.inner {
+            StreamInner::Tls(tls) => tls.tls_server_end_point(),
+            StreamInner::Tcp(_) => None,
             #[cfg(unix)]
-            Stream::Unix(_) => None,
+            StreamInner::Unix(_) => None,
         }
     }
 
@@ -108,22 +123,28 @@ impl Stream {
     }
 
     async fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
-        match self {
-            Stream::Tcp(stream) => Ok(Self::write_or_read_socket(
-                stream.split(),
-                &mut buffer_set.read_buffer,
-                &mut buffer_set.write_buffer,
-            )
-            .await?),
+        match &mut self.inner {
+            StreamInner::Tcp(stream) => {
+                Self::write_or_read_socket(
+                    stream.split(),
+                    &mut buffer_set.read_buffer,
+                    &mut buffer_set.write_buffer,
+                    &self.client_timeout,
+                )
+                .await
+            }
             #[cfg(feature = "tokio-tls")]
-            Stream::Tls(tls) => tls.write_or_read(buffer_set).await,
+            StreamInner::Tls(tls) => tls.write_or_read(buffer_set, &self.client_timeout).await,
             #[cfg(unix)]
-            Stream::Unix(stream) => Ok(Self::write_or_read_socket(
-                stream.split(),
-                &mut buffer_set.read_buffer,
-                &mut buffer_set.write_buffer,
-            )
-            .await?),
+            StreamInner::Unix(stream) => {
+                Self::write_or_read_socket(
+                    stream.split(),
+                    &mut buffer_set.read_buffer,
+                    &mut buffer_set.write_buffer,
+                    &self.client_timeout,
+                )
+                .await
+            }
         }
     }
 
@@ -131,19 +152,27 @@ impl Stream {
         (mut reader, mut writer): (impl AsyncRead + Unpin, impl AsyncWrite + Unpin),
         read_buffer: &mut ReadBuffer,
         write_buffer: &mut WriteBuffer,
-    ) -> std::io::Result<()> {
+        client_timeout: &ClientTimeout,
+    ) -> Result<()> {
         let unsent = write_buffer.unsent();
-        let sent = tokio::select! {
-            biased;
-            sent = writer.write(unsent), if !unsent.is_empty() => match sent? {
-                0 => return Err(ErrorKind::WriteZero.into()),
-                sent => sent,
-            },
-            received = reader.read_buf(read_buffer.reserve_spare_capacity()) => match received? {
-                0 => return Err(ErrorKind::UnexpectedEof.into()),
-                _ => 0,
-            },
+        let socket_timeout_ms = match unsent.is_empty() {
+            true => client_timeout.socket_read_ms,
+            false => client_timeout.socket_write_ms,
         };
+        let sent = socket_timeout(socket_timeout_ms, async {
+            tokio::select! {
+                biased;
+                sent = writer.write(unsent), if !unsent.is_empty() => match sent? {
+                    0 => Err(Error::Network(ErrorKind::WriteZero.into())),
+                    sent => Ok(sent),
+                },
+                received = reader.read_buf(read_buffer.reserve_spare_capacity()) => match received? {
+                    0 => Err(Error::Network(ErrorKind::UnexpectedEof.into())),
+                    _ => Ok(0),
+                },
+            }
+        })
+        .await?;
         write_buffer.advance(sent);
         Ok(())
     }
@@ -151,19 +180,28 @@ impl Stream {
 
 #[cfg(feature = "tokio-tls")]
 impl TlsStream<TcpStream> {
-    async fn handshake(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+    async fn handshake(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        client_timeout: &ClientTimeout,
+    ) -> Result<()> {
         while self.is_handshaking() {
-            self.write_or_read(buffer_set).await?;
+            self.write_or_read(buffer_set, client_timeout).await?;
         }
         Ok(())
     }
 
-    async fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+    async fn write_or_read(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        client_timeout: &ClientTimeout,
+    ) -> Result<()> {
         self.step(buffer_set)?;
         Stream::write_or_read_socket(
             self.stream.split(),
             &mut buffer_set.ciphertext_read,
             &mut buffer_set.ciphertext_write,
+            client_timeout,
         )
         .await?;
         self.step(buffer_set)

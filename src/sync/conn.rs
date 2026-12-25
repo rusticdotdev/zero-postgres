@@ -4,10 +4,12 @@
 #[path = "conn_tests.rs"]
 mod tests;
 
-use std::net::TcpStream;
+use std::io::ErrorKind;
+use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::buffer_pool::PooledBuffer;
 use crate::buffer_set::BufferSet;
@@ -61,7 +63,9 @@ impl Conn {
         let stream = if let Some(socket_path) = &opts.socket {
             #[cfg(unix)]
             {
-                Stream::unix(UnixStream::connect(socket_path)?)
+                let unix = UnixStream::connect(socket_path)?;
+                opts.set_socket_timeouts(&unix)?;
+                Stream::unix(unix)
             }
             #[cfg(not(unix))]
             {
@@ -75,15 +79,40 @@ impl Conn {
                 return Err(Error::InvalidOpts("host is empty".into()));
             }
             let addr = format!("{}:{}", opts.host, opts.port);
-            let tcp = TcpStream::connect(&addr)?;
+            let tcp = Self::connect_tcp(&addr, opts.client_timeout.tcp_connect_ms)?;
             tcp.set_nodelay(true)?;
             opts.set_tcp_keepalive(&tcp)?;
+            opts.set_socket_timeouts(&tcp)?;
             #[cfg(windows)]
             tcp.set_nonblocking(true)?;
             Stream::tcp(tcp)
         };
 
         Self::new_with_stream(stream, opts)
+    }
+
+    fn connect_tcp(addr: &str, tcp_connect_ms: Option<u32>) -> Result<TcpStream> {
+        let mut result = Err(Error::Network(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "could not resolve to any address",
+        )));
+        for socket_addr in addr.to_socket_addrs()? {
+            result = match tcp_connect_ms {
+                None => TcpStream::connect(socket_addr),
+                Some(0) => TcpStream::connect(socket_addr),
+                Some(ms) => {
+                    TcpStream::connect_timeout(&socket_addr, Duration::from_millis(ms.into()))
+                }
+            }
+            .map_err(|error| match (error.kind(), error.raw_os_error()) {
+                (ErrorKind::TimedOut, None) => Error::Timeout,
+                _ => Error::Network(error),
+            });
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
     /// Connect using an existing stream.

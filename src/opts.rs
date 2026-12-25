@@ -67,8 +67,11 @@ impl FromStr for TlsMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientTimeout {
-    pub connect: Option<Duration>,
-    pub query: Option<Duration>,
+    pub async_startup: Option<Duration>,
+    pub async_query: Option<Duration>,
+    pub tcp_connect_ms: Option<u32>,
+    pub socket_read_ms: Option<u32>,
+    pub socket_write_ms: Option<u32>,
     pub tcp_keepalive_idle_secs: u32,
     pub tcp_keepalive_interval_secs: u32,
     pub tcp_keepalive_count: u32,
@@ -78,8 +81,11 @@ pub struct ClientTimeout {
 impl Default for ClientTimeout {
     fn default() -> Self {
         Self {
-            connect: Some(Duration::from_secs(5)),
-            query: Some(Duration::from_secs(5)),
+            async_startup: Some(Duration::from_secs(5)),
+            async_query: Some(Duration::from_secs(5)),
+            tcp_connect_ms: None,
+            socket_read_ms: None,
+            socket_write_ms: None,
             tcp_keepalive_idle_secs: 1,
             tcp_keepalive_interval_secs: 1,
             tcp_keepalive_count: 5,
@@ -245,6 +251,21 @@ impl Opts {
         socket2::SockRef::from(socket).set_tcp_keepalive(&keepalive)?;
         Ok(())
     }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn set_socket_timeouts<S>(&self, socket: &S) -> Result<(), Error>
+    where
+        for<'a> socket2::SockRef<'a>: From<&'a S>,
+    {
+        let socket = socket2::SockRef::from(socket);
+        if let Some(ms) = self.client_timeout.socket_read_ms {
+            socket.set_read_timeout(Some(Duration::from_millis(ms.into())))?;
+        }
+        if let Some(ms) = self.client_timeout.socket_write_ms {
+            socket.set_write_timeout(Some(Duration::from_millis(ms.into())))?;
+        }
+        Ok(())
+    }
 }
 
 impl Default for Opts {
@@ -345,11 +366,20 @@ impl TryFrom<&Url> for Opts {
                         Error::InvalidOpts(format!("Invalid pool_max_concurrency: {}", value))
                     })?);
                 }
-                "client_timeout.connect" => {
-                    opts.client_timeout.connect = parse_seconds(&key, &value)?;
+                "client_timeout.async_startup" => {
+                    opts.client_timeout.async_startup = parse_seconds(&key, &value)?;
                 }
-                "client_timeout.query" => {
-                    opts.client_timeout.query = parse_seconds(&key, &value)?;
+                "client_timeout.async_query" => {
+                    opts.client_timeout.async_query = parse_seconds(&key, &value)?;
+                }
+                "client_timeout.tcp_connect_ms" => {
+                    opts.client_timeout.tcp_connect_ms = parse_milliseconds(&key, &value)?;
+                }
+                "client_timeout.socket_read_ms" => {
+                    opts.client_timeout.socket_read_ms = parse_milliseconds(&key, &value)?;
+                }
+                "client_timeout.socket_write_ms" => {
+                    opts.client_timeout.socket_write_ms = parse_milliseconds(&key, &value)?;
                 }
                 "client_timeout.pool_get" => {
                     opts.client_timeout.pool_get = parse_seconds(&key, &value)?;
@@ -389,6 +419,13 @@ fn parse_seconds(key: &str, value: &str) -> Result<Option<Duration>, Error> {
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .ok_or_else(|| Error::InvalidOpts(format!("Invalid {}: {}", key, value)))?;
     Ok((!duration.is_zero()).then_some(duration))
+}
+
+fn parse_milliseconds(key: &str, value: &str) -> Result<Option<u32>, Error> {
+    value
+        .parse()
+        .map(Some)
+        .map_err(|_unhelpful_err| Error::InvalidOpts(format!("Invalid {}: {}", key, value)))
 }
 
 fn parse_positive(key: &str, value: &str) -> Result<u32, Error> {

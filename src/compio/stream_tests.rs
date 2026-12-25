@@ -8,7 +8,10 @@ const READY_FOR_QUERY: &[u8] = b"Z\x00\x00\x00\x05I";
 
 fn stream_pair() -> std::io::Result<(Stream, StdUnixStream)> {
     let (client, server) = StdUnixStream::pair()?;
-    Ok((Stream::unix(UnixStream::from_std(client)?), server))
+    Ok((
+        Stream::unix(UnixStream::from_std(client)?, ClientTimeout::default()),
+        server,
+    ))
 }
 
 async fn returned_buffer(pool: &BufferPool) -> Vec<u8> {
