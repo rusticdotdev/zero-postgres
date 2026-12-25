@@ -4,7 +4,7 @@ use std::env;
 use std::sync::Arc;
 
 use zero_postgres::r#macro::PgEnum;
-use zero_postgres::protocol::types::{Oid, oid};
+use zero_postgres::protocol::types::Oid;
 use zero_postgres::tokio::Conn;
 use zero_postgres::{Error, PgTypeKind};
 
@@ -59,7 +59,7 @@ async fn load_all_types_and_load_types() -> Result<(), Error> {
         all.get(best_mood_oid).map(|t| &t.kind),
         Some(&PgTypeKind::Domain { base: mood_oid })
     );
-    assert_eq!(all.wire_oid(best_mood_oid), oid::TEXT);
+    assert_eq!(all.root_oid(best_mood_oid), mood_oid);
     assert!(all.get(unrelated_oid).is_some());
 
     let named = conn.load_types(&["tokio_best_mood"]).await?;

@@ -131,7 +131,12 @@ impl CopyOutStateMachine {
         })
     }
 
-    pub fn set_oids(&mut self, buffer_set: &mut BufferSet, oids: &[Oid]) -> Result<()> {
+    pub fn set_oids(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        oids: &[Oid],
+        context: &ConnContext,
+    ) -> Result<()> {
         let Ok(field_count) = u16::try_from(oids.len()) else {
             return Err(Error::InvalidUsage(format!(
                 "{} OIDs exceed the protocol limit of {}",
@@ -141,11 +146,11 @@ impl CopyOutStateMachine {
         };
         buffer_set.row_description_buffer.write(|row_description| {
             write_u16(row_description, field_count);
-            for oid in oids {
+            for &oid in oids {
                 write_u8(row_description, 0);
                 write_u32(row_description, 0);
                 write_i16(row_description, 0);
-                write_bytes(row_description, oid.as_bytes());
+                write_bytes(row_description, context.registry().root_oid(oid).as_bytes());
                 write_i16(row_description, 0);
                 write_i32(row_description, -1);
                 write_u16(row_description, FormatCode::Binary as u16);

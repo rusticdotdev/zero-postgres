@@ -164,10 +164,11 @@ fn encode_header_and_elements<T: ToWireValue>(
         buf.extend_from_slice(&(axis_length as i32).to_be_bytes());
         buf.extend_from_slice(&start_index.to_be_bytes());
     }
+    let element_root_oid = context.registry().root_oid(element_oid);
     let mut has_null = false;
     for element in &array.elements {
         let element_position = buf.len();
-        element.encode(element_oid, buf, context)?;
+        element.encode(element_root_oid, buf, context)?;
         has_null |= buf
             .get(element_position..)
             .is_some_and(|encoded| encoded.starts_with(&(-1_i32).to_be_bytes()));
@@ -261,18 +262,19 @@ fn array_from_binary<'a, T: FromWireValue<'a>>(
         return Err(malformed("array is truncated"));
     }
 
+    let element_root_oid = context.registry().root_oid(element_oid);
     let mut elements = Vec::with_capacity(element_count);
     for _ in 0..element_count {
         let length = i32::from_be_bytes(take_4_bytes(&mut unread).map_err(truncated)?);
         let element = if length == -1 {
-            T::from_null(element_oid)?
+            T::from_null(element_root_oid)?
         } else {
             let (value, rest) = usize::try_from(length)
                 .ok()
                 .and_then(|length| unread.split_at_checked(length))
                 .ok_or_else(|| malformed("array element is truncated"))?;
             unread = rest;
-            T::from_binary(element_oid, value, context)?
+            T::from_binary(element_root_oid, value, context)?
         };
         elements.push(element);
     }
@@ -430,8 +432,9 @@ fn array_from_text<'a, 'text, T: FromWireValue<'a>>(
     decode_element: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
 ) -> Result<PgArray<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<PgArray<T>>(oid, message);
-    let element_oid = element_oid_of_array(oid)
+    let element_root_oid = element_oid_of_array(oid)
         .or_else(|| element_oid_of_registered_array(oid, context))
+        .map(|element_oid| context.registry().root_oid(element_oid))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<PgArray<T>>(oid))?;
     let mut unread = text;
     let bounds = if unread.starts_with(b"[") {
@@ -470,7 +473,7 @@ fn array_from_text<'a, 'text, T: FromWireValue<'a>>(
             loop {
                 elements.push(take_element_from_text(
                     oid,
-                    element_oid,
+                    element_root_oid,
                     &mut unread,
                     &mut unescaped,
                     &mut length_from_next_special,

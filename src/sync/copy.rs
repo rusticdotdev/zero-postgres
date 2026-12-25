@@ -22,7 +22,8 @@ impl<'conn> CopyOut<'conn> {
     }
 
     pub fn set_oids(&mut self, oids: &[Oid]) -> Result<()> {
-        self.state_machine.set_oids(&mut self.conn.buffer_set, oids)
+        self.state_machine
+            .set_oids(&mut self.conn.buffer_set, oids, &self.conn.context)
     }
 
     pub fn read_row_bytes(&mut self) -> Result<Option<&[u8]>> {

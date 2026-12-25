@@ -36,7 +36,7 @@ fn empty_has_no_types() {
     assert!(TypeRegistry::default().get(oid::TEXT).is_none());
     assert!(TypeRegistry::default().get(Oid::new(20084)).is_none());
     assert_eq!(
-        TypeRegistry::default().wire_oid(Oid::new(20084)),
+        TypeRegistry::default().root_oid(Oid::new(20084)),
         Oid::new(20084)
     );
 }
@@ -70,7 +70,6 @@ fn collect_keeps_the_last_of_the_same_oid() {
     let kept = types.get(Oid::new(20084)).unwrap();
     assert_eq!(kept.name, "new");
     assert_eq!(kept.kind, PgTypeKind::Enum);
-    assert_eq!(types.wire_oid(Oid::new(20084)), oid::TEXT);
     assert_eq!(types.get(Oid::new(20090)).unwrap().name, "other");
 }
 
@@ -86,7 +85,7 @@ fn is_named_compares_the_name_without_schema() {
 }
 
 #[test]
-fn wire_oid_follows_domains_and_same_wire_format() {
+fn root_oid_follows_domains_only() {
     let types: TypeRegistry = [
         pg_type(Oid::new(20084), "citext", PgTypeKind::Base, Some(oid::TEXT)),
         pg_type(
@@ -125,39 +124,15 @@ fn wire_oid_follows_domains_and_same_wire_format() {
     .into_iter()
     .collect();
 
-    assert_eq!(types.wire_oid(Oid::new(20084)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20085)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20086)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20087)), oid::INT4);
-    assert_eq!(types.wire_oid(Oid::new(20088)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20089)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20090)), Oid::new(20090));
-    assert_eq!(types.wire_oid(Oid::new(29999)), Oid::new(29999));
-    assert_eq!(types.wire_oid(oid::INT8), oid::INT8);
-}
-
-#[test]
-fn wire_oid_of_a_cycle_is_unchanged() {
-    let types: TypeRegistry = [
-        pg_type(
-            Oid::new(20084),
-            "a",
-            PgTypeKind::Base,
-            Some(Oid::new(20085)),
-        ),
-        pg_type(
-            Oid::new(20085),
-            "b",
-            PgTypeKind::Base,
-            Some(Oid::new(20084)),
-        ),
-        pg_type(Oid::new(20086), "c", PgTypeKind::Enum, None),
-    ]
-    .into_iter()
-    .collect();
-
-    assert_eq!(types.wire_oid(Oid::new(20084)), Oid::new(20084));
-    assert_eq!(types.wire_oid(Oid::new(20085)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20084)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20085)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20086)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20087)), oid::INT4);
+    assert_eq!(types.root_oid(Oid::new(20088)), Oid::new(20088));
+    assert_eq!(types.root_oid(Oid::new(20089)), Oid::new(20088));
+    assert_eq!(types.root_oid(Oid::new(20090)), Oid::new(20090));
+    assert_eq!(types.root_oid(Oid::new(29999)), Oid::new(29999));
+    assert_eq!(types.root_oid(oid::INT8), oid::INT8);
 }
 
 #[test]
@@ -242,7 +217,7 @@ fn from_catalog_rows_maps_kinds() {
         types.get(Oid::new(20092)).unwrap().same_wire_format_as,
         None
     );
-    assert_eq!(types.wire_oid(Oid::new(20092)), oid::TEXT);
+    assert_eq!(types.root_oid(Oid::new(20092)), Oid::new(20090));
     assert_eq!(
         types.get(Oid::new(20093)).unwrap().kind,
         PgTypeKind::Composite { fields: Vec::new() }
@@ -311,8 +286,7 @@ fn collect_keeps_the_last_of_many_with_the_same_oid() {
     let kept = types.get(Oid::new(20084)).unwrap();
     assert_eq!(kept.name, "third");
     assert_eq!(kept.kind, PgTypeKind::Enum);
-    assert_eq!(types.wire_oid(Oid::new(20084)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20091)), oid::TEXT);
+    assert_eq!(types.root_oid(Oid::new(20091)), Oid::new(20084));
     assert_eq!(types.oid_by_name("first"), None);
     assert_eq!(types.oid_by_name("second"), None);
     assert_eq!(types.oid_by_name("third"), Some(Oid::new(20084)));
@@ -347,8 +321,8 @@ fn collect_accepts_the_extreme_oids() {
 
     assert_eq!(types.get(Oid::new(0)).unwrap().name, "zero");
     assert_eq!(types.get(Oid::new(u32::MAX)).unwrap().name, "highest");
-    assert_eq!(types.wire_oid(Oid::new(u32::MAX)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(0)), Oid::new(0));
+    assert_eq!(types.root_oid(Oid::new(u32::MAX)), Oid::new(u32::MAX));
+    assert_eq!(types.root_oid(Oid::new(0)), Oid::new(0));
     assert!(types.get(Oid::new(1)).is_none());
     assert!(types.get(Oid::new(u32::MAX - 1)).is_none());
 }
@@ -435,7 +409,7 @@ fn oid_by_name_of_a_name_shared_by_many_is_none() {
 }
 
 #[test]
-fn wire_oid_of_other_kinds_is_unchanged() {
+fn root_oid_of_other_kinds_is_unchanged() {
     let types: TypeRegistry = [
         pg_type(
             Oid::new(20084),
@@ -490,16 +464,16 @@ fn wire_oid_of_other_kinds_is_unchanged() {
     .into_iter()
     .collect();
 
-    assert_eq!(types.wire_oid(Oid::new(20084)), Oid::new(20084));
-    assert_eq!(types.wire_oid(Oid::new(20085)), Oid::new(20085));
-    assert_eq!(types.wire_oid(Oid::new(20086)), Oid::new(20086));
-    assert_eq!(types.wire_oid(Oid::new(20087)), Oid::new(20087));
-    assert_eq!(types.wire_oid(Oid::new(20088)), Oid::new(20084));
-    assert_eq!(types.wire_oid(Oid::new(20089)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20084)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20085)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20086)), Oid::new(20086));
+    assert_eq!(types.root_oid(Oid::new(20087)), Oid::new(20087));
+    assert_eq!(types.root_oid(Oid::new(20088)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20089)), Oid::new(20085));
 }
 
 #[test]
-fn wire_oid_of_a_domain_over_an_unregistered_type_is_the_base() {
+fn root_oid_of_a_domain_over_an_unregistered_type_is_the_base() {
     let types: TypeRegistry = [
         pg_type(
             Oid::new(20084),
@@ -530,58 +504,13 @@ fn wire_oid_of_a_domain_over_an_unregistered_type_is_the_base() {
     .into_iter()
     .collect();
 
-    assert_eq!(types.wire_oid(Oid::new(20084)), Oid::new(29999));
-    assert_eq!(types.wire_oid(Oid::new(20086)), Oid::new(20085));
-    assert_eq!(types.wire_oid(Oid::new(20087)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20084)), Oid::new(29999));
+    assert_eq!(types.root_oid(Oid::new(20086)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20087)), Oid::new(20085));
 }
 
 #[test]
-fn wire_oid_prefers_the_domain_base_then_the_same_wire_format() {
-    let types: TypeRegistry = [
-        pg_type(
-            Oid::new(20084),
-            "positive",
-            PgTypeKind::Domain { base: oid::INT4 },
-            Some(oid::TEXT),
-        ),
-        pg_type(
-            Oid::new(20085),
-            "label",
-            PgTypeKind::Enum,
-            Some(oid::VARCHAR),
-        ),
-        pg_type(Oid::new(20086), "mood", PgTypeKind::Enum, None),
-        pg_type(
-            Oid::new(20087),
-            "mood_like",
-            PgTypeKind::Base,
-            Some(Oid::new(20086)),
-        ),
-        pg_type(
-            Oid::new(20088),
-            "positive_like",
-            PgTypeKind::Base,
-            Some(Oid::new(20084)),
-        ),
-        pg_type(
-            Oid::new(20089),
-            "absent_like",
-            PgTypeKind::Base,
-            Some(Oid::new(29999)),
-        ),
-    ]
-    .into_iter()
-    .collect();
-
-    assert_eq!(types.wire_oid(Oid::new(20084)), oid::INT4);
-    assert_eq!(types.wire_oid(Oid::new(20085)), oid::VARCHAR);
-    assert_eq!(types.wire_oid(Oid::new(20087)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20088)), oid::INT4);
-    assert_eq!(types.wire_oid(Oid::new(20089)), Oid::new(29999));
-}
-
-#[test]
-fn wire_oid_follows_a_chain_through_every_type() {
+fn root_oid_follows_a_chain_through_every_type() {
     let domains_over_int4: TypeRegistry = [
         pg_type(
             Oid::new(20084),
@@ -617,7 +546,7 @@ fn wire_oid_follows_a_chain_through_every_type() {
     .into_iter()
     .collect();
     for oid in (20084..=20087).map(Oid::new) {
-        assert_eq!(domains_over_int4.wire_oid(oid), oid::INT4);
+        assert_eq!(domains_over_int4.root_oid(oid), oid::INT4);
     }
 
     let domains_over_enum: TypeRegistry = [
@@ -650,7 +579,7 @@ fn wire_oid_follows_a_chain_through_every_type() {
     .into_iter()
     .collect();
     for oid in (20084..=20087).map(Oid::new) {
-        assert_eq!(domains_over_enum.wire_oid(oid), oid::TEXT);
+        assert_eq!(domains_over_enum.root_oid(oid), Oid::new(20084));
     }
 
     let one_domain: TypeRegistry = [pg_type(
@@ -661,11 +590,11 @@ fn wire_oid_follows_a_chain_through_every_type() {
     )]
     .into_iter()
     .collect();
-    assert_eq!(one_domain.wire_oid(Oid::new(20084)), oid::INT4);
+    assert_eq!(one_domain.root_oid(Oid::new(20084)), oid::INT4);
 }
 
 #[test]
-fn wire_oid_of_a_type_leading_into_a_cycle_is_unchanged() {
+fn root_oid_of_a_type_leading_into_a_cycle_is_unchanged() {
     let types: TypeRegistry = [
         pg_type(
             Oid::new(20084),
@@ -715,12 +644,12 @@ fn wire_oid_of_a_type_leading_into_a_cycle_is_unchanged() {
     .into_iter()
     .collect();
 
-    assert_eq!(types.wire_oid(Oid::new(20084)), Oid::new(20084));
-    assert_eq!(types.wire_oid(Oid::new(20085)), Oid::new(20085));
-    assert_eq!(types.wire_oid(Oid::new(20086)), Oid::new(20086));
-    assert_eq!(types.wire_oid(Oid::new(20087)), Oid::new(20087));
-    assert_eq!(types.wire_oid(Oid::new(20088)), Oid::new(20088));
-    assert_eq!(types.wire_oid(Oid::new(20089)), oid::INT4);
+    assert_eq!(types.root_oid(Oid::new(20084)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20085)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20086)), Oid::new(20086));
+    assert_eq!(types.root_oid(Oid::new(20087)), Oid::new(20087));
+    assert_eq!(types.root_oid(Oid::new(20088)), Oid::new(20088));
+    assert_eq!(types.root_oid(Oid::new(20089)), oid::INT4);
 }
 
 #[test]
@@ -757,7 +686,7 @@ fn from_catalog_rows_maps_other_typtypes_to_base() {
         let pg_type = types.get(oid).unwrap();
         assert_eq!(pg_type.kind, PgTypeKind::Base, "{oid}");
         assert_eq!(pg_type.same_wire_format_as, None, "{oid}");
-        assert_eq!(types.wire_oid(oid), oid);
+        assert_eq!(types.root_oid(oid), oid);
     }
 }
 
@@ -840,9 +769,9 @@ fn from_catalog_rows_keeps_same_wire_format_for_base_only() {
         types.get(Oid::new(20091)).unwrap().same_wire_format_as,
         Some(oid::TEXT)
     );
-    assert_eq!(types.wire_oid(Oid::new(20084)), oid::TEXT);
-    assert_eq!(types.wire_oid(Oid::new(20085)), Oid::new(20085));
-    assert_eq!(types.wire_oid(Oid::new(20089)), oid::TEXT);
+    assert_eq!(types.root_oid(Oid::new(20084)), Oid::new(20084));
+    assert_eq!(types.root_oid(Oid::new(20085)), Oid::new(20085));
+    assert_eq!(types.root_oid(Oid::new(20089)), Oid::new(20090));
 }
 
 #[test]
@@ -933,7 +862,7 @@ fn from_catalog_rows_error_names_the_range_oid() {
 }
 
 #[test]
-fn from_catalog_sorts_and_resolves_wire_oids() {
+fn from_catalog_sorts_and_resolves_root_oids() {
     let mut email = catalog_row(Oid::new(20086), "email", b'd', b'S');
     email.typbasetype = Oid::new(20084);
     let mut citext = catalog_row(Oid::new(20084), "citext", b'b', b'S');
@@ -942,7 +871,7 @@ fn from_catalog_sorts_and_resolves_wire_oids() {
 
     let types = TypeRegistry::from_catalog(vec![email, citext, mood]).unwrap();
 
-    assert_eq!(types.wire_oid(Oid::new(20086)), oid::TEXT);
+    assert_eq!(types.root_oid(Oid::new(20086)), Oid::new(20084));
     assert_eq!(types.oid_by_name("mood"), Some(Oid::new(20085)));
     assert_eq!(types.get(Oid::new(20084)).unwrap().name, "citext");
     assert!(

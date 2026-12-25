@@ -244,7 +244,7 @@ fn encode_parameter<T: ToWireValue + ?Sized>(
     context: &ConnContext,
 ) -> Result<(), ParamsEncodeError> {
     value
-        .encode(target_oid, buf, context)
+        .encode(context.registry().root_oid(target_oid), buf, context)
         .map_err(|source| ParamsEncodeError::Parameter { index, source })
 }
 

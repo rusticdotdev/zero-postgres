@@ -6,12 +6,22 @@ mod tests;
 
 use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
+use crate::type_registry::{PgTypeKind, TypeRegistry};
 
 use super::numeric_util::encode_numeric_text;
 use super::{ConnContext, FromWireValue, ToWireValue};
 
 const JSONB_VERSION: u8 = 1;
 const JSONPATH_VERSION: u8 = 1;
+
+fn same_wire_format_oid(oid: Oid, registry: &TypeRegistry) -> Option<Oid> {
+    let pg_type = registry.get(oid)?;
+    match (&pg_type.kind, pg_type.same_wire_format_as) {
+        (_, Some(same_oid)) => registry.get(same_oid).is_none().then_some(same_oid),
+        (PgTypeKind::Enum, None) => Some(oid::TEXT),
+        (_, None) => None,
+    }
+}
 
 #[cold]
 #[inline(never)]
@@ -20,11 +30,10 @@ fn from_binary_for_non_builtin_oid<'a, T: FromWireValue<'a>>(
     bytes: &'a [u8],
     context: &ConnContext,
 ) -> Result<T, ValueDecodeError> {
-    let wire_oid = context.registry().wire_oid(oid);
-    if wire_oid == oid {
-        return Err(ValueDecodeError::type_mismatch::<T>(oid));
+    match same_wire_format_oid(oid, context.registry()) {
+        Some(same_oid) => T::from_binary(same_oid, bytes, context),
+        None => Err(ValueDecodeError::type_mismatch::<T>(oid)),
     }
-    T::from_binary(wire_oid, bytes, context)
 }
 
 #[cold]
@@ -35,11 +44,10 @@ fn encode_for_non_builtin_oid(
     buf: &mut Vec<u8>,
     context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
-    let wire_oid = context.registry().wire_oid(target_oid);
-    if wire_oid == target_oid {
-        return Err(ValueEncodeError::type_mismatch::<str>(target_oid));
+    match same_wire_format_oid(target_oid, context.registry()) {
+        Some(same_oid) => text.encode(same_oid, buf, context),
+        None => Err(ValueEncodeError::type_mismatch::<str>(target_oid)),
     }
-    text.encode(wire_oid, buf, context)
 }
 
 impl<'a> FromWireValue<'a> for &'a str {

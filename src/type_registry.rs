@@ -2,6 +2,7 @@
 #[path = "type_registry_tests.rs"]
 mod tests;
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use zerocopy::IntoBytes;
@@ -11,6 +12,8 @@ use crate::conversion::{FromRow, PgArray, ToWireValue};
 use crate::error::{Error, RowDecodeError, ValueEncodeError};
 use crate::protocol::backend::query::{DataRow, FieldDescription};
 use crate::protocol::types::{Oid, oid};
+
+const FIRST_GENBKI_OBJECT_ID: Oid = Oid::new(10000);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgType {
@@ -32,41 +35,16 @@ pub enum PgTypeKind {
     Composite { fields: Vec<(String, Oid)> },
 }
 
-#[derive(Debug, Clone, Copy)]
-struct WireOid {
-    oid: Oid,
-    wire_oid: Oid,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct TypeRegistry {
-    wire_oids: Vec<WireOid>,
-    indices_sorted_by_name: Vec<u32>,
     types: Vec<PgType>,
+    indices_by_oid: HashMap<Oid, u32>,
+    root_oids: HashMap<Oid, Oid>,
+    indices_sorted_by_name: Vec<u32>,
 }
 
 pub(crate) static EMPTY_TYPE_REGISTRY: LazyLock<Arc<TypeRegistry>> =
     LazyLock::new(|| Arc::new(TypeRegistry::default()));
-
-fn wire_oid_in_sorted_types(types: &[PgType], oid: Oid) -> Oid {
-    let mut wire_oid = oid;
-    for _ in 0..=types.len() {
-        let pg_type = types
-            .binary_search_by_key(&wire_oid, |existing| existing.oid)
-            .ok()
-            .and_then(|index| types.get(index));
-        let Some(pg_type) = pg_type else {
-            return wire_oid;
-        };
-        wire_oid = match (&pg_type.kind, pg_type.same_wire_format_as) {
-            (PgTypeKind::Domain { base }, _) => *base,
-            (_, Some(same_wire_format_as)) => same_wire_format_as,
-            (PgTypeKind::Enum, None) => return oid::TEXT,
-            (_, None) => return wire_oid,
-        };
-    }
-    oid
-}
 
 impl FromIterator<PgType> for TypeRegistry {
     fn from_iter<I: IntoIterator<Item = PgType>>(iter: I) -> Self {
@@ -81,12 +59,10 @@ impl FromIterator<PgType> for TypeRegistry {
             }
             same_oid
         });
-        let wire_oids = types
+        let indices_by_oid = types
             .iter()
-            .map(|pg_type| WireOid {
-                oid: pg_type.oid,
-                wire_oid: wire_oid_in_sorted_types(&types, pg_type.oid),
-            })
+            .zip(0..)
+            .map(|(pg_type, index)| (pg_type.oid, index))
             .collect();
         let mut indices_sorted_by_name: Vec<u32> = (0..types.len() as u32).collect();
         indices_sorted_by_name.sort_unstable_by_key(|&index| {
@@ -94,11 +70,19 @@ impl FromIterator<PgType> for TypeRegistry {
                 .get(index as usize)
                 .map(|pg_type| pg_type.name.as_str())
         });
-        Self {
-            wire_oids,
-            indices_sorted_by_name,
+        let mut registry = Self {
             types,
-        }
+            indices_by_oid,
+            root_oids: HashMap::new(),
+            indices_sorted_by_name,
+        };
+        registry.root_oids = registry
+            .types
+            .iter()
+            .filter(|pg_type| matches!(pg_type.kind, PgTypeKind::Domain { .. }))
+            .map(|pg_type| (pg_type.oid, registry.find_root_oid(pg_type.oid)))
+            .collect();
+        registry
     }
 }
 
@@ -146,14 +130,20 @@ ORDER BY t.oid"
 }
 
 impl TypeRegistry {
-    fn index_of(&self, oid: Oid) -> Option<usize> {
-        self.wire_oids
-            .binary_search_by_key(&oid, |existing| existing.oid)
-            .ok()
+    fn find_root_oid(&self, oid: Oid) -> Oid {
+        let mut root_oid = oid;
+        for _ in 0..=self.types.len() {
+            match self.get(root_oid).map(|pg_type| &pg_type.kind) {
+                Some(PgTypeKind::Domain { base }) => root_oid = *base,
+                _ => return root_oid,
+            }
+        }
+        oid
     }
 
     pub fn get(&self, oid: Oid) -> Option<&PgType> {
-        self.types.get(self.index_of(oid)?)
+        let index = *self.indices_by_oid.get(&oid)?;
+        self.types.get(index as usize)
     }
 
     pub fn oid_by_name(&self, name: &str) -> Option<Oid> {
@@ -178,10 +168,11 @@ impl TypeRegistry {
         self.get(oid).is_some_and(|pg_type| pg_type.name == name)
     }
 
-    pub fn wire_oid(&self, oid: Oid) -> Oid {
-        self.index_of(oid)
-            .and_then(|index| self.wire_oids.get(index))
-            .map_or(oid, |existing| existing.wire_oid)
+    pub fn root_oid(&self, oid: Oid) -> Oid {
+        if oid < FIRST_GENBKI_OBJECT_ID {
+            return oid;
+        }
+        self.root_oids.get(&oid).copied().unwrap_or(oid)
     }
 
     pub(crate) const LOAD_ALL_SQL: &'static str = load_sql!("", "pg_catalog.pg_type t");

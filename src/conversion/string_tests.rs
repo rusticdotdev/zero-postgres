@@ -268,7 +268,8 @@ fn custom_context() -> ConnContext {
 #[test]
 fn registered_text_like_types_decode() {
     let context = custom_context();
-    for oid in [MOOD, EMAIL, CITEXT] {
+    let jsonb_oid = context.registry().root_oid(JSONB_DOMAIN);
+    for oid in [MOOD, EMAIL, CITEXT].map(|oid| context.registry().root_oid(oid)) {
         assert_eq!(
             String::from_binary(oid, b"happy", &context).unwrap(),
             "happy"
@@ -280,11 +281,11 @@ fn registered_text_like_types_decode() {
         assert_eq!(String::from_text(oid, b"happy", &context).unwrap(), "happy");
     }
     assert_eq!(
-        String::from_binary(JSONB_DOMAIN, b"\x01{}", &context).unwrap(),
+        String::from_binary(jsonb_oid, b"\x01{}", &context).unwrap(),
         "{}"
     );
     assert_eq!(
-        <&str>::from_binary(JSONB_DOMAIN, b"\x01{}", &context).unwrap(),
+        <&str>::from_binary(jsonb_oid, b"\x01{}", &context).unwrap(),
         "{}"
     );
 }
@@ -292,7 +293,8 @@ fn registered_text_like_types_decode() {
 #[test]
 fn registered_text_like_types_encode() {
     let context = custom_context();
-    for oid in [MOOD, EMAIL, CITEXT] {
+    let jsonb_oid = context.registry().root_oid(JSONB_DOMAIN);
+    for oid in [MOOD, EMAIL, CITEXT].map(|oid| context.registry().root_oid(oid)) {
         let mut buf = Vec::new();
         "ok".encode(oid, &mut buf, &context).unwrap();
         assert_eq!(buf, [0, 0, 0, 2, b'o', b'k']);
@@ -302,7 +304,7 @@ fn registered_text_like_types_encode() {
         assert_eq!(buf, [0, 0, 0, 2, b'o', b'k']);
     }
     let mut buf = Vec::new();
-    "{}".encode(JSONB_DOMAIN, &mut buf, &context).unwrap();
+    "{}".encode(jsonb_oid, &mut buf, &context).unwrap();
     assert_eq!(buf, [0, 0, 0, 3, 1, b'{', b'}']);
 }
 
@@ -578,7 +580,8 @@ fn nested_context() -> ConnContext {
 #[test]
 fn registered_domain_chain_decodes_and_encodes() {
     let context = nested_context();
-    for oid in [SHORT_NAME, NICKNAME, BEST_MOOD] {
+    let jsonpath_oid = context.registry().root_oid(PATH_DOMAIN);
+    for oid in [SHORT_NAME, NICKNAME, BEST_MOOD].map(|oid| context.registry().root_oid(oid)) {
         assert_eq!(String::from_binary(oid, b"", &context).unwrap(), "");
         assert_eq!(<&str>::from_binary(oid, b"bob ", &context).unwrap(), "bob ");
         <&str>::from_binary(oid, &[0xff], &context).unwrap_err();
@@ -590,25 +593,28 @@ fn registered_domain_chain_decodes_and_encodes() {
     }
 
     assert_eq!(
-        String::from_binary(PATH_DOMAIN, b"\x01$.a", &context).unwrap(),
+        String::from_binary(jsonpath_oid, b"\x01$.a", &context).unwrap(),
         "$.a"
     );
     let mut buf = Vec::new();
-    "$.a".encode(PATH_DOMAIN, &mut buf, &context).unwrap();
+    "$.a".encode(jsonpath_oid, &mut buf, &context).unwrap();
     assert_eq!(buf, [0, 0, 0, 4, 1, b'$', b'.', b'a']);
 }
 
 #[test]
 fn registered_domain_keeps_the_rules_of_its_base() {
     let context = custom_context();
-    String::from_binary(JSONB_DOMAIN, b"", &context).unwrap_err();
-    <&str>::from_binary(JSONB_DOMAIN, b"{}", &context).unwrap_err();
-    String::from_binary(JSONB_DOMAIN, b"\x02{}", &context).unwrap_err();
+    let jsonb_oid = context.registry().root_oid(JSONB_DOMAIN);
+    String::from_binary(jsonb_oid, b"", &context).unwrap_err();
+    <&str>::from_binary(jsonb_oid, b"{}", &context).unwrap_err();
+    String::from_binary(jsonb_oid, b"\x02{}", &context).unwrap_err();
 
     let nested = nested_context();
-    <&str>::from_binary(PATH_DOMAIN, b"$.a", &nested).unwrap_err();
-    String::from_binary(PRICE, b"12.50", &nested).unwrap_err();
-    <&str>::from_binary(PRICE, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 12], &nested).unwrap_err();
+    let jsonpath_oid = nested.registry().root_oid(PATH_DOMAIN);
+    let numeric_oid = nested.registry().root_oid(PRICE);
+    <&str>::from_binary(jsonpath_oid, b"$.a", &nested).unwrap_err();
+    String::from_binary(numeric_oid, b"12.50", &nested).unwrap_err();
+    <&str>::from_binary(numeric_oid, &[0, 1, 0, 0, 0, 0, 0, 0, 0, 12], &nested).unwrap_err();
 }
 
 #[test]
@@ -631,5 +637,24 @@ fn registered_types_without_a_text_wire_format_are_rejected() {
             "{error:?}"
         );
         assert_eq!(buf, b"xy");
+    }
+}
+
+#[test]
+fn same_wire_format_cycle_is_rejected() {
+    let registry: TypeRegistry = [(MOOD, CITEXT), (CITEXT, MOOD), (HSTORE, HSTORE)]
+        .into_iter()
+        .map(|(oid, same_oid)| crate::type_registry::PgType {
+            oid,
+            schema: "public".into(),
+            name: "cycle".into(),
+            kind: PgTypeKind::Base,
+            same_wire_format_as: Some(same_oid),
+        })
+        .collect();
+    let context = ConnContext::new(Arc::new(registry), ReportedParameters::default());
+    for oid in [MOOD, CITEXT, HSTORE] {
+        String::from_binary(oid, b"happy", &context).unwrap_err();
+        "happy".encode(oid, &mut Vec::new(), &context).unwrap_err();
     }
 }

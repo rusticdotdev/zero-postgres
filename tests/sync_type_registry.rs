@@ -101,14 +101,14 @@ fn load_maps_each_kind() -> Result<(), Error> {
     let mood = type_in_schema(&registry, schema, "mood", mood_oid)?;
     assert_eq!(mood.kind, PgTypeKind::Enum);
     assert_eq!(mood.same_wire_format_as, None);
-    assert_eq!(registry.wire_oid(mood_oid), oid::TEXT);
+    assert_eq!(registry.root_oid(mood_oid), mood_oid);
 
     let mood_array_oid = oid_of(&mut conn, "mood[]")?;
     assert_eq!(
         type_in_schema(&registry, schema, "_mood", mood_array_oid)?.kind,
         PgTypeKind::Array { element: mood_oid }
     );
-    assert_eq!(registry.wire_oid(mood_array_oid), mood_array_oid);
+    assert_eq!(registry.root_oid(mood_array_oid), mood_array_oid);
 
     let email_oid = oid_of(&mut conn, "email")?;
     assert_eq!(
@@ -120,13 +120,13 @@ fn load_maps_each_kind() -> Result<(), Error> {
         type_in_schema(&registry, schema, "work_email", work_email_oid)?.kind,
         PgTypeKind::Domain { base: email_oid }
     );
-    assert_eq!(registry.wire_oid(work_email_oid), oid::TEXT);
+    assert_eq!(registry.root_oid(work_email_oid), oid::TEXT);
     let best_mood_oid = oid_of(&mut conn, "best_mood")?;
     assert_eq!(
         type_in_schema(&registry, schema, "best_mood", best_mood_oid)?.kind,
         PgTypeKind::Domain { base: mood_oid }
     );
-    assert_eq!(registry.wire_oid(best_mood_oid), oid::TEXT);
+    assert_eq!(registry.root_oid(best_mood_oid), mood_oid);
     let moods_oid = oid_of(&mut conn, "moods")?;
     assert_eq!(
         type_in_schema(&registry, schema, "moods", moods_oid)?.kind,
@@ -134,7 +134,7 @@ fn load_maps_each_kind() -> Result<(), Error> {
             base: mood_array_oid
         }
     );
-    assert_eq!(registry.wire_oid(moods_oid), mood_array_oid);
+    assert_eq!(registry.root_oid(moods_oid), mood_array_oid);
 
     let floatrange_oid = oid_of(&mut conn, "floatrange")?;
     assert_eq!(
@@ -263,8 +263,8 @@ fn load_types_follows_references_of_the_named_types() -> Result<(), Error> {
             assert_eq!(registry.get(oid), expected, "{names:?} oid {oid}");
             if expected.is_some() {
                 assert_eq!(
-                    registry.wire_oid(oid),
-                    all.wire_oid(oid),
+                    registry.root_oid(oid),
+                    all.root_oid(oid),
                     "{names:?} oid {oid}"
                 );
             }
@@ -310,7 +310,7 @@ fn load_types_follows_references_of_the_named_types() -> Result<(), Error> {
     )?;
 
     let registry = conn.load_types(&["named_best_mood"])?;
-    assert_eq!(registry.wire_oid(best_mood_oid), oid::TEXT);
+    assert_eq!(registry.root_oid(best_mood_oid), mood_oid);
     assert_eq!(
         type_in_schema(&registry, schema, "named_best_mood", best_mood_oid)?.kind,
         PgTypeKind::Domain { base: mood_oid }
@@ -481,6 +481,67 @@ fn domain_columns_decode_as_their_base_type() -> Result<(), Error> {
 }
 
 #[test]
+fn domains_inside_parameters_arrays_and_ranges_use_their_root_type() -> Result<(), Error> {
+    let schema = "zero_postgres_registry_domain_root";
+    let mut conn = conn_in_new_schema(schema)?;
+    conn.query_drop("CREATE DOMAIN positive AS int4 CHECK (VALUE > 0)")?;
+    conn.query_drop("CREATE DOMAIN small_positive AS positive CHECK (VALUE < 100)")?;
+    conn.query_drop("CREATE DOMAIN span AS int4range")?;
+    conn.query_drop("CREATE DOMAIN numbers AS int4[]")?;
+    conn.query_drop("CREATE TYPE element_mood AS ENUM ('sad', 'ok', 'happy')")?;
+    conn.query_drop("CREATE DOMAIN best_mood AS element_mood")?;
+    conn.query_drop("CREATE TYPE positiverange AS RANGE (subtype = positive)")?;
+    load_and_set_type_registry(&mut conn)?;
+    let array = PgArray::new(&[2], &[1], vec![Some(7), None])?;
+    let range = PgRange::NonEmpty {
+        lower: Bound::Included(1),
+        upper: Bound::Excluded(3),
+    };
+
+    let stmt = conn.prepare("SELECT $1::small_positive, $2::span, $3::numbers, $4::best_mood")?;
+    let row: Option<(i32, PgRange<i32>, PgArray<Option<i32>>, ElementMood)> =
+        conn.exec_first(&stmt, (7, 1..3, &array, ElementMood::Happy))?;
+    assert_eq!(row, Some((7, range, array.clone(), ElementMood::Happy)));
+    let rejected = conn.exec_drop(&stmt, (100, 1..3, &array, ElementMood::Happy));
+    assert!(matches!(rejected, Err(Error::Server(_))), "{rejected:?}");
+
+    let stmt = conn.prepare("SELECT $1::small_positive[], $2::positiverange, $3::best_mood[]")?;
+    let moods = PgArray::new(&[1], &[1], vec![ElementMood::Sad])?;
+    let row: Option<(PgArray<Option<i32>>, PgRange<i32>, PgArray<ElementMood>)> =
+        conn.exec_first(&stmt, (&array, 1..3, &moods))?;
+    assert_eq!(row, Some((array.clone(), range, moods)));
+
+    let rows: Vec<(PgArray<Option<i32>>, PgRange<i32>)> =
+        conn.query_collect("SELECT '{7,NULL}'::small_positive[], '[1,3)'::positiverange")?;
+    assert_eq!(rows, [(array, range)]);
+    Ok(())
+}
+
+#[test]
+fn copy_out_decodes_domain_oids_as_their_root_type() -> Result<(), Error> {
+    let schema = "zero_postgres_registry_domain_copy";
+    let mut conn = conn_in_new_schema(schema)?;
+    conn.query_drop("CREATE DOMAIN positive AS int4")?;
+    conn.query_drop("CREATE DOMAIN email AS text")?;
+    load_and_set_type_registry(&mut conn)?;
+    let oids = [oid_of(&mut conn, "positive")?, oid_of(&mut conn, "email")?];
+
+    let mut rows: Vec<(i32, String)> = Vec::new();
+    conn.copy_out(
+        "COPY (SELECT 7::positive, 'a@b.c'::email) TO STDOUT (FORMAT binary)",
+        |copy| {
+            copy.set_oids(&oids)?;
+            while let Some(row) = copy.read_row()? {
+                rows.push(row);
+            }
+            Ok::<_, Error>(())
+        },
+    )?;
+    assert_eq!(rows, [(7, "a@b.c".to_owned())]);
+    Ok(())
+}
+
+#[test]
 fn text_like_extension_type_round_trip() -> Result<(), Error> {
     let schema = "zero_postgres_registry_citext";
     let mut conn = conn_in_new_schema(schema)?;
@@ -502,8 +563,11 @@ fn text_like_extension_type_round_trip() -> Result<(), Error> {
     assert_eq!(citext.name, "citext");
     assert_eq!(citext.kind, PgTypeKind::Base);
     assert_eq!(citext.same_wire_format_as, Some(oid::TEXT));
-    assert_eq!(registry.wire_oid(citext_oid), oid::TEXT);
-    assert_eq!(registry.wire_oid(oid_of(&mut conn, "nickname")?), oid::TEXT);
+    assert_eq!(registry.root_oid(citext_oid), citext_oid);
+    assert_eq!(
+        registry.root_oid(oid_of(&mut conn, "nickname")?),
+        citext_oid
+    );
 
     let row: Option<(String,)> = conn.exec_first("SELECT 'Alice'::citext", ())?;
     assert_eq!(row, Some(("Alice".to_owned(),)));

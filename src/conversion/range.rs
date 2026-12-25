@@ -55,9 +55,9 @@ const fn element_oid_of_range(range_oid: Oid) -> Option<Oid> {
 
 #[cold]
 #[inline(never)]
-fn element_oid_of_registered_range(range_oid: Oid, context: &ConnContext) -> Option<Oid> {
+fn element_root_oid_of_registered_range(range_oid: Oid, context: &ConnContext) -> Option<Oid> {
     match context.registry().get(range_oid)?.kind {
-        PgTypeKind::Range { subtype } => Some(subtype),
+        PgTypeKind::Range { subtype } => Some(context.registry().root_oid(subtype)),
         _ => None,
     }
 }
@@ -173,7 +173,7 @@ fn encode_range_parameter<Target: ?Sized, T: ToWireValue + PartialOrd>(
     context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     let Some(element_oid) = element_oid_of_range(target_oid)
-        .or_else(|| element_oid_of_registered_range(target_oid, context))
+        .or_else(|| element_root_oid_of_registered_range(target_oid, context))
     else {
         return Err(ValueEncodeError::type_mismatch::<Target>(target_oid));
     };
@@ -195,7 +195,7 @@ fn encode_empty_range_parameter<Target: ?Sized>(
     context: &ConnContext,
 ) -> Result<(), ValueEncodeError> {
     if element_oid_of_range(target_oid).is_none()
-        && element_oid_of_registered_range(target_oid, context).is_none()
+        && element_root_oid_of_registered_range(target_oid, context).is_none()
     {
         return Err(ValueEncodeError::type_mismatch::<Target>(target_oid));
     }
@@ -331,7 +331,7 @@ fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     context: &ConnContext,
 ) -> Result<PgRange<T>, ValueDecodeError> {
     let element_oid = element_oid_of_range(oid)
-        .or_else(|| element_oid_of_registered_range(oid, context))
+        .or_else(|| element_root_oid_of_registered_range(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
     let Some((&flags, mut unread)) = bytes.split_first() else {
         return Err(ValueDecodeError::malformed::<Target>(
@@ -417,7 +417,7 @@ fn range_from_text<'text, Target: ?Sized, T>(
 ) -> Result<PgRange<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<Target>(oid, message);
     let element_oid = element_oid_of_range(oid)
-        .or_else(|| element_oid_of_registered_range(oid, context))
+        .or_else(|| element_root_oid_of_registered_range(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
     if text == b"empty" {
         return Ok(PgRange::Empty);
