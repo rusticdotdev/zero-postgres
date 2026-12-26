@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.15.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.14.0...v0.15.0) - 2026-12-26
+
+### <!-- 0 -->New features
+- [**breaking**] add pool_max_lifetime
+- [**breaking**] add TCP connect, socket read and write timeouts and rename the async timeouts
+
+### <!-- 1 -->Bug fixes
+- [**breaking**] resolve domain OIDs to their root type before every conversion
+- [**breaking**] keep Transaction and named portals from outliving the server transaction
+- apply client_timeout.pool_get while the sync Pool::get waits for a permit
+- validate the TCP keepalive options before connecting
+- apply the async query timeout to pipeline cleanup
+- reject malformed array text instead of decoding it to wrong values
+- reject invalid digit groups and signs when decoding binary NUMERIC
+
+### <!-- 9 -->Other
+- refactor: configure the socket inside connect_tcp
+
 ## [v0.14.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.13.0...v0.14.0) - 2026-12-24
 
 This release fixes two notable bugs.
