@@ -78,7 +78,6 @@ diesel = { version = "2.3", features = [
   "i-implement-a-third-party-backend-and-opt-into-breaking-changes",
 ], optional = true }
 x509-cert = { version = "0.3", default-features = false, optional = true }
-smallvec = "1.16.6"
 arrayvec = "0.7.8"
 zmij = "1.0.23"
 stringprep = "0.1"
