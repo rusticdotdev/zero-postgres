@@ -29,6 +29,7 @@ impl FakeServer {
         let port = listener.local_addr()?.port();
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(UPPER_BOUND))?;
             read_startup(&mut stream)?;
             stream.write_all(&AUTHENTICATION_OK)?;
             stream.write_all(&READY_FOR_QUERY_IDLE)?;
@@ -44,7 +45,6 @@ impl FakeServer {
             let [first, second, third, fourth] = length.to_be_bytes();
             stream.write_all(&[type_byte, first, second, third, fourth])?;
             stream.shutdown(Shutdown::Write)?;
-            stream.set_read_timeout(Some(UPPER_BOUND))?;
             std::io::copy(&mut stream, &mut std::io::sink())?;
             Ok(())
         });

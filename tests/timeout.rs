@@ -315,16 +315,33 @@ async fn compio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult 
 // ─── Socket Timeouts ──────────────────────────────────────────────────────────
 
 const TIMEOUT_MS: Option<u32> = Some(300);
+const READ_TIMEOUT_MS: Option<u32> = Some(10_000);
 const UNSENDABLE_SQL_LENGTH: usize = 64 * 1024 * 1024;
 const PARTIAL_WRITE_DELAY: Duration = Duration::from_millis(100);
 const PARTIAL_READ_DELAY: Duration = Duration::from_millis(50);
 const PARTIAL_READ_LENGTH: usize = 4 * 1024 * 1024;
 
+#[cfg(not(windows))]
 fn stop_reading_after_startup() -> std::io::Result<(FakeServer, mpsc::Sender<()>)> {
     let (release, released) = mpsc::channel::<()>();
     let server = FakeServer::spawn(move |mut stream| {
         read_startup(&mut stream)?;
         write_ready(&mut stream)?;
+        let _ = released.recv();
+        Ok(())
+    })?;
+    Ok((server, release))
+}
+
+fn stop_reading_after_copy_in_response() -> std::io::Result<(FakeServer, mpsc::Sender<()>)> {
+    let (release, released) = mpsc::channel::<()>();
+    let server = FakeServer::spawn(move |mut stream| {
+        read_startup(&mut stream)?;
+        write_ready(&mut stream)?;
+        let mut query_tag = [0];
+        stream.read_exact(&mut query_tag)?;
+        read_untyped_packet(&mut stream)?;
+        stream.write_all(&[b'G', 0, 0, 0, 7, 0, 0, 0])?;
         let _ = released.recv();
         Ok(())
     })?;
@@ -381,6 +398,7 @@ fn socket_write_opts(server: &FakeServer) -> Opts {
     opts.client_timeout = ClientTimeout {
         async_startup: None,
         async_query: None,
+        socket_read_ms: READ_TIMEOUT_MS,
         socket_write_ms: TIMEOUT_MS,
         ..ClientTimeout::default()
     };
@@ -468,7 +486,7 @@ async fn compio_socket_read_timeout_restarts_on_every_read() -> TestResult {
     server.join_on_compio().await
 }
 
-#[cfg(feature = "sync")]
+#[cfg(all(feature = "sync", not(windows)))]
 #[test]
 fn sync_socket_write_timeout_breaks_connection() -> TestResult {
     let (server, release) = stop_reading_after_startup()?;
@@ -482,6 +500,7 @@ fn sync_socket_write_timeout_breaks_connection() -> TestResult {
     server.join()
 }
 
+#[cfg(not(windows))]
 #[tokio::test]
 async fn tokio_socket_write_timeout_breaks_connection() -> TestResult {
     let (server, release) = stop_reading_after_startup()?;
@@ -495,6 +514,7 @@ async fn tokio_socket_write_timeout_breaks_connection() -> TestResult {
     server.join()
 }
 
+#[cfg(not(windows))]
 #[compio::test]
 async fn compio_socket_write_timeout_breaks_connection() -> TestResult {
     let (server, release) = stop_reading_after_startup()?;
@@ -506,6 +526,37 @@ async fn compio_socket_write_timeout_breaks_connection() -> TestResult {
     assert!(conn.is_broken());
     drop(release);
     server.join_on_compio().await
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn sync_socket_write_timeout_during_copy_in_breaks_connection() -> TestResult {
+    let (server, release) = stop_reading_after_copy_in_response()?;
+    let mut conn = zero_postgres::sync::Conn::new(socket_write_opts(&server))?;
+    let rows = vec![b' '; UNSENDABLE_SQL_LENGTH];
+    let started = Instant::now();
+    let result = conn.copy_in("COPY t FROM STDIN", |copy| copy.push_bytes(&rows));
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    assert!(conn.is_broken());
+    drop(release);
+    server.join()
+}
+
+#[tokio::test]
+async fn tokio_socket_write_timeout_during_copy_in_breaks_connection() -> TestResult {
+    let (server, release) = stop_reading_after_copy_in_response()?;
+    let mut conn = zero_postgres::tokio::Conn::new(socket_write_opts(&server)).await?;
+    let rows = vec![b' '; UNSENDABLE_SQL_LENGTH];
+    let started = Instant::now();
+    let result = conn
+        .copy_in("COPY t FROM STDIN", async |copy| {
+            copy.push_bytes(&rows).await
+        })
+        .await;
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    assert!(conn.is_broken());
+    drop(release);
+    server.join()
 }
 
 #[cfg(feature = "sync")]

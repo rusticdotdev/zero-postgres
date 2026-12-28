@@ -143,16 +143,18 @@ fn offset_datetime(timestamp: Timestamp) -> time::OffsetDateTime {
     time::OffsetDateTime::from_unix_timestamp_nanos(timestamp.as_nanosecond()).unwrap()
 }
 
-fn system_time(timestamp: Timestamp) -> SystemTime {
+fn system_time(timestamp: Timestamp) -> Option<SystemTime> {
     let since_epoch = timestamp.as_duration();
     let magnitude = Duration::new(
         since_epoch.as_secs().unsigned_abs(),
         since_epoch.subsec_nanos().unsigned_abs(),
     );
-    match since_epoch.is_negative() {
-        true => UNIX_EPOCH - magnitude,
-        false => UNIX_EPOCH + magnitude,
-    }
+    let system_time = match since_epoch.is_negative() {
+        true => UNIX_EPOCH.checked_sub(magnitude),
+        false => UNIX_EPOCH.checked_add(magnitude),
+    };
+    assert!(system_time.is_some() || cfg!(windows), "{timestamp}");
+    system_time
 }
 
 // ─── Prepared Statement Encode ──────────────────────────────────────────────
@@ -225,8 +227,10 @@ fn prepared_timestamp_parameter_rejects_absolute_time() -> Result<(), Error> {
                 (timestamp.to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(9))),),
             );
             assert_encode_type_mismatch::<ZonedDateTime, _>(&mut conn, result, 0, oid::TIMESTAMP)?;
-            let result = conn.exec_first::<(String,), _, _>(&stmt, (system_time(timestamp),));
-            assert_encode_type_mismatch::<SystemTime, _>(&mut conn, result, 0, oid::TIMESTAMP)?;
+            if let Some(system_time) = system_time(timestamp) {
+                let result = conn.exec_first::<(String,), _, _>(&stmt, (system_time,));
+                assert_encode_type_mismatch::<SystemTime, _>(&mut conn, result, 0, oid::TIMESTAMP)?;
+            }
 
             let server: Option<(String,)> = conn.query_first(&format!(
                 "SELECT ({}::timestamp)::text",
@@ -455,9 +459,11 @@ fn raw_sql_casts_in_session_time_zone() -> Result<(), Error> {
                 (offset_datetime(timestamp),),
             )?;
             assert_eq!(client, server, "{time_zone} {timestamp} as timestamp");
-            let client: Option<(String,)> =
-                conn.exec_first("SELECT ($1::timestamp)::text", (system_time(timestamp),))?;
-            assert_eq!(client, server, "{time_zone} {timestamp} as timestamp");
+            if let Some(system_time) = system_time(timestamp) {
+                let client: Option<(String,)> =
+                    conn.exec_first("SELECT ($1::timestamp)::text", (system_time,))?;
+                assert_eq!(client, server, "{time_zone} {timestamp} as timestamp");
+            }
         }
     }
     Ok(())
@@ -491,28 +497,25 @@ fn same_kind_round_trips_in_session_time_zone() -> Result<(), Error> {
             let row: Option<(time::OffsetDateTime,)> =
                 conn.exec_first(&absolute, (offset_datetime(timestamp),))?;
             assert_eq!(row, Some((offset_datetime(timestamp),)), "{time_zone}");
-            let row: Option<(SystemTime,)> =
-                conn.exec_first(&absolute, (system_time(timestamp),))?;
-            assert_eq!(row, Some((system_time(timestamp),)), "{time_zone}");
-
             let sql = format!(
                 "SELECT {}::timestamptz",
                 sql_literal(&timestamp.to_string())
             );
-            let text: Option<(Timestamp, time::OffsetDateTime, SystemTime)> =
-                conn.query_first(&format!(
-                    "SELECT {0}::timestamptz, {0}::timestamptz, {0}::timestamptz",
-                    sql_literal(&timestamp.to_string())
-                ))?;
+            let text: Option<(Timestamp, time::OffsetDateTime)> = conn.query_first(&format!(
+                "SELECT {0}::timestamptz, {0}::timestamptz",
+                sql_literal(&timestamp.to_string())
+            ))?;
             assert_eq!(
                 text,
-                Some((
-                    timestamp,
-                    offset_datetime(timestamp),
-                    system_time(timestamp)
-                )),
+                Some((timestamp, offset_datetime(timestamp))),
                 "{time_zone}"
             );
+            if let Some(system_time) = system_time(timestamp) {
+                let row: Option<(SystemTime,)> = conn.exec_first(&absolute, (system_time,))?;
+                assert_eq!(row, Some((system_time,)), "{time_zone}");
+                let text: Option<(SystemTime,)> = conn.query_first(&sql)?;
+                assert_eq!(text, Some((system_time,)), "{time_zone}");
+            }
             let text: Option<(ZonedDateTime,)> = conn.query_first(&sql)?;
             assert_eq!(
                 text.map(|(zoned,)| zoned.timestamp()),
