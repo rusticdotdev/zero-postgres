@@ -67,6 +67,53 @@ jobs:
         env:
           DATABASE_URL: postgres://test:1234@localhost/test
 
+  test-os:
+    name: Test / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-15-intel
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install PostgreSQL
+        if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o postgresql.zip https://get.enterprisedb.com/postgresql/postgresql-19.0-2-osx-binaries.zip
+          echo "938343beb628be1b30a9c2e133fb34c8023363aad0451b3f8c2b2ee000c51be0  postgresql.zip" | shasum -a 256 -c
+          unzip -q postgresql.zip
+          echo "$RUNNER_TEMP/pgsql/bin" >> "$GITHUB_PATH"
+      - name: Install PostgreSQL
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o postgresql.zip https://get.enterprisedb.com/postgresql/postgresql-19.0-2-windows-x64-binaries.zip
+          echo "a8f9cf38f72c403f31bf3ef9db0c441924fae0cada0d61850afa590d5eca55a1  postgresql.zip" | sha256sum -c
+          "$SYSTEMROOT/System32/tar.exe" -xf postgresql.zip
+          echo "$RUNNER_TEMP/pgsql/bin" >> "$GITHUB_PATH"
+      - name: Start PostgreSQL
+        shell: bash
+        run: |
+          echo "$PGPASSWORD" > "$RUNNER_TEMP/password"
+          initdb -D "$RUNNER_TEMP/data" -U test --pwfile="$RUNNER_TEMP/password" --auth=scram-sha-256 --encoding=UTF8 --locale=C
+          pg_ctl -D "$RUNNER_TEMP/data" -l "$RUNNER_TEMP/postgres.log" start
+          createdb -h localhost -U test test
+        env:
+          PGPASSWORD: "1234"
+      - name: Run tests
+        run: cargo test --workspace --all-features --no-fail-fast
+        env:
+          DATABASE_URL: postgres://test:1234@localhost/test
+
   coverage:
     name: Coverage
     runs-on: ubuntu-latest

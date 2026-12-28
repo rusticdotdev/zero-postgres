@@ -13,6 +13,7 @@ use zero_postgres::{ClientTimeout, Error, Opts};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const TIMEOUT: Duration = Duration::from_millis(300);
+const RESTARTED_TIMEOUT: Duration = Duration::from_secs(1);
 const TIMEOUT_TOLERANCE: Duration = Duration::from_millis(20);
 const UPPER_BOUND: Duration = Duration::from_secs(5);
 const SSL_REQUEST_CODE: u32 = 80_877_103;
@@ -244,19 +245,19 @@ async fn compio_async_query_timeout_breaks_connection() -> TestResult {
 }
 
 const RESPONSE_DELAY: Duration = Duration::from_millis(150);
-const QUERY_COUNT: u32 = 4;
+const QUERY_COUNT: u32 = 8;
 
 #[tokio::test]
 async fn tokio_async_query_timeout_is_per_request() -> TestResult {
     let server = FakeServer::slow_responder(RESPONSE_DELAY)?;
     let mut opts = server.opts();
-    opts.client_timeout.async_query = Some(TIMEOUT);
+    opts.client_timeout.async_query = Some(RESTARTED_TIMEOUT);
     let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
     let started = Instant::now();
     for _ in 0..QUERY_COUNT {
         conn.query_drop("SELECT 1").await?;
     }
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     assert!(!conn.is_broken());
     drop(conn);
     server.join()
@@ -266,13 +267,13 @@ async fn tokio_async_query_timeout_is_per_request() -> TestResult {
 async fn compio_async_query_timeout_is_per_request() -> TestResult {
     let server = FakeServer::slow_responder(RESPONSE_DELAY)?;
     let mut opts = server.opts();
-    opts.client_timeout.async_query = Some(TIMEOUT);
+    opts.client_timeout.async_query = Some(RESTARTED_TIMEOUT);
     let mut conn = zero_postgres::compio::Conn::new(opts).await?;
     let started = Instant::now();
     for _ in 0..QUERY_COUNT {
         conn.query_drop("SELECT 1").await?;
     }
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     assert!(!conn.is_broken());
     drop(conn);
     server.join_on_compio().await
@@ -315,16 +316,34 @@ async fn compio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult 
 // ─── Socket Timeouts ──────────────────────────────────────────────────────────
 
 const TIMEOUT_MS: Option<u32> = Some(300);
+const RESTARTED_TIMEOUT_MS: Option<u32> = Some(1_000);
+const READ_TIMEOUT_MS: Option<u32> = Some(10_000);
 const UNSENDABLE_SQL_LENGTH: usize = 64 * 1024 * 1024;
-const PARTIAL_WRITE_DELAY: Duration = Duration::from_millis(100);
-const PARTIAL_READ_DELAY: Duration = Duration::from_millis(50);
+const PARTIAL_WRITE_DELAY: Duration = Duration::from_millis(200);
+const PARTIAL_READ_DELAY: Duration = Duration::from_millis(100);
 const PARTIAL_READ_LENGTH: usize = 4 * 1024 * 1024;
 
+#[cfg(not(windows))]
 fn stop_reading_after_startup() -> std::io::Result<(FakeServer, mpsc::Sender<()>)> {
     let (release, released) = mpsc::channel::<()>();
     let server = FakeServer::spawn(move |mut stream| {
         read_startup(&mut stream)?;
         write_ready(&mut stream)?;
+        let _ = released.recv();
+        Ok(())
+    })?;
+    Ok((server, release))
+}
+
+fn stop_reading_after_copy_in_response() -> std::io::Result<(FakeServer, mpsc::Sender<()>)> {
+    let (release, released) = mpsc::channel::<()>();
+    let server = FakeServer::spawn(move |mut stream| {
+        read_startup(&mut stream)?;
+        write_ready(&mut stream)?;
+        let mut query_tag = [0];
+        stream.read_exact(&mut query_tag)?;
+        read_untyped_packet(&mut stream)?;
+        stream.write_all(&[b'G', 0, 0, 0, 7, 0, 0, 0])?;
         let _ = released.recv();
         Ok(())
     })?;
@@ -381,6 +400,7 @@ fn socket_write_opts(server: &FakeServer) -> Opts {
     opts.client_timeout = ClientTimeout {
         async_startup: None,
         async_query: None,
+        socket_read_ms: READ_TIMEOUT_MS,
         socket_write_ms: TIMEOUT_MS,
         ..ClientTimeout::default()
     };
@@ -438,10 +458,12 @@ fn sync_socket_read_timeout_applies_during_startup() -> TestResult {
 #[test]
 fn sync_socket_read_timeout_restarts_on_every_read() -> TestResult {
     let server = trickle_response_after_startup()?;
-    let mut conn = zero_postgres::sync::Conn::new(socket_read_opts(&server))?;
+    let mut opts = socket_read_opts(&server);
+    opts.client_timeout.socket_read_ms = RESTARTED_TIMEOUT_MS;
+    let mut conn = zero_postgres::sync::Conn::new(opts)?;
     let started = Instant::now();
     conn.query_drop("SELECT 1")?;
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     drop(conn);
     server.join()
 }
@@ -449,10 +471,12 @@ fn sync_socket_read_timeout_restarts_on_every_read() -> TestResult {
 #[tokio::test]
 async fn tokio_socket_read_timeout_restarts_on_every_read() -> TestResult {
     let server = trickle_response_after_startup()?;
-    let mut conn = zero_postgres::tokio::Conn::new(socket_read_opts(&server)).await?;
+    let mut opts = socket_read_opts(&server);
+    opts.client_timeout.socket_read_ms = RESTARTED_TIMEOUT_MS;
+    let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
     let started = Instant::now();
     conn.query_drop("SELECT 1").await?;
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     drop(conn);
     server.join()
 }
@@ -460,15 +484,17 @@ async fn tokio_socket_read_timeout_restarts_on_every_read() -> TestResult {
 #[compio::test]
 async fn compio_socket_read_timeout_restarts_on_every_read() -> TestResult {
     let server = trickle_response_after_startup()?;
-    let mut conn = zero_postgres::compio::Conn::new(socket_read_opts(&server)).await?;
+    let mut opts = socket_read_opts(&server);
+    opts.client_timeout.socket_read_ms = RESTARTED_TIMEOUT_MS;
+    let mut conn = zero_postgres::compio::Conn::new(opts).await?;
     let started = Instant::now();
     conn.query_drop("SELECT 1").await?;
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     drop(conn);
     server.join_on_compio().await
 }
 
-#[cfg(feature = "sync")]
+#[cfg(all(feature = "sync", not(windows)))]
 #[test]
 fn sync_socket_write_timeout_breaks_connection() -> TestResult {
     let (server, release) = stop_reading_after_startup()?;
@@ -482,6 +508,7 @@ fn sync_socket_write_timeout_breaks_connection() -> TestResult {
     server.join()
 }
 
+#[cfg(not(windows))]
 #[tokio::test]
 async fn tokio_socket_write_timeout_breaks_connection() -> TestResult {
     let (server, release) = stop_reading_after_startup()?;
@@ -495,6 +522,7 @@ async fn tokio_socket_write_timeout_breaks_connection() -> TestResult {
     server.join()
 }
 
+#[cfg(not(windows))]
 #[compio::test]
 async fn compio_socket_write_timeout_breaks_connection() -> TestResult {
     let (server, release) = stop_reading_after_startup()?;
@@ -510,13 +538,46 @@ async fn compio_socket_write_timeout_breaks_connection() -> TestResult {
 
 #[cfg(feature = "sync")]
 #[test]
+fn sync_socket_write_timeout_during_copy_in_breaks_connection() -> TestResult {
+    let (server, release) = stop_reading_after_copy_in_response()?;
+    let mut conn = zero_postgres::sync::Conn::new(socket_write_opts(&server))?;
+    let rows = vec![b' '; UNSENDABLE_SQL_LENGTH];
+    let started = Instant::now();
+    let result = conn.copy_in("COPY t FROM STDIN", |copy| copy.push_bytes(&rows));
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    assert!(conn.is_broken());
+    drop(release);
+    server.join()
+}
+
+#[tokio::test]
+async fn tokio_socket_write_timeout_during_copy_in_breaks_connection() -> TestResult {
+    let (server, release) = stop_reading_after_copy_in_response()?;
+    let mut conn = zero_postgres::tokio::Conn::new(socket_write_opts(&server)).await?;
+    let rows = vec![b' '; UNSENDABLE_SQL_LENGTH];
+    let started = Instant::now();
+    let result = conn
+        .copy_in("COPY t FROM STDIN", async |copy| {
+            copy.push_bytes(&rows).await
+        })
+        .await;
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    assert!(conn.is_broken());
+    drop(release);
+    server.join()
+}
+
+#[cfg(feature = "sync")]
+#[test]
 fn sync_socket_write_timeout_restarts_on_every_write() -> TestResult {
     let server = read_slowly_after_startup()?;
-    let mut conn = zero_postgres::sync::Conn::new(socket_write_opts(&server))?;
+    let mut opts = socket_write_opts(&server);
+    opts.client_timeout.socket_write_ms = RESTARTED_TIMEOUT_MS;
+    let mut conn = zero_postgres::sync::Conn::new(opts)?;
     let sql = " ".repeat(UNSENDABLE_SQL_LENGTH);
     let started = Instant::now();
     conn.query_drop(&sql)?;
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     drop(conn);
     server.join()
 }
@@ -524,11 +585,13 @@ fn sync_socket_write_timeout_restarts_on_every_write() -> TestResult {
 #[tokio::test]
 async fn tokio_socket_write_timeout_restarts_on_every_write() -> TestResult {
     let server = read_slowly_after_startup()?;
-    let mut conn = zero_postgres::tokio::Conn::new(socket_write_opts(&server)).await?;
+    let mut opts = socket_write_opts(&server);
+    opts.client_timeout.socket_write_ms = RESTARTED_TIMEOUT_MS;
+    let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
     let sql = " ".repeat(UNSENDABLE_SQL_LENGTH);
     let started = Instant::now();
     conn.query_drop(&sql).await?;
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     drop(conn);
     server.join()
 }
@@ -536,11 +599,13 @@ async fn tokio_socket_write_timeout_restarts_on_every_write() -> TestResult {
 #[compio::test]
 async fn compio_socket_write_timeout_restarts_on_every_write() -> TestResult {
     let server = read_slowly_after_startup()?;
-    let mut conn = zero_postgres::compio::Conn::new(socket_write_opts(&server)).await?;
+    let mut opts = socket_write_opts(&server);
+    opts.client_timeout.socket_write_ms = RESTARTED_TIMEOUT_MS;
+    let mut conn = zero_postgres::compio::Conn::new(opts).await?;
     let sql = " ".repeat(UNSENDABLE_SQL_LENGTH);
     let started = Instant::now();
     conn.query_drop(&sql).await?;
-    assert!(started.elapsed() > TIMEOUT);
+    assert!(started.elapsed() > RESTARTED_TIMEOUT);
     drop(conn);
     server.join_on_compio().await
 }

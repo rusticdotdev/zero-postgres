@@ -85,7 +85,12 @@ impl TlsServer {
         let deadline = Instant::now() + Duration::from_secs(30);
         let pid_file = directory.join("data/postmaster.pid");
         while !fs::read_to_string(&pid_file).is_ok_and(|status| status.contains("ready")) {
-            assert_eq!(postgres.try_wait().unwrap(), None, "postgres exited early");
+            assert_eq!(
+                postgres.try_wait().unwrap(),
+                None,
+                "postgres exited early\n{}",
+                fs::read_to_string(directory.join("postgres.log")).unwrap()
+            );
             assert!(Instant::now() < deadline, "postgres did not become ready");
             thread::sleep(Duration::from_millis(50));
         }
