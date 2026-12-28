@@ -303,7 +303,11 @@ impl TryFrom<&Url> for Opts {
         }
 
         let mut opts = Opts {
-            host: url.host_str().unwrap_or("localhost").to_string(),
+            host: url
+                .host_str()
+                .unwrap_or("localhost")
+                .trim_matches(['[', ']'])
+                .to_string(),
             port: url.port().unwrap_or(5432),
             user: percent_decode(url.username())?,
             password: url
@@ -440,6 +444,13 @@ mod tests {
         assert_eq!(opts.user.as_str(), "al@ice");
         assert_eq!(opts.password.as_deref(), Some(b"p@ss/w?rd".as_slice()));
         assert_eq!(opts.database.as_deref(), Some("my db"));
+    }
+
+    #[test]
+    fn strips_brackets_from_ipv6_host() {
+        let opts = Opts::try_from("postgres://alice@[::1]:5433/db").unwrap();
+        assert_eq!(opts.host, "::1");
+        assert_eq!(opts.port, 5433);
     }
 
     #[test]
