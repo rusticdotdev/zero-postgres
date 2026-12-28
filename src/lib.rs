@@ -7,7 +7,7 @@
 
 //! A high-performance PostgreSQL client library.
 //!
-//! [User Guide](https://elbaro.github.io/zero-postgres/)
+//! [User Guide](https://rusticdotdev.github.io/zero-postgres/)
 
 // private
 #[cfg(any(feature = "sync", feature = "tokio", feature = "compio"))]
