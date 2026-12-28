@@ -816,13 +816,36 @@ fn from_text_unescapes_ranges_of_arrays() {
 
 fn assert_unescaped_text_decodes_like_text<T>(oid: Oid, text: &[u8])
 where
-    T: core::fmt::Debug + for<'a> FromWireValue<'a>,
+    T: core::fmt::Debug + PartialEq + for<'a> FromWireValue<'a>,
 {
     let context = ConnContext::default();
     assert_eq!(
-        format!("{:?}", T::from_unescaped_text(oid, text, &context)),
-        format!("{:?}", T::from_text(oid, text, &context)),
+        T::from_unescaped_text(oid, text, &context).unwrap(),
+        T::from_text(oid, text, &context).unwrap(),
     );
+}
+
+fn assert_unescaped_interval_text_is_unsupported<T>()
+where
+    T: core::fmt::Debug + for<'a> FromWireValue<'a>,
+{
+    let err = T::from_unescaped_text(oid::INTERVAL, b"1 day", &ConnContext::default()).unwrap_err();
+    assert!(
+        matches!(err.reason, ConversionReason::TypeMismatch(_)),
+        "{err}"
+    );
+}
+
+#[test]
+fn interval_types_reject_unescaped_text() {
+    assert_unescaped_interval_text_is_unsupported::<crate::conversion::Interval>();
+    assert_unescaped_interval_text_is_unsupported::<Duration>();
+    #[cfg(feature = "with-jiff")]
+    assert_unescaped_interval_text_is_unsupported::<jiff::Span>();
+    #[cfg(feature = "with-jiff")]
+    assert_unescaped_interval_text_is_unsupported::<jiff::SignedDuration>();
+    #[cfg(feature = "with-time")]
+    assert_unescaped_interval_text_is_unsupported::<time::SignedDuration>();
 }
 
 #[test]
@@ -848,8 +871,6 @@ fn types_that_do_not_borrow_decode_unescaped_text() {
         oid::TIMESTAMPTZ,
         b"2024-01-01 00:00:00+00",
     );
-    assert_unescaped_text_decodes_like_text::<crate::conversion::Interval>(oid::INTERVAL, b"1 day");
-    assert_unescaped_text_decodes_like_text::<Duration>(oid::INTERVAL, b"1 day");
     assert_unescaped_text_decodes_like_text::<()>(oid::VOID, b"");
     assert_unescaped_text_decodes_like_text::<Option<i32>>(oid::INT4, b"1");
     assert_unescaped_text_decodes_like_text::<PgArray<i32>>(oid::INT4_ARRAY, b"{1,2}");
@@ -878,8 +899,6 @@ fn jiff_types_decode_unescaped_text() {
         oid::TIMESTAMPTZ,
         b"2024-01-01 01:02:03+00",
     );
-    assert_unescaped_text_decodes_like_text::<jiff::Span>(oid::INTERVAL, b"1 day");
-    assert_unescaped_text_decodes_like_text::<jiff::SignedDuration>(oid::INTERVAL, b"1 day");
 }
 
 #[cfg(feature = "with-time")]
@@ -895,7 +914,6 @@ fn time_types_decode_unescaped_text() {
         oid::TIMESTAMPTZ,
         b"2024-01-01 01:02:03+00",
     );
-    assert_unescaped_text_decodes_like_text::<time::SignedDuration>(oid::INTERVAL, b"1 day");
 }
 
 #[cfg(feature = "with-uuid")]

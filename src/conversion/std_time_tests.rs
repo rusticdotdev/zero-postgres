@@ -390,20 +390,48 @@ fn duration_encode_overflow() {
         .unwrap_err();
 }
 
+#[cfg(windows)]
+const SYSTEM_TIME_USECS: core::ops::RangeInclusive<i64> =
+    -12_591_158_400_000_000..=909_746_045_285_477_580;
+#[cfg(not(windows))]
+const SYSTEM_TIME_USECS: core::ops::RangeInclusive<i64> = i64::MIN + 1..=i64::MAX - 1;
+
+#[cfg(windows)]
+const SYSTEM_TIME_RESOLUTION: Duration = Duration::from_nanos(100);
+#[cfg(not(windows))]
+const SYSTEM_TIME_RESOLUTION: Duration = Duration::from_nanos(1);
+
+#[test]
+fn system_time_range_bounds() {
+    let context = ConnContext::default();
+    let (min, max) = SYSTEM_TIME_USECS.into_inner();
+    for usecs in [min, max] {
+        let mut buf = Vec::new();
+        SystemTime::from_binary(oid::TIMESTAMPTZ, &usecs.to_be_bytes(), &context)
+            .unwrap()
+            .encode(oid::TIMESTAMPTZ, &mut buf, &context)
+            .unwrap();
+        assert_eq!(buf[4..], usecs.to_be_bytes());
+    }
+    for usecs in [min - 1, max + 1] {
+        SystemTime::from_binary(oid::TIMESTAMPTZ, &usecs.to_be_bytes(), &context).unwrap_err();
+    }
+}
+
 #[test]
 fn system_time_text_matches_binary() {
+    let context = ConnContext::default();
     for (text, binary) in SERVER_TIMESTAMPS {
-        assert_eq!(
-            SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &ConnContext::default())
-                .unwrap(),
-            SystemTime::from_binary(
-                oid::TIMESTAMPTZ,
-                &binary.to_be_bytes(),
-                &ConnContext::default()
-            )
-            .unwrap(),
-            "{text}"
-        );
+        let from_text = SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context);
+        let from_binary =
+            SystemTime::from_binary(oid::TIMESTAMPTZ, &binary.to_be_bytes(), &context);
+        match SYSTEM_TIME_USECS.contains(&binary.cast_signed()) {
+            true => assert_eq!(from_text.unwrap(), from_binary.unwrap(), "{text}"),
+            false => {
+                from_text.unwrap_err();
+                from_binary.unwrap_err();
+            }
+        }
     }
 }
 
@@ -591,7 +619,9 @@ fn system_time_roundtrip() {
         UNIX_EPOCH,
         UNIX_EPOCH + Duration::new(1_705_314_645, 123_456_000),
         UNIX_EPOCH - Duration::new(14_182_940, 1_000),
-        UNIX_EPOCH - Duration::from_secs(62_135_596_800),
+        UNIX_EPOCH - Duration::from_secs(8_520_336_000),
+        #[cfg(not(windows))]
+        (UNIX_EPOCH - Duration::from_secs(62_135_596_800)),
     ] {
         let mut buf = Vec::new();
         original
@@ -617,10 +647,10 @@ fn system_time_roundtrip() {
 #[test]
 fn system_time_encode_sub_microsecond() {
     let mut buf = Vec::new();
-    (UNIX_EPOCH + Duration::from_nanos(1))
+    (UNIX_EPOCH + SYSTEM_TIME_RESOLUTION)
         .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap_err();
-    (UNIX_EPOCH - Duration::from_nanos(1_001))
+    (UNIX_EPOCH - Duration::from_micros(1) - SYSTEM_TIME_RESOLUTION)
         .encode(oid::TIMESTAMPTZ, &mut buf, &ConnContext::default())
         .unwrap_err();
 }
