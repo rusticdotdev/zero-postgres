@@ -505,7 +505,12 @@ impl FromWireValue<'_> for f64 {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         match oid {
             oid::INT2 | oid::INT4 | oid::INT8 => parse_integer_as_float_checked!(f64, oid, bytes),
-            oid::FLOAT4 | oid::FLOAT8 => simdutf8::compat::from_utf8(bytes)
+            oid::FLOAT4 => simdutf8::compat::from_utf8(bytes)
+                .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?
+                .parse::<f32>()
+                .map(f64::from)
+                .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid f32")),
+            oid::FLOAT8 => simdutf8::compat::from_utf8(bytes)
                 .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?
                 .parse()
                 .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid f64")),
