@@ -1,7 +1,7 @@
 #![cfg(all(feature = "sync", feature = "tokio", feature = "compio"))]
 #![allow(clippy::panic_in_result_fn, clippy::shadow_unrelated)]
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -322,6 +322,7 @@ enum Step {
     Write(Vec<u8>),
     ReadMessageTypes(&'static [u8]),
     ReadQuery(&'static str),
+    ReadTerminate,
     WaitForDelivery(usize),
     Confirm(Sender<()>),
 }
@@ -390,6 +391,10 @@ impl ClientSocket {
                     ))),
                 }
             }
+            Step::ReadTerminate => match self.read_message(b'X') {
+                Err(error) if cfg!(windows) && error.kind() == ErrorKind::ConnectionReset => Ok(()),
+                result => result.map(drop),
+            },
             Step::WaitForDelivery(length) => self.events.wait_for_length(length),
             Step::Confirm(confirmation) => confirmation
                 .send(())
@@ -519,6 +524,10 @@ impl FakeServer {
 
     fn read_message_types(&self, types: &'static [u8]) {
         self.add_step(Step::ReadMessageTypes(types));
+    }
+
+    fn read_terminate(&self) {
+        self.add_step(Step::ReadTerminate);
     }
 
     fn read_query(&self, sql: &'static str) {
@@ -1131,7 +1140,7 @@ fn sync_close_with_unread_events() -> TestResult {
 
         server.unsent.bytes.extend_from_slice(&unread);
         server.wait_until_written()?;
-        server.read_message_types(b"X");
+        server.read_terminate();
         conn.close()?;
         server.join()?;
     }
@@ -1151,7 +1160,7 @@ async fn tokio_close_with_unread_events() -> TestResult {
 
         server.unsent.bytes.extend_from_slice(&unread);
         server.wait_until_written()?;
-        server.read_message_types(b"X");
+        server.read_terminate();
         conn.close().await?;
         server.join()?;
     }
@@ -1171,7 +1180,7 @@ async fn compio_close_with_unread_events() -> TestResult {
 
         server.unsent.bytes.extend_from_slice(&unread);
         server.wait_until_written()?;
-        server.read_message_types(b"X");
+        server.read_terminate();
         conn.close().await?;
         server.join()?;
     }
