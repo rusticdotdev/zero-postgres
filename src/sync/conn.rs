@@ -39,7 +39,7 @@ use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
 use super::copy::{CopyIn, CopyOut};
-use super::stream::Stream;
+use super::stream::{NEEDS_NONBLOCKING_SOCKET, Stream};
 use super::unnamed_portal::UnnamedPortal;
 
 /// Synchronous PostgreSQL connection.
@@ -69,6 +69,9 @@ impl Conn {
             Some(socket_path) => {
                 let unix = UnixStream::connect(socket_path)?;
                 Self::set_socket_timeouts(&SockRef::from(&unix), &opts)?;
+                if NEEDS_NONBLOCKING_SOCKET {
+                    unix.set_nonblocking(true)?;
+                }
                 Stream::unix(unix)
             }
             #[cfg(not(unix))]
@@ -113,8 +116,9 @@ impl Conn {
         tcp.set_nodelay(true)?;
         SockRef::from(&tcp).set_tcp_keepalive(&keepalive)?;
         Self::set_socket_timeouts(&SockRef::from(&tcp), opts)?;
-        #[cfg(windows)]
-        tcp.set_nonblocking(true)?;
+        if NEEDS_NONBLOCKING_SOCKET {
+            tcp.set_nonblocking(true)?;
+        }
         Ok(tcp)
     }
 

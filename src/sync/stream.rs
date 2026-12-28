@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rustix::buffer::spare_capacity;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fd::AsFd;
+use rustix::fd::{AsFd, BorrowedFd};
 use rustix::io::Errno;
 use rustix::net::sockopt::{Timeout, socket_timeout};
 use rustix::net::{RecvFlags, SendFlags, recv, send};
@@ -17,11 +17,11 @@ use crate::error::{Error, Result};
 #[cfg(feature = "sync-tls")]
 use crate::tls::TlsStream;
 
+pub const NEEDS_NONBLOCKING_SOCKET: bool = cfg!(any(windows, target_vendor = "apple"));
+
 #[cfg(not(any(windows, target_vendor = "apple")))]
 const SEND_FLAGS: SendFlags = SendFlags::DONTWAIT.union(SendFlags::NOSIGNAL);
-#[cfg(target_vendor = "apple")]
-const SEND_FLAGS: SendFlags = SendFlags::DONTWAIT;
-#[cfg(windows)]
+#[cfg(any(windows, target_vendor = "apple"))]
 const SEND_FLAGS: SendFlags = SendFlags::empty();
 
 pub enum Stream {
@@ -120,7 +120,7 @@ impl Stream {
     fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         match self {
             Stream::Tcp(stream) => Self::write_or_read_socket(
-                stream,
+                stream.as_fd(),
                 &mut buffer_set.read_buffer,
                 &mut buffer_set.write_buffer,
             ),
@@ -128,7 +128,7 @@ impl Stream {
             Stream::Tls(tls) => tls.write_or_read(buffer_set),
             #[cfg(unix)]
             Stream::Unix(stream) => Self::write_or_read_socket(
-                stream,
+                stream.as_fd(),
                 &mut buffer_set.read_buffer,
                 &mut buffer_set.write_buffer,
             ),
@@ -136,7 +136,7 @@ impl Stream {
     }
 
     fn write_or_read_socket(
-        stream: &impl AsFd,
+        stream: BorrowedFd<'_>,
         read_buffer: &mut ReadBuffer,
         write_buffer: &mut WriteBuffer,
     ) -> Result<()> {
@@ -152,7 +152,7 @@ impl Stream {
                 Err(errno) => return Err(Error::Network(errno.into())),
             }
         }
-        if has_pending_write || cfg!(windows) {
+        if has_pending_write || NEEDS_NONBLOCKING_SOCKET {
             let (interest, timeout) = match has_pending_write {
                 true => (PollFlags::IN | PollFlags::OUT, Timeout::Send),
                 false => (PollFlags::IN, Timeout::Recv),
@@ -161,9 +161,9 @@ impl Stream {
                 .map_err(std::io::Error::from)?
                 .map(|timeout| Timespec {
                     tv_sec: timeout.as_secs().cast_signed(),
-                    tv_nsec: timeout.subsec_nanos().into(),
+                    tv_nsec: timeout.subsec_nanos().cast_signed().into(),
                 });
-            let mut fds = [PollFd::new(stream, interest)];
+            let mut fds = [PollFd::from_borrowed_fd(stream, interest)];
             match poll(&mut fds, timeout.as_ref()) {
                 Ok(0) => return Err(Error::Timeout),
                 Ok(_) => {}
@@ -181,7 +181,7 @@ impl Stream {
         );
         match received {
             Ok((_, 0)) => Err(Error::Network(ErrorKind::UnexpectedEof.into())),
-            Err(Errno::WOULDBLOCK) if cfg!(unix) => Err(Error::Timeout),
+            Err(Errno::WOULDBLOCK) if !NEEDS_NONBLOCKING_SOCKET => Err(Error::Timeout),
             Ok(_) | Err(Errno::INTR | Errno::WOULDBLOCK) => Ok(()),
             Err(errno) => Err(Error::Network(errno.into())),
         }
@@ -200,7 +200,7 @@ impl TlsStream<TcpStream> {
     fn write_or_read(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         self.step(buffer_set)?;
         Stream::write_or_read_socket(
-            &self.stream,
+            self.stream.as_fd(),
             &mut buffer_set.ciphertext_read,
             &mut buffer_set.ciphertext_write,
         )?;
