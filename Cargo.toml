@@ -98,6 +98,9 @@ required-features = ["sync-tls"]
 name = "async_tls"
 required-features = ["tokio-tls"]
 
+[profile.dev.package.num-bigint]
+opt-level = 3
+
 [lints.clippy]
 all = { level = "deny", priority = -1 }
 alloc_instead_of_core = "warn"
