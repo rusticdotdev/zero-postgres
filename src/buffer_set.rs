@@ -85,7 +85,7 @@ impl ReadBuffer {
         self.bytes = std::mem::take(&mut *buffer);
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.bytes.clear();
         self.read_pos = 0;
     }

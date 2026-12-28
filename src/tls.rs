@@ -4,12 +4,13 @@ pub(crate) mod tests;
 
 use std::sync::{Arc, OnceLock};
 
-use rustls::client::UnbufferedClientConnection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{ClientConnectionData, UnbufferedClientConnection};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::unbuffered::{
-    ConnectionState, EncodeError, EncryptError, InsufficientSizeError, UnbufferedStatus,
+    ConnectionState, EncodeError, EncodeTlsData, EncryptError, InsufficientSizeError,
+    UnbufferedStatus,
 };
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -170,14 +171,19 @@ impl<S> TlsStream<S> {
             ciphertext_write,
             ..
         } = buffer_set;
-        loop {
+        while self.error.is_none() {
             let UnbufferedStatus { mut discard, state } = self
                 .connection
                 .process_tls_records(ciphertext_read.unread_mut());
             match state {
                 Err(error) => {
                     self.error = Some(error);
-                    discard = ciphertext_read.unread().len();
+                    while self.connection.wants_write()
+                        && let Ok(ConnectionState::EncodeTlsData(data)) =
+                            self.connection.process_tls_records(&mut []).state
+                    {
+                        Self::append_tls_data(ciphertext_write, data)?;
+                    }
                 }
                 Ok(ConnectionState::ReadTraffic(mut traffic)) => {
                     while let Some(record) = traffic.next_record() {
@@ -186,13 +192,8 @@ impl<S> TlsStream<S> {
                         plaintext_read.extend_from_slice(record.payload);
                     }
                 }
-                Ok(ConnectionState::EncodeTlsData(mut data)) => {
-                    Self::append_ciphertext(ciphertext_write, |ciphertext| {
-                        data.encode(ciphertext).map_err(|error| match error {
-                            EncodeError::InsufficientSize(error) => Some(error),
-                            EncodeError::AlreadyEncoded => None,
-                        })
-                    })?;
+                Ok(ConnectionState::EncodeTlsData(data)) => {
+                    Self::append_tls_data(ciphertext_write, data)?;
                 }
                 Ok(ConnectionState::TransmitTlsData(data)) => data.done(),
                 Ok(ConnectionState::WriteTraffic(mut traffic))
@@ -215,17 +216,35 @@ impl<S> TlsStream<S> {
                 Ok(_) => {
                     ciphertext_read.consume(discard);
                     ciphertext_read.discard_consumed();
-                    return match self.error.take_if(|_| ciphertext_write.is_empty()) {
-                        Some(error) if self.connection.is_handshaking() => Err(error.into()),
-                        Some(error) => {
-                            Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
-                        }
-                        None => Ok(()),
-                    };
+                    return Ok(());
                 }
             }
             ciphertext_read.consume(discard);
         }
+        ciphertext_read.clear();
+        match &self.error {
+            Some(error) if ciphertext_write.is_empty() => {
+                let error = error.clone();
+                if self.connection.is_handshaking() {
+                    Err(error.into())
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn append_tls_data(
+        ciphertext_write: &mut WriteBuffer,
+        mut data: EncodeTlsData<'_, ClientConnectionData>,
+    ) -> Result<()> {
+        Self::append_ciphertext(ciphertext_write, |ciphertext| {
+            data.encode(ciphertext).map_err(|error| match error {
+                EncodeError::InsufficientSize(error) => Some(error),
+                EncodeError::AlreadyEncoded => None,
+            })
+        })
     }
 
     fn append_ciphertext(

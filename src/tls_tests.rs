@@ -261,3 +261,207 @@ fn server_name_rejects_invalid_host_as_invalid_opts() {
     let error = server_name("not a host name!").unwrap_err();
     assert!(matches!(error, Error::InvalidOpts(_)), "{error:?}");
 }
+
+use crate::error::TlsError;
+use rustls::server::{ClientHello, ResolvesServerCert, ServerConfig, ServerConnection};
+use rustls::sign::{CertifiedKey, Signer, SigningKey};
+use rustls::{AlertDescription, CertificateError, RootCertStore, SignatureAlgorithm};
+
+#[derive(Debug)]
+struct ForgedSigningKey;
+
+impl SigningKey for ForgedSigningKey {
+    fn choose_scheme(&self, _offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        Some(Box::new(ForgedSigningKey))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ECDSA
+    }
+}
+
+impl Signer for ForgedSigningKey {
+    fn sign(&self, _message: &[u8]) -> std::result::Result<Vec<u8>, rustls::Error> {
+        Ok(vec![0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01])
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        SignatureScheme::ECDSA_NISTP256_SHA256
+    }
+}
+
+impl ResolvesServerCert for ForgedSigningKey {
+    fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(Arc::new(CertifiedKey::new(
+            vec![CertificateDer::from(decode(ECDSA_SHA256_CERTIFICATE))],
+            Arc::new(ForgedSigningKey),
+        )))
+    }
+}
+
+struct TlsHandshake {
+    client: TlsStream<()>,
+    buffer_set: BufferSet,
+    server: ServerConnection,
+}
+
+impl TlsHandshake {
+    fn new(client_config: Arc<ClientConfig>) -> Self {
+        let server_config = ServerConfig::builder_with_provider(crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(ForgedSigningKey));
+        let mut buffer_set = BufferSet::new();
+        Self {
+            client: TlsStream::new(
+                (),
+                "localhost",
+                client_config,
+                &mut buffer_set.ciphertext_read,
+            )
+            .unwrap(),
+            buffer_set,
+            server: ServerConnection::new(Arc::new(server_config)).unwrap(),
+        }
+    }
+
+    fn step(&mut self) -> Result<()> {
+        self.client.step(&mut self.buffer_set)
+    }
+
+    fn send_to_server(&mut self) {
+        let ciphertext_write = &mut self.buffer_set.ciphertext_write;
+        let sent = self
+            .server
+            .read_tls(&mut ciphertext_write.unsent())
+            .unwrap();
+        ciphertext_write.advance(sent);
+        assert!(sent > 0 && ciphertext_write.is_empty());
+    }
+
+    fn receive_from_server(&mut self) {
+        let mut ciphertext = Vec::new();
+        while self.server.wants_write() {
+            self.server.write_tls(&mut ciphertext).unwrap();
+        }
+        self.buffer_set
+            .ciphertext_read
+            .extend_from_slice(&ciphertext);
+    }
+
+    fn fail(&mut self) -> rustls::Error {
+        self.step().unwrap();
+        self.send_to_server();
+        self.server.process_new_packets().unwrap();
+        self.receive_from_server();
+        self.step().unwrap();
+        self.send_to_server();
+        self.server.process_new_packets().unwrap_err()
+    }
+}
+
+#[test]
+fn rejected_certificate_followed_by_finished_in_one_record_returns_tls_error() {
+    let client_config = ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    let mut handshake = TlsHandshake::new(Arc::new(client_config));
+    let server_error = handshake.fail();
+    assert!(
+        matches!(server_error, rustls::Error::AlertReceived(_)),
+        "{server_error:?}"
+    );
+    for _ in 0..2 {
+        let error = handshake.step().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Tls(TlsError::HandshakeFailed(
+                    rustls::Error::InvalidCertificate(_)
+                ))
+            ),
+            "{error:?}"
+        );
+        assert!(handshake.buffer_set.ciphertext_write.is_empty());
+    }
+}
+
+#[test]
+fn forged_signature_followed_by_finished_in_one_record_returns_tls_error() {
+    let mut handshake = TlsHandshake::new(unverified_client_config().unwrap());
+    assert_eq!(
+        handshake.fail(),
+        rustls::Error::AlertReceived(AlertDescription::DecryptError)
+    );
+    for _ in 0..2 {
+        let error = handshake.step().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Tls(TlsError::HandshakeFailed(
+                    rustls::Error::InvalidCertificate(CertificateError::BadSignature)
+                ))
+            ),
+            "{error:?}"
+        );
+        assert!(handshake.buffer_set.ciphertext_write.is_empty());
+    }
+}
+
+#[test]
+fn server_alert_returns_tls_error_without_sending_an_alert() {
+    let mut handshake = TlsHandshake::new(unverified_client_config().unwrap());
+    handshake.step().unwrap();
+    handshake.buffer_set.ciphertext_write.clear();
+    handshake
+        .buffer_set
+        .ciphertext_read
+        .extend_from_slice(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]);
+    for _ in 0..2 {
+        let error = handshake.step().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Tls(TlsError::HandshakeFailed(rustls::Error::AlertReceived(
+                    AlertDescription::HandshakeFailure
+                )))
+            ),
+            "{error:?}"
+        );
+        assert!(handshake.buffer_set.ciphertext_write.is_empty());
+    }
+}
+
+#[test]
+fn undecryptable_record_sends_one_alert_and_discards_unread_ciphertext() {
+    let mut handshake = TlsHandshake::new(unverified_client_config().unwrap());
+    handshake.step().unwrap();
+    handshake.send_to_server();
+    handshake.server.process_new_packets().unwrap();
+    handshake.receive_from_server();
+    let ciphertext = handshake.buffer_set.ciphertext_read.unread_mut();
+    let last = ciphertext.len() - 1;
+    ciphertext[last] ^= 1;
+    handshake.step().unwrap();
+    assert!(handshake.buffer_set.ciphertext_read.unread().is_empty());
+    let alert = handshake.buffer_set.ciphertext_write.unsent().to_vec();
+    handshake
+        .buffer_set
+        .ciphertext_read
+        .extend_from_slice(b"unread");
+    handshake.step().unwrap();
+    assert!(handshake.buffer_set.ciphertext_read.unread().is_empty());
+    assert_eq!(handshake.buffer_set.ciphertext_write.unsent(), alert);
+    handshake.buffer_set.ciphertext_write.clear();
+    let error = handshake.step().unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Tls(TlsError::HandshakeFailed(rustls::Error::DecryptError))
+        ),
+        "{error:?}"
+    );
+}
