@@ -36,6 +36,7 @@ enum State {
     SaslInProgress,
     ScramStepPending,
     ScramStepFinished,
+    WaitingServerFinal,
     OauthInProgress,
     OauthFailed,
     #[cfg(feature = "auth-gss")]
@@ -550,7 +551,7 @@ impl<'a> ConnectionStateMachine<'a> {
         self.scram_client = Some(client);
 
         write_sasl_response(&mut buffer_set.write_buffer.bytes, client_final.as_bytes())?;
-        self.state = State::SaslInProgress;
+        self.state = State::WaitingServerFinal;
         Ok(StartupAction::ReadMessage)
     }
 
@@ -565,8 +566,8 @@ impl<'a> ConnectionStateMachine<'a> {
 
         let auth = AuthenticationMessage::parse(buffer_set.payload())?;
 
-        match auth {
-            AuthenticationMessage::SaslContinue { data } => {
+        match (self.state, auth) {
+            (State::SaslInProgress, AuthenticationMessage::SaslContinue { data }) => {
                 let server_first = simdutf8::compat::from_utf8(data).map_err(|e| {
                     Error::ProtocolBug(format!("Invalid server-first-message: {}", e))
                 })?;
@@ -580,7 +581,7 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::ScramStepPending;
                 Ok(StartupAction::ScramStep)
             }
-            AuthenticationMessage::SaslFinal { data } => {
+            (State::WaitingServerFinal, AuthenticationMessage::SaslFinal { data }) => {
                 let scram = self
                     .scram_client
                     .as_ref()
@@ -595,9 +596,9 @@ impl<'a> ConnectionStateMachine<'a> {
                 self.state = State::WaitingAuthResult;
                 Ok(StartupAction::ReadMessage)
             }
-            _ => Err(Error::ProtocolBug(format!(
+            (_, unexpected) => Err(Error::ProtocolBug(format!(
                 "Unexpected SASL message: {:?}",
-                auth
+                unexpected
             ))),
         }
     }
@@ -698,7 +699,9 @@ impl ConnectionStateMachine<'_> {
 
         match self.state {
             State::WaitingAuth => self.handle_auth_message(buffer_set),
-            State::SaslInProgress => self.handle_sasl_message(buffer_set),
+            State::SaslInProgress | State::WaitingServerFinal => {
+                self.handle_sasl_message(buffer_set)
+            }
             State::OauthInProgress => self.handle_oauth_message(buffer_set),
             State::OauthFailed => Err(Error::ProtocolBug(format!(
                 "Expected ErrorResponse after OAUTHBEARER failure, got '{}'",
@@ -1257,7 +1260,6 @@ mod tests {
         machine.step(buffer_set)
     }
 
-    #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
     fn feed_server_first(
         machine: &mut ConnectionStateMachine,
         buffer_set: &mut BufferSet,
@@ -2159,7 +2161,7 @@ mod tests {
             machine.finish_scram_step(finished_scram_step);
             let action = machine.step(&mut buffer_set).unwrap();
             assert!(matches!(action, StartupAction::ReadMessage), "{action:?}");
-            assert_eq!(machine.state, State::SaslInProgress);
+            assert_eq!(machine.state, State::WaitingServerFinal);
             assert_eq!(buffer_set.write_buffer.bytes[0], b'p');
             let client_final = std::str::from_utf8(&buffer_set.write_buffer.bytes[5..]).unwrap();
             assert!(
@@ -2172,6 +2174,23 @@ mod tests {
                 Err(Error::ProtocolBug(_))
             ));
         }
+    }
+
+    #[test]
+    fn sasl_rejects_second_server_first() {
+        let options = secret_password_opts();
+        let (mut machine, mut buffer_set) = start_sasl(&options, None, &["SCRAM-SHA-256"]);
+        let (_, client_first) = sasl_initial_response(&buffer_set.write_buffer.bytes);
+        let client_nonce = client_first.strip_prefix("n,,n=,r=").unwrap();
+        let server_first = format!("r={client_nonce}server,s=c2FsdA==,i=4096");
+        assert!(matches!(
+            feed_server_first(&mut machine, &mut buffer_set, &server_first),
+            Ok(StartupAction::ReadMessage)
+        ));
+
+        let err = feed_server_first(&mut machine, &mut buffer_set, &server_first).unwrap_err();
+        assert!(matches!(err, Error::ProtocolBug(_)), "{err}");
+        assert_eq!(machine.state, State::WaitingServerFinal);
     }
 
     #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
@@ -2273,7 +2292,7 @@ mod tests {
         let server_first = format!("r={client_nonce}server,s=c2FsdA==,i=4096");
         let action = feed_server_first(&mut machine, &mut buffer_set, &server_first);
         assert!(matches!(action, Ok(StartupAction::ReadMessage)));
-        assert_eq!(machine.state, State::SaslInProgress);
+        assert_eq!(machine.state, State::WaitingServerFinal);
 
         assert_eq!(buffer_set.write_buffer.bytes[0], b'p');
         let client_final = std::str::from_utf8(&buffer_set.write_buffer.bytes[5..]).unwrap();
@@ -2550,7 +2569,7 @@ mod tests {
             feed_server_first(&mut machine, &mut buffer_set, &server_first),
             Ok(StartupAction::ReadMessage)
         ));
-        assert_eq!(machine.state, State::SaslInProgress);
+        assert_eq!(machine.state, State::WaitingServerFinal);
         (machine, buffer_set)
     }
 
