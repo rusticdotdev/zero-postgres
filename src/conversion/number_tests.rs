@@ -1854,14 +1854,16 @@ fn float_text_decode() {
             f64::INFINITY
         );
         assert_eq!(
-            f64::from_text(target_oid, b"1.7976931348623157e308", &context).unwrap(),
-            f64::MAX
-        );
-        assert_eq!(
             f64::from_text(target_oid, b"-0", &context)
                 .unwrap()
                 .to_bits(),
             (-0.0_f64).to_bits()
+        );
+    }
+    for target_oid in [oid::FLOAT8, oid::NUMERIC] {
+        assert_eq!(
+            f64::from_text(target_oid, b"1.7976931348623157e308", &context).unwrap(),
+            f64::MAX
         );
     }
     for bytes in [&b""[..], b"abc", b" 1", b"1 ", b"1.2.3", b"\xFF", b"1\x002"] {
@@ -2207,9 +2209,44 @@ fn float_numeric_text_infinity_spellings() {
 }
 
 #[test]
+fn f64_text_float4_matches_binary() {
+    let context = ConnContext::default();
+    for (text, value) in [
+        (&b"0.1"[..], 0.1_f32),
+        (b"-0.1", -0.1),
+        (b"123.456", 123.456),
+        (b"1e-05", 1e-5),
+        (b"1e+20", 1e20),
+        (b"9.244445e+08", 924_444_500.0),
+        (b"1e-45", f32::from_bits(1)),
+        (b"3.4028235e+38", f32::MAX),
+        (b"-3.4028235e+38", f32::MIN),
+        (b"-0", -0.0),
+        (b"Infinity", f32::INFINITY),
+        (b"-Infinity", f32::NEG_INFINITY),
+    ] {
+        let decoded = f64::from_text(oid::FLOAT4, text, &context).unwrap();
+        assert_eq!(decoded.to_bits(), f64::from(value).to_bits(), "{:?}", text);
+        assert_eq!(
+            decoded.to_bits(),
+            f64::from_binary(oid::FLOAT4, &value.to_be_bytes(), &context)
+                .unwrap()
+                .to_bits(),
+            "{:?}",
+            text
+        );
+    }
+    assert!(
+        f64::from_text(oid::FLOAT4, b"NaN", &context)
+            .unwrap()
+            .is_nan()
+    );
+}
+
+#[test]
 fn f64_text_float8_output_forms() {
     let context = ConnContext::default();
-    for target_oid in [oid::FLOAT4, oid::FLOAT8, oid::NUMERIC] {
+    for target_oid in [oid::FLOAT8, oid::NUMERIC] {
         assert_eq!(
             f64::from_text(target_oid, b"1e-05", &context).unwrap(),
             1e-5_f64
