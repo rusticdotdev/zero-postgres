@@ -27,6 +27,7 @@ mod statement;
 #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
 mod tls;
 mod type_registry;
+mod util;
 
 // pub
 pub mod consts;

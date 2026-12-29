@@ -12,7 +12,7 @@ use socket2::SockRef;
 use crate::buffer_pool::PooledBuffer;
 use crate::buffer_set::BufferSet;
 use crate::conn_context::ConnContext;
-use crate::consts::SERVER_CONNECTION_PHASE_MESSAGE_LENGTH;
+use crate::consts::{SERVER_CONNECTION_PHASE_MESSAGE_LENGTH, SQLSTATE_QUERY_CANCELED};
 use crate::conversion::{ToParams, TypeRegistry};
 use crate::error::{Error, Result};
 use crate::handler::{DropHandler, ExtendedHandler, SimpleHandler};
@@ -28,7 +28,7 @@ use crate::state::extended::{
     BindStateMachine, ClosePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
     SyncStateMachine,
 };
-use crate::state::{StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_error};
+use crate::state::{StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_result};
 use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
@@ -388,7 +388,7 @@ impl Conn {
     ) -> std::result::Result<(), H::Error> {
         let mut state_machine = SimpleQueryStateMachine::new(handler, &mut self.buffer_set, sql)?;
         let result = timeout(self.query_timeout, self.drive(&mut state_machine)).await;
-        merge_handler_error(result, state_machine.take_handler_error())
+        merge_handler_result(result, state_machine.take_handler_error())
     }
 
     /// Execute a simple query and discard results.
@@ -540,7 +540,7 @@ impl Conn {
             &self.context,
         )?;
         let result = timeout(self.query_timeout, self.drive(&mut state_machine)).await;
-        merge_handler_error(result, state_machine.take_handler_error())
+        merge_handler_result(result, state_machine.take_handler_error())
     }
 
     /// Execute a statement and discard results.
@@ -810,17 +810,30 @@ impl Conn {
         std::mem::DropGuard::dismiss(guard);
         self.expects_open_transaction = false;
 
-        match result {
-            Ok(value) => {
-                // Clean exit with Ok - commit the transaction
-                self.query_drop("COMMIT").await?;
-                Ok(value)
+        let error = match result {
+            // Clean exit with Ok - commit the transaction
+            Ok(value) => match self.query_drop("COMMIT").await {
+                Ok(_) => return Ok(value),
+                Err(commit_error) => commit_error.into(),
+            },
+            Err(closure_error) => closure_error,
+        };
+        if self.is_broken || !self.in_transaction() {
+            return Err(error);
+        }
+
+        // Exit with error - rollback the transaction
+        let rollback = loop {
+            match self.query_drop("ROLLBACK").await {
+                Err(canceled) if canceled.sqlstate_code() == Some(SQLSTATE_QUERY_CANCELED) => {}
+                rollback => break rollback,
             }
-            Err(closure_error) => {
-                // Exit with error - rollback the transaction
-                // Ignore rollback errors to preserve original error
-                let _ = self.query_drop("ROLLBACK").await;
-                Err(closure_error)
+        };
+        match rollback {
+            Ok(_) => Err(error),
+            Err(rollback_error) => {
+                self.is_broken = true;
+                Err(rollback_error.into())
             }
         }
     }

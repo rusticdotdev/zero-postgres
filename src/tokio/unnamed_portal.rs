@@ -4,7 +4,7 @@ use crate::conversion::FromRow;
 use crate::error::Error;
 use crate::handler::{ExtendedHandler, ForEachHandler};
 use crate::state::extended::ExecutePortalStateMachine;
-use crate::state::merge_handler_error;
+use crate::state::merge_handler_result;
 
 use super::Conn;
 use super::conn::timeout;
@@ -35,7 +35,7 @@ impl<'a> UnnamedPortal<'a> {
         )?;
         let result = timeout(self.conn.query_timeout, self.conn.drive(&mut state_machine)).await;
         let handler_error = state_machine.take_handler_error();
-        merge_handler_error(result.map(|()| state_machine.has_more()), handler_error)
+        merge_handler_result(result.map(|()| state_machine.has_more()), handler_error)
     }
 
     /// Execute the portal and call a closure for each row.

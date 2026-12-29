@@ -20,6 +20,7 @@ use crate::buffer_set::BufferSet;
 use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::protocol::backend::msg_type;
+use crate::util::merge_error;
 
 pub(crate) const COPY_IN_RESPONSE_TO_QUERY: &str = "`COPY .. FROM STDIN` requires Conn::copy_in";
 const COPY_OUT_RESPONSE_TO_QUERY: &str = "`COPY .. TO STDOUT` requires Conn::copy_out";
@@ -53,13 +54,13 @@ pub(crate) fn call_handler<E>(
     }
 }
 
-pub(crate) fn merge_handler_error<T, E: From<Error>>(
+pub(crate) fn merge_handler_result<T, E: From<Error>>(
     library_result: Result<T>,
     handler_error: Option<E>,
 ) -> std::result::Result<T, E> {
     match (library_result, handler_error) {
-        (Err(error), _) if error.is_connection_broken() => Err(error.into()),
-        (_, Some(handler_error)) => Err(handler_error),
+        (Err(error), Some(handler_error)) => Err(merge_error(handler_error, error)),
+        (Ok(_), Some(handler_error)) => Err(handler_error),
         (Err(error), None) => Err(error.into()),
         (Ok(value), None) => Ok(value),
     }
@@ -329,14 +330,14 @@ mod tests {
     }
 
     #[test]
-    fn merge_handler_error_prefers_broken_connection_then_handler_error() {
-        let broken = merge_handler_error::<(), Error>(
+    fn merge_handler_result_prefers_broken_connection_then_handler_error() {
+        let broken = merge_handler_result::<(), Error>(
             Err(Error::ConnectionBroken),
             Some(Error::InvalidUsage("handler".into())),
         );
         assert!(matches!(broken, Err(Error::ConnectionBroken)), "{broken:?}");
 
-        let handler = merge_handler_error::<(), Error>(
+        let handler = merge_handler_result::<(), Error>(
             Err(Error::PipelineAborted),
             Some(Error::InvalidUsage("handler".into())),
         );
@@ -346,19 +347,19 @@ mod tests {
         );
 
         let handler_after_ok =
-            merge_handler_error::<(), Error>(Ok(()), Some(Error::ProtocolBug("handler".into())));
+            merge_handler_result::<(), Error>(Ok(()), Some(Error::ProtocolBug("handler".into())));
         assert!(
             matches!(&handler_after_ok, Err(Error::ProtocolBug(message)) if message == "handler"),
             "{handler_after_ok:?}"
         );
 
-        let library = merge_handler_error::<(), Error>(Err(Error::PipelineAborted), None);
+        let library = merge_handler_result::<(), Error>(Err(Error::PipelineAborted), None);
         assert!(
             matches!(library, Err(Error::PipelineAborted)),
             "{library:?}"
         );
 
-        let ok = merge_handler_error::<u8, Error>(Ok(3), None);
+        let ok = merge_handler_result::<u8, Error>(Ok(3), None);
         assert!(matches!(ok, Ok(3)), "{ok:?}");
     }
 

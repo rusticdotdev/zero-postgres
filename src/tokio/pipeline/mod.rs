@@ -41,7 +41,7 @@ use crate::protocol::frontend::{
     write_bind, write_describe_portal, write_execute, write_flush, write_parse, write_sync,
 };
 use crate::state::extended::PreparedStatement;
-use crate::state::merge_handler_error;
+use crate::state::merge_handler_result;
 use crate::state::pipeline::{PipelineDrainStateMachine, PipelineReadStateMachine};
 use crate::statement::{IntoStatement, Statement};
 
@@ -261,7 +261,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             self.read_response(handler, &mut handler_error),
         )
         .await;
-        merge_handler_error(result, handler_error)
+        merge_handler_result(result, handler_error)
     }
 
     async fn read_response<H: ExtendedHandler>(

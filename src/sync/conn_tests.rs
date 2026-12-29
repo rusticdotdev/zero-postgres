@@ -63,7 +63,7 @@ fn execute<H: ExtendedHandler<Error = Error>>(
         ExecutePortalStateMachine::new(handler, &mut conn.buffer_set, portal, max_rows, false)?;
     let result = conn.drive(&mut state_machine);
     let handler_error = state_machine.take_handler_error();
-    merge_handler_error(result.map(|()| state_machine.has_more()), handler_error)
+    merge_handler_result(result.map(|()| state_machine.has_more()), handler_error)
 }
 
 fn sync(conn: &mut Conn) -> Result<()> {

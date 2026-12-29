@@ -6,7 +6,7 @@ use crate::conversion::FromRow;
 use crate::error::{Error, Result};
 use crate::handler::{CollectHandler, ExtendedHandler, ForEachHandler};
 use crate::state::extended::ExecutePortalStateMachine;
-use crate::state::merge_handler_error;
+use crate::state::merge_handler_result;
 
 use super::Conn;
 use super::conn::timeout;
@@ -92,7 +92,7 @@ impl<'tx> NamedPortal<'tx> {
         if let Ok(has_more) = library_result {
             self.complete = !has_more;
         }
-        merge_handler_error(library_result.map(|_| ()), handler_error)
+        merge_handler_result(library_result.map(|_| ()), handler_error)
     }
 
     /// Execute the portal and collect typed rows.
