@@ -88,8 +88,7 @@ conn.transaction(|conn, tx| {
     }
 
     portal1.close(conn)?;
-    portal2.close(conn)?;
-    tx.commit(conn)
+    portal2.close(conn)
 })?;
 ```
 
@@ -106,7 +105,6 @@ conn.transaction(|conn, tx| {
         })?;
     }
 
-    portal.close(conn)?;
-    tx.commit(conn)
+    portal.close(conn)
 })?;
 ```

@@ -17,22 +17,6 @@ conn.transaction(|conn, _tx| {
 If the closure returns `Ok`, the transaction is automatically committed.\
 If the closure returns `Err`, the transaction is automatically rolled back.
 
-## Explicit Commit/Rollback
-
-Use `tx.commit()` or `tx.rollback()` for explicit control:
-
-```rust,ignore
-conn.transaction(|conn, tx| {
-    conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
-
-    if some_condition {
-        tx.commit(conn)
-    } else {
-        tx.rollback(conn)
-    }
-})?;
-```
-
 ## Nested Transactions
 
 Nested transactions are not supported. Calling `transaction` while already in a transaction returns `Error::InvalidUsage`.

@@ -23,7 +23,8 @@ use crate::protocol::backend::msg_type;
 
 pub(crate) const COPY_IN_RESPONSE_TO_QUERY: &str = "`COPY .. FROM STDIN` requires Conn::copy_in";
 const COPY_OUT_RESPONSE_TO_QUERY: &str = "`COPY .. TO STDOUT` requires Conn::copy_out";
-pub(crate) const TRANSACTION_ENDED_BY_QUERY: &str = "`COMMIT` or `ROLLBACK` inside Conn::transaction requires Transaction::commit or Transaction::rollback";
+pub(crate) const TRANSACTION_ENDED_BY_QUERY: &str =
+    "`COMMIT` or `ROLLBACK` inside Conn::transaction requires returning Ok or Err from the closure";
 
 /// Trait for state machines that can be driven by a connection.
 pub trait StateMachine {

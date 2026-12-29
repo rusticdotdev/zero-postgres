@@ -162,7 +162,6 @@ fn foreign_statement_rejected_by_exec_portal_named() -> Result<(), Error> {
         let mut portal = tx.exec_portal_named(conn, &stmt_b, ())?;
         let rows: Vec<(i32,)> = portal.exec_collect(conn, 0)?;
         portal.close(conn)?;
-        tx.commit(conn)?;
         Ok::<_, Error>(rows)
     })?;
     assert_eq!(rows, vec![(2,)]);
@@ -235,7 +234,6 @@ fn foreign_named_portal_rejected() -> Result<(), Error> {
         portal.close(conn)?;
         let rows_after: Vec<(i32,)> = conn.query_collect("SELECT 42")?;
         assert_eq!(rows_after, vec![(42,)]);
-        tx.commit(conn)?;
         Ok::<_, Error>(rows)
     })?;
     assert_eq!(rows, vec![(1,), (2,), (3,), (4,), (5,)]);

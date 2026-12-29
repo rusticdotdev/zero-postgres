@@ -638,15 +638,19 @@ fn notices_during_copy_are_accepted() -> Result<(), Error> {
 fn works_inside_transaction() -> Result<(), Error> {
     let mut conn = get_conn_with_table()?;
 
-    conn.transaction(|conn, tx| {
+    let result = conn.transaction(|conn, _tx| {
         let rows = conn.copy_in(COPY_BINARY, |copy| copy.push((1_i32, "one")))?;
         assert_eq!(rows, 1);
         assert_eq!(conn.transaction_status(), TransactionStatus::InTransaction);
         assert_usable(conn)?;
         let rows = read_table(conn)?;
         assert_eq!(rows.len(), 2);
-        tx.rollback(conn)
-    })?;
+        Err::<(), _>(Error::InvalidUsage("stopped".into()))
+    });
+    assert!(
+        matches!(&result, Err(Error::InvalidUsage(message)) if message == "stopped"),
+        "{result:?}"
+    );
     assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
     assert_usable_and_unchanged(&mut conn)?;
 
@@ -681,10 +685,10 @@ fn works_inside_transaction() -> Result<(), Error> {
     assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
     assert_usable_and_unchanged(&mut conn)?;
 
-    conn.transaction(|conn, tx| {
+    conn.transaction(|conn, _tx| {
         let rows = conn.copy_in(COPY_BINARY, |copy| copy.push((1_i32, "one")))?;
         assert_eq!(rows, 1);
-        tx.commit(conn)
+        Ok::<_, Error>(())
     })?;
     assert_usable(&mut conn)?;
     let rows = read_table(&mut conn)?;

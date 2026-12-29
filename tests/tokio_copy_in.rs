@@ -741,18 +741,23 @@ async fn notices_during_copy_are_accepted() -> Result<(), Error> {
 async fn works_inside_transaction() -> Result<(), Error> {
     let mut conn = get_conn_with_table().await?;
 
-    conn.transaction(async |conn, tx| {
-        let rows = conn
-            .copy_in(COPY_BINARY, async |copy| copy.push((1_i32, "one")).await)
-            .await?;
-        assert_eq!(rows, 1);
-        assert_eq!(conn.transaction_status(), TransactionStatus::InTransaction);
-        assert_usable(conn).await?;
-        let rows = read_table(conn).await?;
-        assert_eq!(rows.len(), 2);
-        tx.rollback(conn).await
-    })
-    .await?;
+    let result = conn
+        .transaction(async |conn, _tx| {
+            let rows = conn
+                .copy_in(COPY_BINARY, async |copy| copy.push((1_i32, "one")).await)
+                .await?;
+            assert_eq!(rows, 1);
+            assert_eq!(conn.transaction_status(), TransactionStatus::InTransaction);
+            assert_usable(conn).await?;
+            let rows = read_table(conn).await?;
+            assert_eq!(rows.len(), 2);
+            Err::<(), _>(Error::InvalidUsage("stopped".into()))
+        })
+        .await;
+    assert!(
+        matches!(&result, Err(Error::InvalidUsage(message)) if message == "stopped"),
+        "{result:?}"
+    );
     assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
     assert_usable_and_unchanged(&mut conn).await?;
 
@@ -799,12 +804,12 @@ async fn works_inside_transaction() -> Result<(), Error> {
     assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
     assert_usable_and_unchanged(&mut conn).await?;
 
-    conn.transaction(async |conn, tx| {
+    conn.transaction(async |conn, _tx| {
         let rows = conn
             .copy_in(COPY_BINARY, async |copy| copy.push((1_i32, "one")).await)
             .await?;
         assert_eq!(rows, 1);
-        tx.commit(conn).await
+        Ok::<_, Error>(())
     })
     .await?;
     assert_usable(&mut conn).await?;

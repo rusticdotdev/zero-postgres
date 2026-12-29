@@ -27,8 +27,7 @@ use super::conn::timeout;
 ///         process(rows);
 ///     }
 ///
-///     portal.close(conn).await?;
-///     tx.commit(conn).await
+///     portal.close(conn).await
 /// }).await?;
 /// ```
 pub struct NamedPortal<'tx> {

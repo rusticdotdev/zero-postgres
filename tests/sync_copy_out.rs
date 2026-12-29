@@ -311,15 +311,19 @@ fn notices_between_rows_are_not_yielded() -> Result<(), Error> {
 fn works_inside_transaction() -> Result<(), Error> {
     let mut conn = get_conn_with_table()?;
 
-    conn.transaction(|conn, tx| {
+    let result = conn.transaction(|conn, _tx| {
         conn.query_drop("INSERT INTO copy_out_test VALUES (6, 'x6')")?;
         let (rows, chunks) = copy_all(conn, COPY_CSV)?;
         assert_eq!(rows, 6);
         assert_eq!(chunks.last().map(Vec::as_slice), Some(b"6,x6\n".as_slice()));
         assert_eq!(conn.transaction_status(), TransactionStatus::InTransaction);
         assert_usable(conn)?;
-        tx.rollback(conn)
-    })?;
+        Err::<(), _>(Error::InvalidUsage("stopped".into()))
+    });
+    assert!(
+        matches!(&result, Err(Error::InvalidUsage(message)) if message == "stopped"),
+        "{result:?}"
+    );
     assert_eq!(conn.transaction_status(), TransactionStatus::Idle);
     assert_usable(&mut conn)?;
 

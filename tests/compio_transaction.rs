@@ -57,40 +57,6 @@ impl TestTable {
 }
 
 #[compio::test]
-async fn transaction_explicit_commit() -> Result<(), Error> {
-    let mut conn = get_conn().await?;
-    let table = TestTable::new(&mut conn).await?;
-    let sql = table.insert_sql();
-
-    conn.transaction(async |conn, tx| {
-        conn.exec_drop(sql.as_str(), (42,)).await?;
-        tx.commit(conn).await
-    })
-    .await?;
-
-    assert_eq!(table.count(&mut conn).await?, 1);
-    table.cleanup(&mut conn).await;
-    Ok(())
-}
-
-#[compio::test]
-async fn transaction_explicit_rollback() -> Result<(), Error> {
-    let mut conn = get_conn().await?;
-    let table = TestTable::new(&mut conn).await?;
-    let sql = table.insert_sql();
-
-    conn.transaction(async |conn, tx| {
-        conn.exec_drop(sql.as_str(), (42,)).await?;
-        tx.rollback(conn).await
-    })
-    .await?;
-
-    assert_eq!(table.count(&mut conn).await?, 0);
-    table.cleanup(&mut conn).await;
-    Ok(())
-}
-
-#[compio::test]
 async fn transaction_implicit_commit_on_ok() -> Result<(), Error> {
     let mut conn = get_conn().await?;
     let table = TestTable::new(&mut conn).await?;
@@ -338,7 +304,7 @@ async fn transaction_closure_error_keeps_connection_usable() -> Result<(), Error
 
 fn assert_transaction_ended_by_query<T: std::fmt::Debug>(conn: &Conn, result: &Result<T, Error>) {
     assert!(
-        matches!(result, Err(Error::InvalidUsage(message)) if message.contains("requires Transaction::commit or Transaction::rollback")),
+        matches!(result, Err(Error::InvalidUsage(message)) if message.contains("requires returning Ok or Err from the closure")),
         "{result:?}"
     );
     assert!(conn.is_broken());
@@ -421,18 +387,14 @@ async fn transaction_ignoring_commit_by_query_error_returns_error() -> Result<()
 }
 
 #[compio::test]
-async fn transaction_allows_savepoint_and_transaction_after_commit() -> Result<(), Error> {
+async fn transaction_allows_savepoint() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    conn.transaction(async |conn, tx| {
+    conn.transaction(async |conn, _tx| {
         conn.query_drop("SAVEPOINT s").await?;
         conn.query_drop("SELECT 1/0").await.unwrap_err();
         conn.query_drop("ROLLBACK TO s").await?;
-        conn.query_drop("RELEASE s").await?;
-        tx.commit(conn).await?;
-        conn.query_drop("SELECT 1").await?;
-        conn.query_drop("BEGIN").await?;
-        conn.query_drop("ROLLBACK").await
+        conn.query_drop("RELEASE s").await
     })
     .await?;
 

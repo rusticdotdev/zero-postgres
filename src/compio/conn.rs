@@ -810,22 +810,19 @@ impl Conn {
         std::mem::DropGuard::dismiss(guard);
         self.expects_open_transaction = false;
 
-        // If still in a transaction (not committed or rolled back explicitly)
-        if self.in_transaction() {
-            match &result {
-                Ok(_) => {
-                    // Clean exit with Ok - commit the transaction
-                    self.query_drop("COMMIT").await?;
-                }
-                Err(_) => {
-                    // Exit with error - rollback the transaction
-                    // Ignore rollback errors to preserve original error
-                    let _ = self.query_drop("ROLLBACK").await;
-                }
+        match result {
+            Ok(value) => {
+                // Clean exit with Ok - commit the transaction
+                self.query_drop("COMMIT").await?;
+                Ok(value)
+            }
+            Err(closure_error) => {
+                // Exit with error - rollback the transaction
+                // Ignore rollback errors to preserve original error
+                let _ = self.query_drop("ROLLBACK").await;
+                Err(closure_error)
             }
         }
-
-        result
     }
 }
 

@@ -820,8 +820,7 @@ fn named_portal_handler_error_keeps_connection_usable() -> Result<()> {
         let rows: Vec<(i32,)> = portal.exec_collect(conn, 0)?;
         assert_eq!(rows, [(5,)]);
         assert!(portal.is_complete());
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
 
     assert_connection_usable(&mut conn)

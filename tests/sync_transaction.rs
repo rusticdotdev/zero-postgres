@@ -48,38 +48,6 @@ impl TestTable {
 }
 
 #[test]
-fn transaction_explicit_commit() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-    let table = TestTable::new(&mut conn)?;
-    let sql = table.insert_sql();
-
-    conn.transaction(|conn, tx| {
-        conn.exec_drop(sql.as_str(), (42,))?;
-        tx.commit(conn)
-    })?;
-
-    assert_eq!(table.count(&mut conn)?, 1);
-    table.cleanup(&mut conn);
-    Ok(())
-}
-
-#[test]
-fn transaction_explicit_rollback() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-    let table = TestTable::new(&mut conn)?;
-    let sql = table.insert_sql();
-
-    conn.transaction(|conn, tx| {
-        conn.exec_drop(sql.as_str(), (42,))?;
-        tx.rollback(conn)
-    })?;
-
-    assert_eq!(table.count(&mut conn)?, 0);
-    table.cleanup(&mut conn);
-    Ok(())
-}
-
-#[test]
 fn transaction_implicit_commit_on_ok() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let table = TestTable::new(&mut conn)?;
@@ -278,7 +246,7 @@ fn transaction_closure_error_keeps_connection_usable() -> Result<(), Error> {
 
 fn assert_transaction_ended_by_query<T: std::fmt::Debug>(conn: &Conn, result: &Result<T, Error>) {
     assert!(
-        matches!(result, Err(Error::InvalidUsage(message)) if message.contains("requires Transaction::commit or Transaction::rollback")),
+        matches!(result, Err(Error::InvalidUsage(message)) if message.contains("requires returning Ok or Err from the closure")),
         "{result:?}"
     );
     assert!(conn.is_broken());
@@ -348,18 +316,14 @@ fn transaction_ignoring_commit_by_query_error_returns_error() -> Result<(), Erro
 }
 
 #[test]
-fn transaction_allows_savepoint_and_transaction_after_commit() -> Result<(), Error> {
+fn transaction_allows_savepoint() -> Result<(), Error> {
     let mut conn = get_conn()?;
 
-    conn.transaction(|conn, tx| {
+    conn.transaction(|conn, _tx| {
         conn.query_drop("SAVEPOINT s")?;
         conn.query_drop("SELECT 1/0").unwrap_err();
         conn.query_drop("ROLLBACK TO s")?;
-        conn.query_drop("RELEASE s")?;
-        tx.commit(conn)?;
-        conn.query_drop("SELECT 1")?;
-        conn.query_drop("BEGIN")?;
-        conn.query_drop("ROLLBACK")
+        conn.query_drop("RELEASE s")
     })?;
 
     conn.query_drop("BEGIN")?;

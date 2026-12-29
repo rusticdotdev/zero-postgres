@@ -228,7 +228,7 @@ async fn named_portal_exec_error_returned_from_transaction_keeps_connection_usab
             let rows = portal.exec_collect::<(i32,)>(conn, 2).await?;
             assert_eq!(rows, [(5,), (10,)]);
             portal.exec_collect::<(i32,)>(conn, 2).await?;
-            tx.commit(conn).await
+            Ok::<_, Error>(())
         })
         .await;
 
@@ -244,26 +244,31 @@ async fn named_portal_exec_error_returned_from_transaction_keeps_connection_usab
 async fn named_portal_exec_error_then_rollback_keeps_connection_usable() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    conn.transaction(async |conn, tx| {
-        let mut portal = tx
-            .exec_portal_named(conn, "SELECT 10 / (3 - g) FROM generate_series(1, 5) g", ())
-            .await?;
-        let rows = portal.exec_collect::<(i32,)>(conn, 2).await?;
-        assert_eq!(rows, [(5,), (10,)]);
-        let result = portal.exec_collect::<(i32,)>(conn, 2).await;
-        assert!(
-            matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
-            "{result:?}"
-        );
-        assert!(conn.in_transaction());
-        let result = portal.exec_collect::<(i32,)>(conn, 2).await;
-        assert!(
-            matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "25P02"),
-            "{result:?}"
-        );
-        tx.rollback(conn).await
-    })
-    .await?;
+    let result = conn
+        .transaction(async |conn, tx| {
+            let mut portal = tx
+                .exec_portal_named(conn, "SELECT 10 / (3 - g) FROM generate_series(1, 5) g", ())
+                .await?;
+            let rows = portal.exec_collect::<(i32,)>(conn, 2).await?;
+            assert_eq!(rows, [(5,), (10,)]);
+            let result = portal.exec_collect::<(i32,)>(conn, 2).await;
+            assert!(
+                matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+                "{result:?}"
+            );
+            assert!(conn.in_transaction());
+            let result = portal.exec_collect::<(i32,)>(conn, 2).await;
+            assert!(
+                matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "25P02"),
+                "{result:?}"
+            );
+            Err::<(), _>(Error::InvalidUsage("stopped".into()))
+        })
+        .await;
+    assert!(
+        matches!(&result, Err(Error::InvalidUsage(message)) if message == "stopped"),
+        "{result:?}"
+    );
 
     assert!(!conn.in_transaction());
     assert_connection_usable(&mut conn).await
@@ -284,7 +289,7 @@ async fn named_portal_creation_error_keeps_connection_usable() -> Result<(), Err
                 portal.as_ref().err()
             );
             portal?;
-            tx.commit(conn).await
+            Ok::<_, Error>(())
         })
         .await;
 

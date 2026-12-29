@@ -949,25 +949,6 @@ impl Conn {
     /// If the closure returns `Ok`, the transaction is automatically committed.\
     /// If the closure returns `Err`, the transaction is automatically rolled back.
     ///
-    /// # Explicit Commit/Rollback
-    ///
-    /// Use `tx.commit()` or `tx.rollback()` for explicit control:
-    ///
-    /// ```
-    /// # fn example(conn: &mut zero_postgres::sync::Conn, some_condition: bool) -> zero_postgres::Result<()> {
-    /// conn.transaction(|conn, tx| {
-    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
-    ///
-    ///     if some_condition {
-    ///         tx.commit(conn)
-    ///     } else {
-    ///         tx.rollback(conn)
-    ///     }
-    /// })?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
     /// # Nested Transactions
     ///
     /// Nested transactions are not supported. Calling `transaction` while already in a transaction returns `Error::InvalidUsage`.
@@ -1012,22 +993,19 @@ impl Conn {
         std::mem::DropGuard::dismiss(guard);
         self.expects_open_transaction = false;
 
-        // If still in a transaction (not committed or rolled back explicitly)
-        if self.in_transaction() {
-            match &result {
-                Ok(_) => {
-                    // Clean exit with Ok - commit the transaction
-                    self.query_drop("COMMIT")?;
-                }
-                Err(_) => {
-                    // Exit with error - rollback the transaction
-                    // Ignore rollback errors to preserve original error
-                    let _ = self.query_drop("ROLLBACK");
-                }
+        match result {
+            Ok(value) => {
+                // Clean exit with Ok - commit the transaction
+                self.query_drop("COMMIT")?;
+                Ok(value)
+            }
+            Err(closure_error) => {
+                // Exit with error - rollback the transaction
+                // Ignore rollback errors to preserve original error
+                let _ = self.query_drop("ROLLBACK");
+                Err(closure_error)
             }
         }
-
-        result
     }
 
     // === Low-level Extended Query Protocol ===

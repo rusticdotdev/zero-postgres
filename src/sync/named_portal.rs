@@ -26,8 +26,7 @@ use super::Conn;
 ///         process(rows);
 ///     }
 ///
-///     portal.close(conn)?;
-///     tx.commit(conn)
+///     portal.close(conn)
 /// })?;
 /// ```
 pub struct NamedPortal<'tx> {

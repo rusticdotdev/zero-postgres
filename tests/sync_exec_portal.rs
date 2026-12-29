@@ -31,8 +31,7 @@ fn exec_portal_basic() -> Result<(), Error> {
         let total: i32 = rows.iter().map(|(n,)| n).sum();
         assert_eq!(total, 15); // 1+2+3+4+5
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -57,8 +56,7 @@ fn exec_portal_batched() -> Result<(), Error> {
         assert_eq!(all_rows, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(batches, 4); // 3+3+3+1 rows in 4 batches
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -76,8 +74,7 @@ fn exec_portal_empty_result() -> Result<(), Error> {
         assert!(portal.is_complete());
         assert_eq!(rows.len(), 0);
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -96,8 +93,7 @@ fn exec_portal_with_params() -> Result<(), Error> {
         let total: i32 = rows.iter().map(|(n,)| n).sum();
         assert_eq!(total, 15);
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -114,8 +110,7 @@ fn exec_portal_with_raw_sql() -> Result<(), Error> {
         let total: i32 = rows.iter().map(|(n,)| n).sum();
         assert_eq!(total, 15);
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -133,8 +128,7 @@ fn exec_portal_with_raw_sql_and_params() -> Result<(), Error> {
         let total: i32 = rows.iter().map(|(n,)| n).sum();
         assert_eq!(total, 15);
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -157,8 +151,7 @@ fn exec_portal_portal_name() -> Result<(), Error> {
         let _: Vec<(i32,)> = portal2.exec_collect(conn, 0)?;
 
         portal1.close(conn)?;
-        portal2.close(conn)?;
-        tx.commit(conn)
+        portal2.close(conn)
     })?;
     Ok(())
 }
@@ -190,8 +183,7 @@ fn exec_portal_multiple_portals() -> Result<(), Error> {
         assert_eq!(rows2.iter().map(|(n,)| *n).collect::<Vec<_>>(), vec![12]);
 
         portal1.close(conn)?;
-        portal2.close(conn)?;
-        tx.commit(conn)
+        portal2.close(conn)
     })?;
     Ok(())
 }
@@ -213,8 +205,7 @@ fn exec_portal_is_complete_tracking() -> Result<(), Error> {
         let _: Vec<(i32,)> = portal.exec_collect(conn, 0)?;
         assert!(portal.is_complete());
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -235,8 +226,7 @@ fn exec_portal_foreach_basic() -> Result<(), Error> {
         assert!(portal.is_complete());
         assert_eq!(total, 15); // 1+2+3+4+5
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }
@@ -261,8 +251,7 @@ fn exec_portal_foreach_batched() -> Result<(), Error> {
         assert_eq!(all_rows, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(batches, 4); // 3+3+3+1 rows in 4 batches
 
-        portal.close(conn)?;
-        tx.commit(conn)
+        portal.close(conn)
     })?;
     Ok(())
 }

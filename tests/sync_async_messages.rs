@@ -247,9 +247,8 @@ impl ObservedConnection {
         assert_eq!(first, Some((round, 300_000)));
         assert_eq!(second, Some((-round, 1_000)));
 
-        let deleted = self.conn.transaction(|conn, tx| {
+        let deleted = self.conn.transaction(|conn, _tx| {
             let deleted = conn.exec_drop("DELETE FROM mixed WHERE id > $1", (0_i32,))?;
-            tx.commit(conn)?;
             Ok::<_, Error>(deleted)
         })?;
         assert_eq!(deleted, Some(MIXED_OPERATION_ROWS as u64));
@@ -840,7 +839,7 @@ fn notifications_wait_for_the_end_of_the_transaction() -> Result<(), Error> {
 
         for commits in [true, false] {
             let received_before = received.notification_count();
-            listener.conn.transaction(|conn, tx| {
+            let result = listener.conn.transaction(|conn, _tx| {
                 notifier.send(1_000)?;
                 for number in 0..10_i32 {
                     let row: Option<(i32,)> = conn.exec_first("SELECT $1::int", (number,))?;
@@ -849,10 +848,17 @@ fn notifications_wait_for_the_end_of_the_transaction() -> Result<(), Error> {
                 }
                 assert_eq!(received.notification_count(), received_before);
                 match commits {
-                    true => tx.commit(conn),
-                    false => tx.rollback(conn),
+                    true => Ok(()),
+                    false => Err(Error::InvalidUsage("stopped".into())),
                 }
-            })?;
+            });
+            match commits {
+                true => result?,
+                false => assert!(
+                    matches!(&result, Err(Error::InvalidUsage(message)) if message == "stopped"),
+                    "{result:?}"
+                ),
+            }
             notifier.assert_all_received_by(&mut listener)?;
         }
         Ok(())

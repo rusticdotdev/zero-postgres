@@ -23,9 +23,9 @@ let rows: Vec<(i32, String)> = conn.query_collect("SELECT id, name FROM users")?
 let rows: Vec<(i32, String)> = conn.exec_collect("SELECT * FROM users WHERE id = $1", (42i32,))?;
 
 // Transaction
-conn.transaction(|conn, tx| {
+conn.transaction(|conn, _tx| {
     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Bob",))?;
-    tx.commit(conn)
+    Ok::<_, Error>(())
 })?;
 ```

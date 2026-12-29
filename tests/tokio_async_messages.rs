@@ -268,11 +268,10 @@ impl ObservedConnection {
 
         let deleted = self
             .conn
-            .transaction(async |conn, tx| {
+            .transaction(async |conn, _tx| {
                 let deleted = conn
                     .exec_drop("DELETE FROM mixed WHERE id > $1", (0_i32,))
                     .await?;
-                tx.commit(conn).await?;
                 Ok::<_, Error>(deleted)
             })
             .await?;
@@ -935,9 +934,9 @@ fn notifications_wait_for_the_end_of_the_transaction() -> Result<(), Error> {
 
         for commits in [true, false] {
             let received_before = received.notification_count();
-            listener
+            let result = listener
                 .conn
-                .transaction(async |conn, tx| {
+                .transaction(async |conn, _tx| {
                     notifier.send(1_000).await?;
                     for number in 0..10_i32 {
                         let row: Option<(i32,)> =
@@ -947,11 +946,18 @@ fn notifications_wait_for_the_end_of_the_transaction() -> Result<(), Error> {
                     }
                     assert_eq!(received.notification_count(), received_before);
                     match commits {
-                        true => tx.commit(conn).await,
-                        false => tx.rollback(conn).await,
+                        true => Ok(()),
+                        false => Err(Error::InvalidUsage("stopped".into())),
                     }
                 })
-                .await?;
+                .await;
+            match commits {
+                true => result?,
+                false => assert!(
+                    matches!(&result, Err(Error::InvalidUsage(message)) if message == "stopped"),
+                    "{result:?}"
+                ),
+            }
             notifier.assert_all_received_by(&mut listener).await?;
         }
         Ok(())
