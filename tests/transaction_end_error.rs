@@ -145,6 +145,7 @@ enum Closure {
     Succeeds,
     Stops,
     Queries,
+    IgnoresQueryError,
 }
 
 #[derive(Debug, PartialEq)]
@@ -152,6 +153,7 @@ enum Returned {
     UserError,
     ServerError(String),
     ProtocolBug,
+    InvalidUsage,
     Other(String),
 }
 
@@ -163,7 +165,7 @@ struct Case {
     is_broken: bool,
 }
 
-fn cases() -> [Case; 8] {
+fn cases() -> [Case; 10] {
     let server_error = |sqlstate: &str| Returned::ServerError(sqlstate.into());
     [
         Case {
@@ -226,6 +228,26 @@ fn cases() -> [Case; 8] {
             is_broken: true,
         },
         Case {
+            name: "Ok after a failed query",
+            closure: Closure::IgnoresQueryError,
+            exchanges: &[
+                ("SELECT 1", Reply::ErrorInTransaction("22012")),
+                ("ROLLBACK", Reply::Complete("ROLLBACK")),
+            ],
+            returned: Returned::InvalidUsage,
+            is_broken: false,
+        },
+        Case {
+            name: "Ok after a failed query and connection broken by ROLLBACK",
+            closure: Closure::IgnoresQueryError,
+            exchanges: &[
+                ("SELECT 1", Reply::ErrorInTransaction("22012")),
+                ("ROLLBACK", Reply::Fatal("57P01")),
+            ],
+            returned: server_error("57P01"),
+            is_broken: true,
+        },
+        Case {
             name: "connection broken in the closure",
             closure: Closure::Queries,
             exchanges: &[("SELECT 1", Reply::Fatal("57P01"))],
@@ -242,6 +264,7 @@ impl Case {
             Err(UserError::Library(Error::Server(server))) => {
                 Returned::ServerError(server.sqlstate_code().into())
             }
+            Err(UserError::Library(Error::InvalidUsage(_))) => Returned::InvalidUsage,
             Err(UserError::Library(Error::ProtocolBug(message))) if message.contains("XX000") => {
                 Returned::ProtocolBug
             }
@@ -264,6 +287,10 @@ fn sync_transaction_end_errors() -> TestResult {
             Closure::Succeeds => Ok(()),
             Closure::Stops => Err(UserError::Stopped),
             Closure::Queries => Ok(conn.query_drop("SELECT 1").map(|_| ())?),
+            Closure::IgnoresQueryError => {
+                conn.query_drop("SELECT 1").unwrap_err();
+                Ok(())
+            }
         });
         case.check(result, conn.is_broken(), conn.in_transaction());
         server.join()?;
@@ -281,6 +308,10 @@ async fn tokio_transaction_end_errors() -> TestResult {
                 Closure::Succeeds => Ok(()),
                 Closure::Stops => Err(UserError::Stopped),
                 Closure::Queries => Ok(conn.query_drop("SELECT 1").await.map(|_| ())?),
+                Closure::IgnoresQueryError => {
+                    conn.query_drop("SELECT 1").await.unwrap_err();
+                    Ok(())
+                }
             })
             .await;
         case.check(result, conn.is_broken(), conn.in_transaction());
@@ -299,6 +330,10 @@ async fn compio_transaction_end_errors() -> TestResult {
                 Closure::Succeeds => Ok(()),
                 Closure::Stops => Err(UserError::Stopped),
                 Closure::Queries => Ok(conn.query_drop("SELECT 1").await.map(|_| ())?),
+                Closure::IgnoresQueryError => {
+                    conn.query_drop("SELECT 1").await.unwrap_err();
+                    Ok(())
+                }
             })
             .await;
         case.check(result, conn.is_broken(), conn.in_transaction());

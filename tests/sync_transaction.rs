@@ -331,3 +331,23 @@ fn transaction_allows_savepoint() -> Result<(), Error> {
     assert!(!conn.is_broken());
     Ok(())
 }
+
+#[test]
+fn transaction_returning_ok_after_failed_query_rolls_back() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    let table = TestTable::new(&mut conn)?;
+    let sql = table.insert_sql();
+
+    let result = conn.transaction(|conn, _tx| {
+        conn.exec_drop(sql.as_str(), (1,))?;
+        conn.query_drop("SELECT 1/0").unwrap_err();
+        Ok::<_, Error>(())
+    });
+
+    assert!(matches!(result, Err(Error::InvalidUsage(_))), "{result:?}");
+    assert!(!conn.is_broken());
+    assert!(!conn.in_transaction());
+    assert_eq!(table.count(&mut conn)?, 0);
+    table.cleanup(&mut conn);
+    Ok(())
+}

@@ -34,7 +34,9 @@ use crate::state::extended::{
     SyncStateMachine,
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
-use crate::state::{StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_result};
+use crate::state::{
+    OK_AFTER_FAILED_QUERY, StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_result,
+};
 use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
@@ -973,7 +975,7 @@ impl Conn {
     /// | The closure returns `Ok(r)` and the implicit `COMMIT` succeeds | `Ok(r)` |
     /// | The closure returns `Ok(r)` and the implicit `COMMIT` fails | The `Err` from the implicit `COMMIT` |
     /// | The closure returns `Err(e)` | `Err(e)` |
-    /// | The closure ignores the error of a failed query and returns `Ok(r)` | `Ok(r)`, but the server rolls the transaction back |
+    /// | The closure ignores the error of a failed query and returns `Ok(r)` | `Error::InvalidUsage`, after rolling the transaction back |
     pub fn transaction<F, R, E>(&mut self, f: F) -> std::result::Result<R, E>
     where
         F: FnOnce(&mut Conn, super::transaction::Transaction<'_>) -> std::result::Result<R, E>,
@@ -994,6 +996,9 @@ impl Conn {
         self.expects_open_transaction = false;
 
         let error = match result {
+            Ok(_) if !self.is_broken && self.transaction_status.is_failed() => {
+                Error::InvalidUsage(OK_AFTER_FAILED_QUERY.into()).into()
+            }
             // Clean exit with Ok - commit the transaction
             Ok(value) => match self.query_drop("COMMIT") {
                 Ok(_) => return Ok(value),

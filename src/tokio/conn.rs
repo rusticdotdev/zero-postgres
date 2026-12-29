@@ -34,7 +34,9 @@ use crate::state::extended::{
     SyncStateMachine,
 };
 use crate::state::simple_query::SimpleQueryStateMachine;
-use crate::state::{StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_result};
+use crate::state::{
+    OK_AFTER_FAILED_QUERY, StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_result,
+};
 use crate::statement::{IntoStatement, Statement};
 use crate::type_registry::{CatalogRow, TypeNames};
 
@@ -985,6 +987,9 @@ impl Conn {
         self.expects_open_transaction = false;
 
         let error = match result {
+            Ok(_) if !self.is_broken && self.transaction_status.is_failed() => {
+                Error::InvalidUsage(OK_AFTER_FAILED_QUERY.into()).into()
+            }
             // Clean exit with Ok - commit the transaction
             Ok(value) => match self.query_drop("COMMIT").await {
                 Ok(_) => return Ok(value),

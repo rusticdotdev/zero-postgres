@@ -26,6 +26,7 @@ pub(crate) const COPY_IN_RESPONSE_TO_QUERY: &str = "`COPY .. FROM STDIN` require
 const COPY_OUT_RESPONSE_TO_QUERY: &str = "`COPY .. TO STDOUT` requires Conn::copy_out";
 pub(crate) const TRANSACTION_ENDED_BY_QUERY: &str =
     "`COMMIT` or `ROLLBACK` inside Conn::transaction requires returning Ok or Err from the closure";
+pub(crate) const OK_AFTER_FAILED_QUERY: &str = "the transaction was rolled back because a query failed, but the Conn::transaction closure returned Ok; return the error";
 
 /// Trait for state machines that can be driven by a connection.
 pub trait StateMachine {
