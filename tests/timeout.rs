@@ -17,6 +17,7 @@ const RESTARTED_TIMEOUT: Duration = Duration::from_secs(1);
 const TIMEOUT_TOLERANCE: Duration = Duration::from_millis(20);
 const UPPER_BOUND: Duration = Duration::from_secs(5);
 const SSL_REQUEST_CODE: u32 = 80_877_103;
+const RECEIVE_BUFFER_SIZE: usize = 64 * 1024;
 
 // ─── Fake Server ──────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ impl FakeServer {
         F: FnOnce(TcpStream) -> std::io::Result<()> + Send + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0")?;
+        socket2::SockRef::from(&listener).set_recv_buffer_size(RECEIVE_BUFFER_SIZE)?;
         let port = listener.local_addr()?.port();
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept()?;
@@ -318,10 +320,10 @@ async fn compio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult 
 const TIMEOUT_MS: Option<u32> = Some(300);
 const RESTARTED_TIMEOUT_MS: Option<u32> = Some(1_000);
 const READ_TIMEOUT_MS: Option<u32> = Some(10_000);
-const UNSENDABLE_SQL_LENGTH: usize = 64 * 1024 * 1024;
+const UNSENDABLE_SQL_LENGTH: usize = 8 * 1024 * 1024;
 const PARTIAL_WRITE_DELAY: Duration = Duration::from_millis(200);
 const PARTIAL_READ_DELAY: Duration = Duration::from_millis(100);
-const PARTIAL_READ_LENGTH: usize = 4 * 1024 * 1024;
+const PARTIAL_READ_LENGTH: usize = 512 * 1024;
 
 #[cfg(not(windows))]
 fn stop_reading_after_startup() -> std::io::Result<(FakeServer, mpsc::Sender<()>)> {
@@ -368,15 +370,18 @@ fn trickle_response_after_startup() -> std::io::Result<FakeServer> {
 
 fn read_slowly_after_startup() -> std::io::Result<FakeServer> {
     FakeServer::spawn(|mut stream| {
+        let mut part = vec![0u8; PARTIAL_READ_LENGTH];
         read_startup(&mut stream)?;
         write_ready(&mut stream)?;
         let mut header = [0u8; 5];
         stream.read_exact(&mut header)?;
         let [_, length @ ..] = header;
-        let mut body = vec![0u8; (u32::from_be_bytes(length) as usize).saturating_sub(4)];
-        for part in body.chunks_mut(PARTIAL_READ_LENGTH) {
+        let mut remaining = (u32::from_be_bytes(length) as usize).saturating_sub(4);
+        while remaining > 0 {
             thread::sleep(PARTIAL_READ_DELAY);
-            stream.read_exact(part)?;
+            let part_length = remaining.min(PARTIAL_READ_LENGTH);
+            stream.read_exact(&mut part[..part_length])?;
+            remaining -= part_length;
         }
         write_command_complete(&mut stream, "SELECT 1")?;
         write_ready_for_query(&mut stream)?;
