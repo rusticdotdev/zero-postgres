@@ -2,7 +2,7 @@ use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
 use crate::protocol::backend::DataRow;
 use crate::protocol::types::Oid;
-use crate::state::copy::{CopyInStateMachine, CopyOutStateMachine, merge_usage_error};
+use crate::state::copy::{CopyInStateMachine, CopyOutStateMachine};
 
 use super::Conn;
 use super::conn::timeout;
@@ -98,7 +98,7 @@ impl<'conn> CopyOut<'conn> {
             self.conn.drive(&mut self.state_machine),
         )
         .await;
-        merge_usage_error(result, self.state_machine.check_copy_out())
+        self.state_machine.check_copy_out(result)
     }
 
     fn rows(&self) -> Result<u64> {
@@ -195,7 +195,7 @@ impl<'conn> CopyIn<'conn> {
             self.conn.drive(&mut self.state_machine),
         )
         .await;
-        merge_usage_error(result, self.state_machine.check_copy_in())
+        self.state_machine.check_copy_in(result)
     }
 
     fn rows(&self) -> Result<u64> {

@@ -29,14 +29,6 @@ const BINARY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 const BINARY_TRAILER: i16 = -1;
 const COPY_IN_FLUSH_THRESHOLD: usize = 64 * 1024;
 
-pub(crate) fn merge_usage_error(driven: Result<()>, usage: Result<()>) -> Result<()> {
-    match (driven, usage) {
-        (Err(error), _) if error.is_connection_broken() => Err(error),
-        (_, Err(usage_error)) => Err(usage_error),
-        (driven, Ok(())) => driven,
-    }
-}
-
 fn is_binary(copy_response: &[u8]) -> Result<bool> {
     let (format, _) = read_u8(copy_response)?;
     Ok(matches!(
@@ -77,10 +69,10 @@ fn binary_header_length(copy_data: &[u8]) -> Result<usize> {
     }
 }
 
-fn discard_unexpected_response(buffer_set: &mut BufferSet, usage: &str) -> Result<Action> {
+fn discard_unexpected_response(buffer_set: &mut BufferSet, error_message: &str) -> Result<Action> {
     match buffer_set.type_byte {
         msg_type::COPY_IN_RESPONSE => {
-            write_copy_fail(&mut buffer_set.write_buffer.bytes, usage)?;
+            write_copy_fail(&mut buffer_set.write_buffer.bytes, error_message)?;
             Ok(Action::ReadMessage)
         }
         msg_type::ROW_DESCRIPTION
@@ -210,10 +202,11 @@ impl CopyOutStateMachine {
         self.rows
     }
 
-    pub fn check_copy_out(&self) -> Result<()> {
-        match self.not_copy_out {
-            true => Err(Error::InvalidUsage(NOT_COPY_OUT.into())),
-            false => Ok(()),
+    pub fn check_copy_out(&self, result: Result<()>) -> Result<()> {
+        match result {
+            Err(error) if error.is_connection_broken() => Err(error),
+            _ if self.not_copy_out => Err(Error::InvalidUsage(NOT_COPY_OUT.into())),
+            _ => result,
         }
     }
 }
@@ -314,10 +307,11 @@ impl CopyInStateMachine {
         self.rows
     }
 
-    pub fn check_copy_in(&self) -> Result<()> {
-        match self.not_copy_in {
-            true => Err(Error::InvalidUsage(NOT_COPY_IN.into())),
-            false => Ok(()),
+    pub fn check_copy_in(&self, result: Result<()>) -> Result<()> {
+        match result {
+            Err(error) if error.is_connection_broken() => Err(error),
+            _ if self.not_copy_in => Err(Error::InvalidUsage(NOT_COPY_IN.into())),
+            _ => result,
         }
     }
 
