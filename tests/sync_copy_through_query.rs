@@ -70,7 +70,7 @@ impl Drop for Table {
 
 fn assert_rejected<T: std::fmt::Debug>(conn: &mut Conn, result: Result<T, Error>, expected: &str) {
     assert!(
-        matches!(&result, Err(Error::InvalidUsage(message)) if message == expected),
+        matches!(&result, Err(Error::Unsupported(message)) if message == expected),
         "{result:?}"
     );
     assert!(conn.is_broken());

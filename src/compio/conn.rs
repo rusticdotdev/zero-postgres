@@ -365,7 +365,7 @@ impl Conn {
                 }
                 Action::ReadyForQuery(transaction_status) => {
                     if conn.expects_open_transaction && !transaction_status.in_transaction() {
-                        return Err(Error::InvalidUsage(TRANSACTION_ENDED_BY_QUERY.into()));
+                        return Err(Error::Unsupported(TRANSACTION_ENDED_BY_QUERY.into()));
                     }
                     conn.transaction_status = transaction_status;
                     break;
@@ -831,9 +831,12 @@ impl Conn {
         };
         match rollback {
             Ok(_) => Err(error),
+            Err(rollback_error) if rollback_error.is_connection_broken() => {
+                Err(rollback_error.into())
+            }
             Err(rollback_error) => {
                 self.is_broken = true;
-                Err(rollback_error.into())
+                Err(Error::ProtocolBug(format!("ROLLBACK failed: {rollback_error}")).into())
             }
         }
     }

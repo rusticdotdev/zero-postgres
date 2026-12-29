@@ -246,7 +246,7 @@ fn transaction_closure_error_keeps_connection_usable() -> Result<(), Error> {
 
 fn assert_transaction_ended_by_query<T: std::fmt::Debug>(conn: &Conn, result: &Result<T, Error>) {
     assert!(
-        matches!(result, Err(Error::InvalidUsage(message)) if message.contains("requires returning Ok or Err from the closure")),
+        matches!(result, Err(Error::Unsupported(message)) if message.contains("requires returning Ok or Err from the closure")),
         "{result:?}"
     );
     assert!(conn.is_broken());

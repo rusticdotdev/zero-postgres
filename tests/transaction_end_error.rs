@@ -151,6 +151,7 @@ enum Closure {
 enum Returned {
     UserError,
     ServerError(String),
+    ProtocolBug,
     Other(String),
 }
 
@@ -214,7 +215,7 @@ fn cases() -> [Case; 8] {
             name: "ROLLBACK error other than cancellation",
             closure: Closure::Stops,
             exchanges: &[("ROLLBACK", Reply::ErrorInTransaction("XX000"))],
-            returned: server_error("XX000"),
+            returned: Returned::ProtocolBug,
             is_broken: true,
         },
         Case {
@@ -240,6 +241,9 @@ impl Case {
             Err(UserError::Stopped) => Returned::UserError,
             Err(UserError::Library(Error::Server(server))) => {
                 Returned::ServerError(server.sqlstate_code().into())
+            }
+            Err(UserError::Library(Error::ProtocolBug(message))) if message.contains("XX000") => {
+                Returned::ProtocolBug
             }
             other => Returned::Other(format!("{other:?}")),
         };

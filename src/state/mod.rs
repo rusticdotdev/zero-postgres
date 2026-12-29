@@ -38,8 +38,8 @@ pub trait StateMachine {
 
 pub(crate) fn reject_copy_response(type_byte: u8) -> Result<()> {
     match type_byte {
-        msg_type::COPY_IN_RESPONSE => Err(Error::InvalidUsage(COPY_IN_RESPONSE_TO_QUERY.into())),
-        msg_type::COPY_OUT_RESPONSE => Err(Error::InvalidUsage(COPY_OUT_RESPONSE_TO_QUERY.into())),
+        msg_type::COPY_IN_RESPONSE => Err(Error::Unsupported(COPY_IN_RESPONSE_TO_QUERY.into())),
+        msg_type::COPY_OUT_RESPONSE => Err(Error::Unsupported(COPY_OUT_RESPONSE_TO_QUERY.into())),
         _ => Ok(()),
     }
 }
@@ -206,12 +206,12 @@ mod tests {
     ) {
         let copy_in = step_message(&mut copy_in_machine, msg_type::COPY_IN_RESPONSE);
         assert!(
-            matches!(&copy_in, Err(Error::InvalidUsage(message)) if message == COPY_IN_RESPONSE_TO_QUERY),
+            matches!(&copy_in, Err(Error::Unsupported(message)) if message == COPY_IN_RESPONSE_TO_QUERY),
             "{copy_in:?}"
         );
         let copy_out = step_message(&mut copy_out_machine, msg_type::COPY_OUT_RESPONSE);
         assert!(
-            matches!(&copy_out, Err(Error::InvalidUsage(message)) if message == COPY_OUT_RESPONSE_TO_QUERY),
+            matches!(&copy_out, Err(Error::Unsupported(message)) if message == COPY_OUT_RESPONSE_TO_QUERY),
             "{copy_out:?}"
         );
     }
@@ -319,7 +319,7 @@ mod tests {
             msg_type::COPY_IN_RESPONSE,
         );
         assert!(
-            matches!(&copy_in, Err(Error::InvalidUsage(message)) if message == COPY_IN_RESPONSE_TO_QUERY),
+            matches!(&copy_in, Err(Error::Unsupported(message)) if message == COPY_IN_RESPONSE_TO_QUERY),
             "{copy_in:?}"
         );
         let copy_out = step_message(

@@ -225,7 +225,7 @@ impl StateMachine for PipelineDrainStateMachine {
                 }
             }
             msg_type::COPY_IN_RESPONSE => {
-                Err(Error::InvalidUsage(super::COPY_IN_RESPONSE_TO_QUERY.into()))
+                Err(Error::Unsupported(super::COPY_IN_RESPONSE_TO_QUERY.into()))
             }
             _ => Ok(Action::ReadMessage),
         }

@@ -90,7 +90,7 @@ async fn assert_rejected<T: std::fmt::Debug>(
     expected: &str,
 ) {
     assert!(
-        matches!(&result, Err(Error::InvalidUsage(message)) if message == expected),
+        matches!(&result, Err(Error::Unsupported(message)) if message == expected),
         "{result:?}"
     );
     assert!(conn.is_broken());
