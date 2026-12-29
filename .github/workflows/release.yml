@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/install-deps
       - name: Run release-plz
-        uses: rusticdotdev/release-plz/.github/actions/release-plz@ead71e9db8ee02b8cb31fedc47663a2578409daf # main
+        uses: rusticdotdev/release-plz/.github/actions/release-plz@683344fd75cb9b4995ac02abe20615df285d44b6 # main
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -67,7 +67,7 @@ jobs:
         with:
           toolchain: stable
       - name: Run release-plz sync-changelog
-        uses: rusticdotdev/release-plz/.github/actions/release-plz@ead71e9db8ee02b8cb31fedc47663a2578409daf # main
+        uses: rusticdotdev/release-plz/.github/actions/release-plz@683344fd75cb9b4995ac02abe20615df285d44b6 # main
         with:
           command: sync-changelog
           pr: ${{ github.event.pull_request.number }}
