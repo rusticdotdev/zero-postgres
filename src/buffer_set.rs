@@ -1,5 +1,9 @@
 //! Buffer set for state machine operations.
 
+#[cfg(test)]
+#[path = "buffer_set_tests.rs"]
+mod tests;
+
 use std::ops::Range;
 #[cfg(feature = "compio")]
 use std::sync::Arc;
@@ -13,6 +17,7 @@ use crate::protocol::types::Oid;
 use crate::row_description_buffer::RowDescriptionBuffer;
 
 const BUFFER_CAPACITY: usize = 8192;
+const READ_BUFFER_GROWTH_LIMIT: usize = 64 * 1024;
 const HEADER_LENGTH: usize = 5;
 
 #[derive(Default)]
@@ -52,6 +57,17 @@ impl ReadBuffer {
     pub(crate) fn reserve_unread(&mut self, length: usize) {
         self.bytes
             .reserve(length.saturating_sub(self.unread().len()));
+    }
+
+    fn make_room_for(&mut self, message_length: usize) {
+        let capacity = self.bytes.capacity();
+        let is_full = self.bytes.len() == capacity;
+        let grown_capacity = (2 * capacity).min(READ_BUFFER_GROWTH_LIMIT);
+        self.discard_consumed();
+        if is_full && capacity < grown_capacity && message_length <= grown_capacity {
+            self.bytes.reserve_exact(grown_capacity - self.bytes.len());
+        }
+        self.reserve_unread(message_length);
     }
 
     pub(crate) fn reserve_spare_capacity(&mut self) -> &mut Vec<u8> {
@@ -292,9 +308,8 @@ impl BufferSet {
                 Ok(true)
             }
             _ => {
-                self.read_buffer.discard_consumed();
+                self.read_buffer.make_room_for(message_length);
                 self.payload = 0..0;
-                self.read_buffer.reserve_unread(message_length);
                 Ok(false)
             }
         }
