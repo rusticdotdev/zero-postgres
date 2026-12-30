@@ -2903,6 +2903,44 @@ mod tests {
     }
 
     #[test]
+    fn startup_accepts_notice_that_is_not_utf8() {
+        let options = Opts::default();
+        let mut machine = auth_machine(&options);
+        machine.state = State::WaitingReady;
+        let mut buffer_set = BufferSet::new();
+        let action = feed(
+            &mut machine,
+            &mut buffer_set,
+            msg_type::NOTICE_RESPONSE,
+            b"S\xb0\xe6\xb0\xed\0VWARNING\0C01000\0M\xb5\xa5\xc0\xcc\xc5\xcd\0\0",
+        );
+        assert!(
+            matches!(action, Ok(StartupAction::ReadMessage)),
+            "{action:?}"
+        );
+        assert_eq!(machine.state, State::WaitingReady);
+    }
+
+    #[test]
+    fn startup_error_that_is_not_utf8_keeps_sqlstate_code() {
+        for state in [State::WaitingAuth, State::WaitingReady] {
+            let options = Opts::default();
+            let mut machine = auth_machine(&options);
+            machine.state = state;
+            let mut buffer_set = BufferSet::new();
+            let error = feed(
+                &mut machine,
+                &mut buffer_set,
+                msg_type::ERROR_RESPONSE,
+                b"S\xc4\xa1\xb8\xed\0VFATAL\0C53300\0M\xbf\xac\xb0\xe1\0\0",
+            )
+            .unwrap_err();
+            assert_eq!(error.sqlstate_code(), Some("53300"));
+            assert!(error.is_connection_broken());
+        }
+    }
+
+    #[test]
     fn startup_parameter_status_rejects_unsupported_values() {
         for (name, value) in [
             ("DateStyle", "German, DMY"),

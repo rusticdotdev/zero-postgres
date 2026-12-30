@@ -308,20 +308,51 @@ fn parse_invalid_sqlstate_code_length() {
 }
 
 #[test]
-fn parse_invalid_utf8() {
-    for bytes in [
-        &b"SERROR\0VERROR\0C42000\0M\xff\xfe\0\0"[..],
-        b"SERROR\0VERROR\0C42000\0M\xc3\0\0",
-        b"SERROR\0VERROR\0C42000\0Mm\0D\xed\xa0\x80\0\0",
-        b"\xe9SERROR\0VERROR\0C42000\0Mm\0\0",
-        b"SERROR\0VERROR\0C22P02\0Minvalid input syntax for type integer: \"\xe9\"\0\0",
+fn parse_replaces_invalid_utf8() {
+    for (bytes, message, detail) in [
+        (
+            &b"SERROR\0VERROR\0C42000\0M\xff\xfe\0\0"[..],
+            "\u{fffd}\u{fffd}",
+            None,
+        ),
+        (b"SERROR\0VERROR\0C42000\0M\xc3\0\0", "\u{fffd}", None),
+        (
+            b"SERROR\0VERROR\0C42000\0Mm\0D\xed\xa0\x80\0\0",
+            "m",
+            Some("\u{fffd}\u{fffd}\u{fffd}"),
+        ),
     ] {
-        let result = ServerError::parse(bytes);
-        assert!(
-            matches!(result, Err(Error::Unsupported(_))),
-            "{bytes:?} -> {result:?}"
-        );
+        let error = ServerError::parse(bytes).unwrap();
+        assert_eq!(error.severity(), Severity::Error, "{bytes:?}");
+        assert_eq!(error.sqlstate_code(), "42000", "{bytes:?}");
+        assert_eq!(error.message(), message, "{bytes:?}");
+        assert_eq!(error.detail(), detail, "{bytes:?}");
     }
+}
+
+#[test]
+fn parse_euc_kr_keeps_ascii_fields() {
+    let error = ServerError::parse(
+        b"S\xc4\xa1\xb8\xed\xc0\xfb\xbf\xc0\xb7\xf9\0VFATAL\0C28P01\0M\xbb\xe7\xbf\xeb\xc0\xda \"app\"\0H\xc8\0Fauth.c\0L329\0Rauth_failed\0\0",
+    )
+    .unwrap();
+    assert_eq!(error.severity(), Severity::Fatal);
+    assert_eq!(error.sqlstate_code(), "28P01");
+    assert!(error.severity_localized().contains('\u{fffd}'));
+    assert_eq!(
+        error.message(),
+        "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd} \"app\""
+    );
+    assert_eq!(error.hint(), Some("\u{fffd}"));
+    assert_eq!(error.file(), Some("auth.c"));
+    assert_eq!(error.line(), Some(329));
+    assert_eq!(error.routine(), Some("auth_failed"));
+    assert!(Error::Server(error).is_connection_broken());
+}
+
+#[test]
+fn parse_invalid_utf8_field_code_is_not_severity() {
+    assert_protocol_bug(b"\xe9SERROR\0VERROR\0C42000\0Mm\0\0");
 }
 
 #[test]
