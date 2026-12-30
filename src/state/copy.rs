@@ -5,7 +5,7 @@ use std::ops::Range;
 use zerocopy::IntoBytes;
 
 use crate::buffer_set::BufferSet;
-use crate::consts::LARGE_MESSAGE_LIMIT_FROM_CLIENT;
+use crate::consts::{LARGE_MESSAGE_LIMIT_FROM_CLIENT, WRITE_BUFFER_FLUSH_THRESHOLD};
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::protocol::backend::{CommandComplete, CopyDone, ErrorResponse, ReadyForQuery, msg_type};
@@ -27,7 +27,6 @@ const BINARY_SIGNATURE: [u8; 11] = *b"PGCOPY\n\xff\r\n\0";
 const BINARY_CRITICAL_FLAGS: u32 = 0xffff_0000;
 const BINARY_HEADER: [u8; 19] = *b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0";
 const BINARY_TRAILER: i16 = -1;
-const COPY_IN_FLUSH_THRESHOLD: usize = 64 * 1024;
 
 fn is_binary(copy_response: &[u8]) -> Result<bool> {
     let (format, _) = read_u8(copy_response)?;
@@ -368,7 +367,7 @@ impl CopyInStateMachine {
             (CopyInState::CopyInMode, false) => {
                 let buf = &mut buffer_set.write_buffer.bytes;
                 let copy_data_length = self.copy_data_start.map_or(0, |start| buf.len() - start);
-                let room = COPY_IN_FLUSH_THRESHOLD
+                let room = WRITE_BUFFER_FLUSH_THRESHOLD
                     .saturating_sub(copy_data_length)
                     .max(1);
                 let (accepted, _) = bytes.split_at(room.min(bytes.len()));
@@ -391,7 +390,7 @@ impl CopyInStateMachine {
 
     pub fn write_buffer_is_full(&self, buffer_set: &BufferSet) -> bool {
         self.copy_data_start.is_some_and(|start| {
-            buffer_set.write_buffer.bytes.len() - start >= COPY_IN_FLUSH_THRESHOLD
+            buffer_set.write_buffer.bytes.len() - start >= WRITE_BUFFER_FLUSH_THRESHOLD
         })
     }
 

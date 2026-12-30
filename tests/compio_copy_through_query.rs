@@ -194,12 +194,12 @@ async fn exec_batch_rejects_copy() -> Result<(), Error> {
     let table = Table::create().await?;
     for (sql, expected) in table.cases() {
         let mut conn = get_conn().await?;
-        let result = conn.exec_batch(sql.as_str(), &[(), ()]).await;
+        let result = conn.exec_batch_drop(sql.as_str(), &[(), ()]).await;
         assert_rejected(&mut conn, result, expected).await;
 
         let mut conn = get_conn().await?;
         let stmt = conn.prepare(&sql).await?;
-        let result = conn.exec_batch(&stmt, &[()]).await;
+        let result = conn.exec_batch_drop(&stmt, &[()]).await;
         assert_rejected(&mut conn, result, expected).await;
     }
     table.assert_empty().await

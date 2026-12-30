@@ -77,6 +77,7 @@ mod tests {
         BatchStateMachine, ExecutePortalStateMachine, PreparedStatement, SyncStateMachine,
     };
     use crate::state::pipeline::{PipelineDrainStateMachine, PipelineReadStateMachine};
+    use crate::statement::Statement;
 
     #[test]
     fn prepared_statement_name_fits_the_largest_idx() {
@@ -171,9 +172,62 @@ mod tests {
         );
     }
 
+    fn batch_machine<'a>(
+        handler: &'a mut DropHandler,
+        buffer_set: &mut BufferSet,
+    ) -> BatchStateMachine<'a, DropHandler> {
+        BatchStateMachine::new(
+            handler,
+            buffer_set,
+            Statement::Sql("SELECT 1".into()),
+            &(),
+            &ConnContext::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn batch_rejects_ready_for_query_before_sync() {
+        let mut buffer_set = BufferSet::new();
+        let mut handler = DropHandler::new();
+        let mut machine = batch_machine(&mut handler, &mut buffer_set);
+        for type_byte in [
+            msg_type::PARSE_COMPLETE,
+            msg_type::BIND_COMPLETE,
+            msg_type::NO_DATA,
+            msg_type::EMPTY_QUERY_RESPONSE,
+        ] {
+            let result = step_message(&mut machine, type_byte);
+            assert!(matches!(result, Ok(Action::ReadMessage)), "{result:?}");
+        }
+        assert!(!machine.expects_message());
+        let result = step_message(&mut machine, msg_type::READY_FOR_QUERY);
+        assert!(matches!(result, Err(Error::ProtocolBug(_))), "{result:?}");
+    }
+
+    #[test]
+    fn canceled_batch_requires_error_response() {
+        let mut buffer_set = BufferSet::new();
+        let mut handler = DropHandler::new();
+        let mut machine = batch_machine(&mut handler, &mut buffer_set);
+        machine.cancel(&mut buffer_set).unwrap();
+        for type_byte in [msg_type::PARSE_COMPLETE, msg_type::DATA_ROW] {
+            let result = step_message(&mut machine, type_byte);
+            assert!(matches!(result, Ok(Action::ReadMessage)), "{result:?}");
+        }
+        let result = step_message(&mut machine, msg_type::READY_FOR_QUERY);
+        assert!(matches!(result, Err(Error::ProtocolBug(_))), "{result:?}");
+    }
+
     #[test]
     fn batch_error_response_severity() {
-        assert_error_response_severity(BatchStateMachine::new(true), BatchStateMachine::new(true));
+        let mut buffer_set = BufferSet::new();
+        let mut fatal_handler = DropHandler::new();
+        let mut error_handler = DropHandler::new();
+        assert_error_response_severity(
+            batch_machine(&mut fatal_handler, &mut buffer_set),
+            batch_machine(&mut error_handler, &mut buffer_set),
+        );
     }
 
     #[test]
@@ -283,10 +337,12 @@ mod tests {
 
     #[test]
     fn batch_rejects_copy_response() {
-        assert_copy_responses_rejected(BatchStateMachine::new(true), BatchStateMachine::new(true));
+        let mut buffer_set = BufferSet::new();
+        let mut copy_in_handler = DropHandler::new();
+        let mut copy_out_handler = DropHandler::new();
         assert_copy_responses_rejected(
-            BatchStateMachine::new(false),
-            BatchStateMachine::new(false),
+            batch_machine(&mut copy_in_handler, &mut buffer_set),
+            batch_machine(&mut copy_out_handler, &mut buffer_set),
         );
     }
 

@@ -272,7 +272,7 @@ fn prepared_rejection_reports_parameter_index_and_keeps_transaction() -> Result<
     assert_encode_type_mismatch::<DateTime, _>(&mut conn, result, 1, oid::TIMESTAMPTZ)?;
     let result = conn.exec_drop(&insert, (timestamp, timestamp));
     assert_encode_type_mismatch::<Timestamp, _>(&mut conn, result, 0, oid::TIMESTAMP)?;
-    let result = conn.exec_batch(
+    let result = conn.exec_batch_drop(
         &insert,
         &[
             (primitive_datetime(datetime), offset_datetime(timestamp)),
@@ -280,7 +280,7 @@ fn prepared_rejection_reports_parameter_index_and_keeps_transaction() -> Result<
         ],
     );
     assert!(result.is_ok(), "{result:?}");
-    let result = conn.exec_batch(&insert, &[(datetime, datetime), (datetime, datetime)]);
+    let result = conn.exec_batch_drop(&insert, &[(datetime, datetime), (datetime, datetime)]);
     assert_encode_type_mismatch::<DateTime, _>(&mut conn, result, 1, oid::TIMESTAMPTZ)?;
     assert!(conn.in_transaction());
     conn.query_drop("COMMIT")?;

@@ -224,7 +224,7 @@ impl ObservedConnection {
             .map(|id| (id, data.as_slice()))
             .collect();
         self.conn
-            .exec_batch("INSERT INTO mixed VALUES ($1, $2)", &rows)?;
+            .exec_batch_drop("INSERT INTO mixed VALUES ($1, $2)", &rows)?;
 
         let (ids, first, second): (Vec<(i32,)>, _, _) = self.conn.pipeline(|p| {
             p.exec("SELECT id FROM mixed ORDER BY id", ())?;
@@ -511,7 +511,7 @@ fn parameter_changes_before_ready_for_query() -> Result<(), Error> {
             Some("from exec")
         );
 
-        conn.exec_batch(set_application_name, &[("skipped",), ("from batch",)])?;
+        conn.exec_batch_drop(set_application_name, &[("skipped",), ("from batch",)])?;
         assert_eq!(
             conn.server_params().application_name.as_deref(),
             Some("from batch")
@@ -591,9 +591,7 @@ fn batch_with_responses_larger_than_socket_buffers() -> Result<(), Error> {
         for (data_length, row_count) in [(1_000, 10_000), (20_000, 1_000)] {
             let data = vec![1_u8; data_length];
             let rows: Vec<(i32, &[u8])> = (1..=row_count).map(|id| (id, data.as_slice())).collect();
-            connection
-                .conn
-                .exec_batch_chunked(&statement, &rows, rows.len())?;
+            connection.conn.exec_batch_drop(&statement, &rows)?;
             let inserted: Option<(i64, i64, i64)> = connection.conn.query_first(
                 "SELECT count(*), count(DISTINCT id), sum(octet_length(data)) FROM returned",
             )?;
@@ -625,7 +623,7 @@ fn batch_with_notices_from_every_statement() -> Result<(), Error> {
 
         connection
             .conn
-            .exec_batch("SELECT pg_temp.raise_notices($1, $2, $3)", &statements)?;
+            .exec_batch_drop("SELECT pg_temp.raise_notices($1, $2, $3)", &statements)?;
 
         connection
             .received

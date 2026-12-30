@@ -825,3 +825,17 @@ fn named_portal_handler_error_keeps_connection_usable() -> Result<()> {
 
     assert_connection_usable(&mut conn)
 }
+
+#[test]
+fn exec_batch_does_not_buffer_every_row() -> Result<()> {
+    let mut conn = get_conn()?;
+    conn.query_drop("CREATE TEMP TABLE batch_rows (data bytea)")?;
+    let data = vec![1_u8; 1_000];
+    let rows = vec![(data.as_slice(),); 10_000];
+
+    conn.exec_batch_drop("INSERT INTO batch_rows VALUES ($1)", &rows)?;
+
+    let capacity = conn.buffer_set.write_buffer.bytes.capacity();
+    assert!(capacity <= 256 * 1024, "{capacity}");
+    assert_connection_usable(&mut conn)
+}

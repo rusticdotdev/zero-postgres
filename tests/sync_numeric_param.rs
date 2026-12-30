@@ -1610,7 +1610,7 @@ fn exec_batch_with_numeric_str() -> Result<(), Error> {
     let mut conn = get_conn()?;
     conn.query_drop("CREATE TEMP TABLE numeric_batch (n numeric, m numeric(6,1))")?;
     let insert = conn.prepare("INSERT INTO numeric_batch VALUES ($1, $2)")?;
-    conn.exec_batch(
+    conn.exec_batch_drop(
         &insert,
         &[
             ("1.25", "1.25"),
@@ -1632,13 +1632,13 @@ fn exec_batch_with_numeric_str() -> Result<(), Error> {
     );
 
     let err = conn
-        .exec_batch(&insert, &[("2", "2"), ("x", "2"), ("3", "3")])
+        .exec_batch_drop(&insert, &[("2", "2"), ("x", "2"), ("3", "3")])
         .err();
     assert!(matches!(&err, Some(Error::Encode(_))), "{err:?}");
     assert_conn_usable(&mut conn)?;
 
     let err = conn
-        .exec_batch(&insert, &[("2", "2"), ("3", "123456")])
+        .exec_batch_drop(&insert, &[("2", "2"), ("3", "123456")])
         .err();
     assert_eq!(
         err.as_ref().and_then(Error::sqlstate_code),
@@ -1650,7 +1650,7 @@ fn exec_batch_with_numeric_str() -> Result<(), Error> {
     let rows: Vec<(String,)> =
         conn.query_collect("SELECT n::text FROM numeric_batch ORDER BY ctid")?;
     assert_eq!(rows.len(), 4, "{rows:?}");
-    conn.exec_batch(&insert, &[("5", "5")])?;
+    conn.exec_batch_drop(&insert, &[("5", "5")])?;
     let row: Option<(i64,)> = conn.query_first("SELECT count(*) FROM numeric_batch")?;
     assert_eq!(row, Some((5,)));
     Ok(())

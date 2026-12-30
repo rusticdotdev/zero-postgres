@@ -57,7 +57,8 @@ impl Conn {
     fn exec_first<Row, S, P>(&mut self, statement: S, params: P) -> Result<Option<Row>>;
     fn exec_collect<Row, S, P>(&mut self, statement: S, params: P) -> Result<Vec<Row>>;
     fn exec_foreach<Row, S, P, F, E>(&mut self, statement: S, params: P, f: F) -> Result<(), E>;
-    fn exec_batch<S, P>(&mut self, statement: S, params_list: &[P]) -> Result<()>;
+    fn exec_batch<S, P, H>(&mut self, statement: S, params_list: &[P], handler: &mut H) -> Result<Result<(), H::Error>>;
+    fn exec_batch_drop<S, P>(&mut self, statement: S, params_list: &[P]) -> Result<()>;
     fn exec_portal<S, P, F, T, E>(&mut self, statement: S, params: P, f: F) -> Result<T, E>;
     fn close_statement(&mut self, stmt: &PreparedStatement) -> Result<()>;
 }
@@ -106,12 +107,12 @@ conn.exec_foreach(&stmt, (42,), |row: (i32, String)| {
 
 ### Example: Batch Execution
 
-`exec_batch` sends all parameter sets without waiting for the response for the already-sent parameter sets:
+`exec_batch_drop` sends all parameter sets without waiting for the response for the already-sent parameter sets:
 
 ```rust,ignore
 let stmt = conn.prepare("INSERT INTO users (name, age) VALUES ($1, $2)")?;
 
-conn.exec_batch(&stmt, &[
+conn.exec_batch_drop(&stmt, &[
     ("Alice", 30),
     ("Bob", 25),
     ("Charlie", 35),

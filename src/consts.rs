@@ -19,6 +19,8 @@ const COPY_RESPONSE_LIMIT: u32 =
 
 pub(crate) const SQLSTATE_QUERY_CANCELED: &str = "57014";
 
+pub(crate) const WRITE_BUFFER_FLUSH_THRESHOLD: usize = 64 * 1024;
+
 /// Largest buffer the server allocates, which caps a field and a message payload.
 pub const SERVER_MAX_ALLOC_SIZE: u32 = 0x3fff_ffff;
 

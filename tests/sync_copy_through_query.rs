@@ -177,12 +177,12 @@ fn exec_batch_rejects_copy() -> Result<(), Error> {
     let table = Table::create()?;
     for (sql, expected) in table.cases() {
         let mut conn = get_conn()?;
-        let result = conn.exec_batch(sql.as_str(), &[(), ()]);
+        let result = conn.exec_batch_drop(sql.as_str(), &[(), ()]);
         assert_rejected(&mut conn, result, expected);
 
         let mut conn = get_conn()?;
         let stmt = conn.prepare(&sql)?;
-        let result = conn.exec_batch(&stmt, &[()]);
+        let result = conn.exec_batch_drop(&stmt, &[()]);
         assert_rejected(&mut conn, result, expected);
     }
     table.assert_empty()

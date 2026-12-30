@@ -49,7 +49,7 @@ fn exec_batch_with_raw_sql() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let table = TestTable::new(&mut conn)?;
 
-    conn.exec_batch(
+    conn.exec_batch_drop(
         table.insert_sql().as_str(),
         &[("alice", 10), ("bob", 20), ("charlie", 30)],
     )?;
@@ -76,7 +76,7 @@ fn exec_batch_with_prepared_statement() -> Result<(), Error> {
 
     let stmt = conn.prepare(table.insert_sql().as_str())?;
 
-    conn.exec_batch(&stmt, &[("dave", 40), ("eve", 50)])?;
+    conn.exec_batch_drop(&stmt, &[("dave", 40), ("eve", 50)])?;
 
     let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
     assert_eq!(count[0].0, 2);
@@ -92,7 +92,7 @@ fn exec_batch_empty_params() -> Result<(), Error> {
 
     // Empty params should be a no-op
     let empty: &[(&str, i32)] = &[];
-    conn.exec_batch(table.insert_sql().as_str(), empty)?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), empty)?;
 
     let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
     assert_eq!(count[0].0, 0);
@@ -106,84 +106,10 @@ fn exec_batch_single_item() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let table = TestTable::new(&mut conn)?;
 
-    conn.exec_batch(table.insert_sql().as_str(), &[("single", 100)])?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), &[("single", 100)])?;
 
     let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
     assert_eq!(count[0].0, 1);
-
-    table.cleanup(&mut conn);
-    Ok(())
-}
-
-#[test]
-fn exec_batch_chunked() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-    let table = TestTable::new(&mut conn)?;
-
-    // Create 10 items, chunk by 3 (should result in 4 syncs: 3+3+3+1)
-    let params: Vec<(&str, i32)> = (0..10).map(|i| ("user", i)).collect();
-
-    conn.exec_batch_chunked(table.insert_sql().as_str(), &params, 3)?;
-
-    let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
-    assert_eq!(count[0].0, 10);
-
-    // Verify values
-    let rows: Vec<(i32,)> =
-        conn.query_collect(&format!("SELECT value FROM {} ORDER BY value", table.name))?;
-    let values: Vec<i32> = rows.into_iter().map(|(v,)| v).collect();
-    assert_eq!(values, (0..10).collect::<Vec<i32>>());
-
-    table.cleanup(&mut conn);
-    Ok(())
-}
-
-#[test]
-fn exec_batch_chunked_exact_multiple() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-    let table = TestTable::new(&mut conn)?;
-
-    // 6 items with chunk size 3 = exactly 2 chunks
-    let params: Vec<(&str, i32)> = (0..6).map(|i| ("user", i)).collect();
-
-    conn.exec_batch_chunked(table.insert_sql().as_str(), &params, 3)?;
-
-    let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
-    assert_eq!(count[0].0, 6);
-
-    table.cleanup(&mut conn);
-    Ok(())
-}
-
-#[test]
-fn exec_batch_chunked_size_one() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-    let table = TestTable::new(&mut conn)?;
-
-    // Chunk size 1 means each item gets its own sync
-    conn.exec_batch_chunked(
-        table.insert_sql().as_str(),
-        &[("a", 1), ("b", 2), ("c", 3)],
-        1,
-    )?;
-
-    let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
-    assert_eq!(count[0].0, 3);
-
-    table.cleanup(&mut conn);
-    Ok(())
-}
-
-#[test]
-fn exec_batch_chunked_size_larger_than_items() -> Result<(), Error> {
-    let mut conn = get_conn()?;
-    let table = TestTable::new(&mut conn)?;
-
-    // Chunk size larger than items = single chunk
-    conn.exec_batch_chunked(table.insert_sql().as_str(), &[("a", 1), ("b", 2)], 1000)?;
-
-    let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
-    assert_eq!(count[0].0, 2);
 
     table.cleanup(&mut conn);
     Ok(())
@@ -197,7 +123,7 @@ fn exec_batch_with_transaction() -> Result<(), Error> {
     // Start a transaction, do batch insert, commit
     conn.query_drop("BEGIN")?;
 
-    conn.exec_batch(table.insert_sql().as_str(), &[("tx1", 1), ("tx2", 2)])?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), &[("tx1", 1), ("tx2", 2)])?;
 
     conn.query_drop("COMMIT")?;
 
@@ -216,7 +142,7 @@ fn exec_batch_with_transaction_rollback() -> Result<(), Error> {
     // Start a transaction, do batch insert, rollback
     conn.query_drop("BEGIN")?;
 
-    conn.exec_batch(table.insert_sql().as_str(), &[("tx1", 1), ("tx2", 2)])?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), &[("tx1", 1), ("tx2", 2)])?;
 
     conn.query_drop("ROLLBACK")?;
 
@@ -239,10 +165,10 @@ fn exec_batch_error_recovery() -> Result<(), Error> {
     ))?;
 
     // Insert some valid data first
-    conn.exec_batch(table.insert_sql().as_str(), &[("first", 100)])?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), &[("first", 100)])?;
 
     // Try to insert duplicate - should fail
-    let result = conn.exec_batch(
+    let result = conn.exec_batch_drop(
         table.insert_sql().as_str(),
         &[("second", 100)], // duplicate value
     );
@@ -262,13 +188,13 @@ fn exec_batch_multiple_batches_same_connection() -> Result<(), Error> {
     let table = TestTable::new(&mut conn)?;
 
     // First batch
-    conn.exec_batch(
+    conn.exec_batch_drop(
         table.insert_sql().as_str(),
         &[("batch1_a", 1), ("batch1_b", 2)],
     )?;
 
     // Second batch
-    conn.exec_batch(
+    conn.exec_batch_drop(
         table.insert_sql().as_str(),
         &[("batch2_a", 3), ("batch2_b", 4)],
     )?;
@@ -285,7 +211,7 @@ fn exec_batch_with_null_values() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let table = TestTable::new(&mut conn)?;
 
-    conn.exec_batch(
+    conn.exec_batch_drop(
         table.insert_sql().as_str(),
         &[
             (Some("with_value"), Some(10)),
@@ -319,10 +245,9 @@ fn exec_batch_large_batch() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let table = TestTable::new(&mut conn)?;
 
-    // Create a large batch that will trigger multiple chunks with default chunk size
     let params: Vec<(&str, i32)> = (0..2500).map(|i| ("user", i)).collect();
 
-    conn.exec_batch(table.insert_sql().as_str(), &params)?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), &params)?;
 
     let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
     assert_eq!(count[0].0, 2500);
@@ -337,14 +262,14 @@ fn exec_batch_update() -> Result<(), Error> {
     let table = TestTable::new(&mut conn)?;
 
     // Insert initial data
-    conn.exec_batch(table.insert_sql().as_str(), &[("a", 1), ("b", 2), ("c", 3)])?;
+    conn.exec_batch_drop(table.insert_sql().as_str(), &[("a", 1), ("b", 2), ("c", 3)])?;
 
     // Batch update
     let update_sql = format!(
         "UPDATE {} SET value = value + $1 WHERE name = $2",
         table.name
     );
-    conn.exec_batch(update_sql.as_str(), &[(10, "a"), (20, "b"), (30, "c")])?;
+    conn.exec_batch_drop(update_sql.as_str(), &[(10, "a"), (20, "b"), (30, "c")])?;
 
     let rows: Vec<(String, i32)> = conn.query_collect(&format!(
         "SELECT name, value FROM {} ORDER BY name",
@@ -364,14 +289,14 @@ fn exec_batch_delete() -> Result<(), Error> {
     let table = TestTable::new(&mut conn)?;
 
     // Insert initial data
-    conn.exec_batch(
+    conn.exec_batch_drop(
         table.insert_sql().as_str(),
         &[("a", 1), ("b", 2), ("c", 3), ("d", 4)],
     )?;
 
     // Batch delete
     let delete_sql = format!("DELETE FROM {} WHERE name = $1", table.name);
-    conn.exec_batch(delete_sql.as_str(), &[("a",), ("c",)])?;
+    conn.exec_batch_drop(delete_sql.as_str(), &[("a",), ("c",)])?;
 
     let count: Vec<(i64,)> = conn.query_collect(table.count_sql().as_str())?;
     assert_eq!(count[0].0, 2);

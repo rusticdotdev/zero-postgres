@@ -105,13 +105,7 @@ async fn foreign_statement_rejected_by_exec_batch() -> Result<(), Error> {
     let (a, mut b, stmt_a, stmt_b) = setup().await?;
 
     assert!(matches!(
-        b.exec_batch(&stmt_a, &[(), ()]).await,
-        Err(Error::InvalidUsage(_))
-    ));
-    assert_usable(&mut b, &stmt_b, 2).await?;
-
-    assert!(matches!(
-        b.exec_batch_chunked(&stmt_a, &[(), (), ()], 1).await,
+        b.exec_batch_drop(&stmt_a, &[(), ()]).await,
         Err(Error::InvalidUsage(_))
     ));
 
@@ -194,7 +188,7 @@ async fn foreign_statement_with_params_rejected() -> Result<(), Error> {
         Err(Error::InvalidUsage(_))
     ));
     assert!(matches!(
-        b.exec_batch(&stmt_a, &[(1,), (2,)]).await,
+        b.exec_batch_drop(&stmt_a, &[(1,), (2,)]).await,
         Err(Error::InvalidUsage(_))
     ));
     let row: Option<(i32,)> = b.exec_first(&stmt_b, (1,)).await?;
@@ -282,7 +276,7 @@ async fn pool_check_in_invalidates_statement() -> Result<(), Error> {
         Err(Error::InvalidUsage(_))
     ));
     assert!(matches!(
-        conn.exec_batch(&old_stmt, &[()]).await,
+        conn.exec_batch_drop(&old_stmt, &[()]).await,
         Err(Error::InvalidUsage(_))
     ));
     assert!(matches!(

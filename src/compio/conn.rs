@@ -25,14 +25,15 @@ use crate::reported_parameters::ReportedParameters;
 use crate::state::action::{Action, AsyncMessage, StartupAction};
 use crate::state::connection::ConnectionStateMachine;
 use crate::state::extended::{
-    BindStateMachine, ClosePortalStateMachine, ExtendedQueryStateMachine, PreparedStatement,
-    SyncStateMachine,
+    BatchStateMachine, BindStateMachine, ClosePortalStateMachine, ExtendedQueryStateMachine,
+    PreparedStatement, SyncStateMachine,
 };
 use crate::state::{
     OK_AFTER_FAILED_QUERY, StateMachine, TRANSACTION_ENDED_BY_QUERY, merge_handler_result,
 };
-use crate::statement::{IntoStatement, Statement};
+use crate::statement::IntoStatement;
 use crate::type_registry::{CatalogRow, TypeNames};
+use crate::util::merge_error;
 
 use super::stream::Stream;
 
@@ -604,86 +605,87 @@ impl Conn {
         self.exec(statement, params, &mut handler).await
     }
 
-    /// Execute a statement with multiple parameter sets in a batch.
-    pub async fn exec_batch<S: IntoStatement, P: ToParams>(
+    /// Execute a statement once for each parameter set in `params_list`.
+    ///
+    /// The whole batch either succeeds or fails atomically.
+    ///
+    /// If the handler returns an error, subsequent handler calls are skipped, but the remaining
+    /// queries are still sent.
+    pub async fn exec_batch<S: IntoStatement, P: ToParams, H: ExtendedHandler>(
         &mut self,
         statement: S,
         params_list: &[P],
-    ) -> Result<()> {
-        self.exec_batch_chunked(statement, params_list, 1000).await
-    }
-
-    /// Execute a statement with multiple parameter sets in a batch with custom chunk size.
-    pub async fn exec_batch_chunked<S: IntoStatement, P: ToParams>(
-        &mut self,
-        statement: S,
-        params_list: &[P],
-        chunk_size: usize,
-    ) -> Result<()> {
+        handler: &mut H,
+    ) -> Result<std::result::Result<(), H::Error>> {
+        let Some((first_params, remaining_params)) = params_list.split_first() else {
+            return Ok(Ok(()));
+        };
+        let mut state_machine = BatchStateMachine::new(
+            handler,
+            &mut self.buffer_set,
+            statement
+                .into_statement()
+                .check_client_connection_id(self.client_connection_id)?,
+            first_params,
+            &self.context,
+        )?;
         timeout(
             self.query_timeout,
-            self.exec_batch_inner(statement, params_list, chunk_size),
+            self.drive_batch(&mut state_machine, remaining_params),
         )
-        .await
+        .await?;
+        match state_machine.take_handler_error() {
+            Some(error) => Ok(Err(error)),
+            None => Ok(Ok(())),
+        }
     }
 
-    async fn exec_batch_inner<S: IntoStatement, P: ToParams>(
+    async fn drive_batch<P: ToParams, H: ExtendedHandler>(
+        &mut self,
+        state_machine: &mut BatchStateMachine<'_, H>,
+        remaining_params: &[P],
+    ) -> Result<()> {
+        let mut guard = self.mark_broken_on_drop()?;
+        let conn: &mut Self = &mut guard;
+        let mut rows_sent = false;
+        for params in remaining_params {
+            if state_machine.write_buffer_is_full(&conn.buffer_set) {
+                if let Err(error) = conn.drive(state_machine).await {
+                    std::mem::DropGuard::dismiss(guard);
+                    return Err(error);
+                }
+                rows_sent = true;
+            }
+            if let Err(error) = state_machine.push(&mut conn.buffer_set, params, &conn.context) {
+                conn.buffer_set.write_buffer.clear();
+                let result = match rows_sent {
+                    true => {
+                        state_machine.cancel(&mut conn.buffer_set)?;
+                        conn.drive(state_machine).await
+                    }
+                    false => Ok(()),
+                };
+                std::mem::DropGuard::dismiss(guard);
+                return match result {
+                    Ok(()) => Err(error),
+                    Err(cancel_error) => Err(merge_error(error, cancel_error)),
+                };
+            }
+        }
+        state_machine.sync(&mut conn.buffer_set);
+        let result = conn.drive(state_machine).await;
+        std::mem::DropGuard::dismiss(guard);
+        result
+    }
+
+    /// Execute a statement with multiple parameter sets in a batch.
+    pub async fn exec_batch_drop<S: IntoStatement, P: ToParams>(
         &mut self,
         statement: S,
         params_list: &[P],
-        chunk_size: usize,
     ) -> Result<()> {
-        use crate::protocol::frontend::{write_bind, write_execute, write_parse, write_sync};
-        use crate::state::extended::BatchStateMachine;
-
-        if params_list.is_empty() {
-            return Ok(());
-        }
-
-        let chunk_size = chunk_size.max(1);
-        let statement = statement
-            .into_statement()
-            .check_client_connection_id(self.client_connection_id)?;
-
-        let stmt_name = match statement {
-            Statement::Sql(_) => {
-                self.buffer_set
-                    .save_natural_oids(&params_list[0], &self.context)?;
-                ""
-            }
-            Statement::Prepared(stmt) => stmt.name(),
-        };
-
-        for chunk in params_list.chunks(chunk_size) {
-            let context = &self.context;
-            let buffer_set: &mut BufferSet = &mut self.buffer_set;
-            let param_oids = match statement {
-                Statement::Sql(_) => &buffer_set.natural_oids,
-                Statement::Prepared(stmt) => &stmt.param_oids,
-            };
-            buffer_set.write_buffer.write_messages(|buf| {
-                // For raw SQL, send Parse each chunk (reuses unnamed statement)
-                if let Statement::Sql(sql) = &statement {
-                    write_parse(buf, "", sql, param_oids)?;
-                }
-
-                // Write Bind + Execute for each param set
-                for params in chunk {
-                    write_bind(buf, "", stmt_name, params, param_oids, context)?;
-                    write_execute(buf, "", 0)?;
-                }
-
-                // Send Sync
-                write_sync(buf);
-                Ok(())
-            })?;
-
-            // Drive state machine
-            let mut state_machine = BatchStateMachine::new(matches!(statement, Statement::Sql(_)));
-            self.drive(&mut state_machine).await?;
-        }
-
-        Ok(())
+        self.exec_batch(statement, params_list, &mut DropHandler::new())
+            .await?
     }
 
     /// Close a prepared statement.

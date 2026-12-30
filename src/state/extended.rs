@@ -4,6 +4,7 @@ use std::fmt::NumBuffer;
 
 use arrayvec::ArrayString;
 
+use crate::consts::WRITE_BUFFER_FLUSH_THRESHOLD;
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
@@ -573,46 +574,130 @@ impl StateMachine for BindStateMachine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BatchState {
     WaitingParse,
-    Processing,
+    WaitingBind,
+    WaitingRowDescription,
+    ProcessingRows,
+    WaitingCommandComplete,
+    Canceled,
+    WaitingReadyForQuery,
     Finished,
 }
 
 /// State machine for batch execution (Parse? + (Bind + Execute)* + Sync).
 ///
 /// Used by `exec_batch` to execute a statement with multiple parameter sets.
-pub struct BatchStateMachine {
+pub struct BatchStateMachine<'a, H: ExtendedHandler> {
     state: BatchState,
+    handler: &'a mut H,
+    handler_error: Option<H::Error>,
+    statement: Statement<'a>,
+    returns_rows: Option<bool>,
+    sync_sent: bool,
 }
 
-impl BatchStateMachine {
-    /// Create a new batch state machine.
-    ///
-    /// The caller is responsible for populating `buffer_set.write_buffer` with:
-    /// - Parse (optional, if needs_parse is true)
-    /// - Bind + Execute for each parameter set
-    /// - Sync
-    pub fn new(needs_parse: bool) -> Self {
-        Self {
-            state: match needs_parse {
-                true => BatchState::WaitingParse,
-                false => BatchState::Processing,
-            },
+impl<'a, H: ExtendedHandler> BatchStateMachine<'a, H> {
+    pub fn new<P: ToParams>(
+        handler: &'a mut H,
+        buffer_set: &mut BufferSet,
+        statement: Statement<'a>,
+        params: &P,
+        context: &ConnContext,
+    ) -> Result<Self> {
+        if let Statement::Sql(_) = statement {
+            buffer_set.save_natural_oids(params, context)?;
         }
+        let natural_oids = &buffer_set.natural_oids;
+        let state = buffer_set.write_buffer.write_messages(|buf| {
+            let state = match &statement {
+                Statement::Sql(sql) => {
+                    write_parse(buf, "", sql, natural_oids)?;
+                    write_bind(buf, "", "", params, natural_oids, context)?;
+                    BatchState::WaitingParse
+                }
+                Statement::Prepared(stmt) => {
+                    write_bind(buf, "", stmt.name(), params, &stmt.param_oids, context)?;
+                    BatchState::WaitingBind
+                }
+            };
+            write_describe_portal(buf, "")?;
+            write_execute(buf, "", 0)?;
+            Ok(state)
+        })?;
+
+        Ok(Self {
+            state,
+            handler,
+            handler_error: None,
+            statement,
+            returns_rows: None,
+            sync_sent: false,
+        })
+    }
+
+    pub fn push<P: ToParams>(
+        &mut self,
+        buffer_set: &mut BufferSet,
+        params: &P,
+        context: &ConnContext,
+    ) -> Result<()> {
+        let (stmt_name, param_oids) = match &self.statement {
+            Statement::Sql(_) => ("", &buffer_set.natural_oids),
+            Statement::Prepared(stmt) => (stmt.name(), &stmt.param_oids),
+        };
+        buffer_set.write_buffer.write_messages(|buf| {
+            write_bind(buf, "", stmt_name, params, param_oids, context)?;
+            write_execute(buf, "", 0)
+        })
+    }
+
+    pub fn write_buffer_is_full(&self, buffer_set: &BufferSet) -> bool {
+        buffer_set.write_buffer.bytes.len() >= WRITE_BUFFER_FLUSH_THRESHOLD
+    }
+
+    pub fn cancel(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+        buffer_set
+            .write_buffer
+            .write_messages(|buf| write_parse(buf, "", "_zero_cancel_before_sync", &[]))?;
+        self.sync(buffer_set);
+        self.state = BatchState::Canceled;
+        Ok(())
+    }
+
+    pub fn sync(&mut self, buffer_set: &mut BufferSet) {
+        write_sync(&mut buffer_set.write_buffer.bytes);
+        self.sync_sent = true;
+    }
+
+    pub fn take_handler_error(&mut self) -> Option<H::Error> {
+        self.handler_error.take()
+    }
+
+    fn start_result(&mut self, buffer_set: &BufferSet) {
+        let row_description = buffer_set.row_description_buffer.row_description();
+        super::call_handler(&mut self.handler_error, || {
+            self.handler.result_start(row_description)
+        });
+        self.state = BatchState::ProcessingRows;
     }
 }
 
-impl StateMachine for BatchStateMachine {
-    /// Process input and return the next action.
-    fn step(&mut self, buffer_set: &mut BufferSet, _context: &ConnContext) -> Result<Action> {
+impl<H: ExtendedHandler> StateMachine for BatchStateMachine<'_, H> {
+    fn expects_message(&self) -> bool {
+        self.sync_sent
+    }
+
+    fn step(&mut self, buffer_set: &mut BufferSet, context: &ConnContext) -> Result<Action> {
         let type_byte = buffer_set.type_byte;
 
-        // Handle error response - continue reading until ReadyForQuery
         if type_byte == msg_type::ERROR_RESPONSE {
             let error = ErrorResponse::parse(buffer_set.payload())?.into_error();
             return match error.is_connection_broken() {
                 true => Err(error),
                 false => {
-                    self.state = BatchState::Processing;
+                    if !self.sync_sent {
+                        self.sync(buffer_set);
+                    }
+                    self.state = BatchState::WaitingReadyForQuery;
                     Ok(Action::NonFatalError(error))
                 }
             };
@@ -620,60 +705,75 @@ impl StateMachine for BatchStateMachine {
 
         super::reject_copy_response(type_byte)?;
 
-        match self.state {
-            BatchState::WaitingParse => {
-                if type_byte != msg_type::PARSE_COMPLETE {
-                    return Err(Error::ProtocolBug(format!(
-                        "Expected ParseComplete, got '{}'",
-                        type_byte as char
-                    )));
-                }
+        match (self.state, type_byte) {
+            (BatchState::WaitingParse, msg_type::PARSE_COMPLETE) => {
                 ParseComplete::parse(buffer_set.payload())?;
-                self.state = BatchState::Processing;
+                self.state = BatchState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
-            BatchState::Processing => {
-                match type_byte {
-                    msg_type::BIND_COMPLETE => {
-                        BindComplete::parse(buffer_set.payload())?;
-                        Ok(Action::ReadMessage)
-                    }
-                    msg_type::NO_DATA => {
-                        NoData::parse(buffer_set.payload())?;
-                        Ok(Action::ReadMessage)
-                    }
-                    msg_type::ROW_DESCRIPTION => {
-                        // Discard row description - we don't process rows in batch
-                        RowDescription::parse(buffer_set.payload())?;
-                        Ok(Action::ReadMessage)
-                    }
-                    msg_type::DATA_ROW => {
-                        // Discard data rows - batch doesn't return data
-                        Ok(Action::ReadMessage)
-                    }
-                    msg_type::COMMAND_COMPLETE => {
-                        CommandComplete::parse(buffer_set.payload())?;
-                        Ok(Action::ReadMessage)
-                    }
-                    msg_type::EMPTY_QUERY_RESPONSE => {
-                        EmptyQueryResponse::parse(buffer_set.payload())?;
-                        Ok(Action::ReadMessage)
-                    }
-                    msg_type::READY_FOR_QUERY => {
-                        let ready = ReadyForQuery::parse(buffer_set.payload())?;
-                        let transaction_status = ready.transaction_status()?;
-                        self.state = BatchState::Finished;
-                        Ok(Action::ReadyForQuery(transaction_status))
-                    }
-                    _ => Err(Error::ProtocolBug(format!(
-                        "Unexpected message in batch: '{}'",
-                        type_byte as char
-                    ))),
+            (BatchState::WaitingBind, msg_type::BIND_COMPLETE) => {
+                BindComplete::parse(buffer_set.payload())?;
+                match self.returns_rows {
+                    None => self.state = BatchState::WaitingRowDescription,
+                    Some(true) => self.start_result(buffer_set),
+                    Some(false) => self.state = BatchState::WaitingCommandComplete,
                 }
+                Ok(Action::ReadMessage)
             }
-            _ => Err(Error::ProtocolBug(format!(
-                "Unexpected state {:?}",
-                self.state
+            (BatchState::WaitingRowDescription, msg_type::ROW_DESCRIPTION) => {
+                buffer_set.save_row_description()?;
+                self.returns_rows = Some(true);
+                self.start_result(buffer_set);
+                Ok(Action::ReadMessage)
+            }
+            (BatchState::WaitingRowDescription, msg_type::NO_DATA) => {
+                NoData::parse(buffer_set.payload())?;
+                self.returns_rows = Some(false);
+                self.state = BatchState::WaitingCommandComplete;
+                Ok(Action::ReadMessage)
+            }
+            (BatchState::ProcessingRows, msg_type::DATA_ROW) => {
+                let row_description = buffer_set.row_description_buffer.row_description();
+                let row = DataRow::parse(buffer_set.payload())?;
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.row(row_description, row, context)
+                });
+                Ok(Action::ReadMessage)
+            }
+            (
+                BatchState::ProcessingRows | BatchState::WaitingCommandComplete,
+                msg_type::COMMAND_COMPLETE,
+            ) => {
+                let complete = CommandComplete::parse(buffer_set.payload())?;
+                super::call_handler(&mut self.handler_error, || {
+                    self.handler.result_end(complete)
+                });
+                self.state = BatchState::WaitingBind;
+                Ok(Action::ReadMessage)
+            }
+            (
+                BatchState::ProcessingRows | BatchState::WaitingCommandComplete,
+                msg_type::EMPTY_QUERY_RESPONSE,
+            ) => {
+                EmptyQueryResponse::parse(buffer_set.payload())?;
+                self.state = BatchState::WaitingBind;
+                Ok(Action::ReadMessage)
+            }
+            (
+                BatchState::WaitingBind | BatchState::WaitingReadyForQuery,
+                msg_type::READY_FOR_QUERY,
+            ) if self.sync_sent => {
+                let ready = ReadyForQuery::parse(buffer_set.payload())?;
+                let transaction_status = ready.transaction_status()?;
+                self.state = BatchState::Finished;
+                Ok(Action::ReadyForQuery(transaction_status))
+            }
+            (BatchState::Canceled, type_byte) if type_byte != msg_type::READY_FOR_QUERY => {
+                Ok(Action::ReadMessage)
+            }
+            (state, _) => Err(Error::ProtocolBug(format!(
+                "Unexpected message in batch: '{}' in state {:?}",
+                type_byte as char, state
             ))),
         }
     }
