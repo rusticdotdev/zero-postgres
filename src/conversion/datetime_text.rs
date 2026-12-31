@@ -8,6 +8,19 @@ use super::time_of_day_util::{
     TimeOfDay, leading_decimal, number2, parse_time_of_day, sexagesimal,
 };
 
+// Text sent by PostgreSQL when `DateStyle` is `ISO`:
+//
+//   DATE         <date>( BC)?
+//   TIME         <time>
+//   TIMESTAMP    <date> <time>( BC)?
+//   TIMESTAMPTZ  <date> <time><offset>( BC)?
+//
+//   date    (\d{4}|[1-9]\d{4,6})-\d{2}-\d{2}
+//   time    \d{2}:\d{2}:\d{2}(\.\d{0,5}[1-9])?
+//   offset  [+-](\d{2}|[1-9]\d{2})(:(\d{2}:)?(?!00)\d{2})?, never `-00`
+//
+// All of them except TIME can also be `infinity` or `-infinity`.
+
 const USECS_PER_SEC: i64 = 1_000_000;
 
 const SECS_PER_DAY: i64 = 86_400;
@@ -91,7 +104,7 @@ fn split_date(bytes: &[u8]) -> Option<(CalendarDate, &[u8])> {
     };
     let year = match (era_year.cast_signed(), is_bc) {
         (0, _) => return None,
-        _ if year_len < 4 => return None,
+        _ if year_len < 4 || (year_len > 4 && bytes.starts_with(b"0")) => return None,
         (era_year, true) => 1 - era_year,
         (era_year, false) => era_year,
     };
@@ -108,12 +121,17 @@ fn split_date_and_time(bytes: &[u8]) -> Option<(CalendarDate, TimeOfDay, &[u8])>
 }
 
 fn parse_utc_offset(bytes: &[u8]) -> Option<i64> {
-    let [sign @ (b'+' | b'-'), hour_tens, hour_ones, rest @ ..] = bytes else {
-        return None;
+    let (sign, rest) = bytes.split_first()?;
+    let (hours, rest) = match leading_decimal(rest, 3)? {
+        (hours, 2, rest) | (hours @ 100.., 3, rest) => (hours, rest),
+        _ => return None,
     };
     let (minutes, seconds) = match rest {
         [] => (0, 0),
-        [b':', minute_tens, minute_ones] => (sexagesimal(*minute_tens, *minute_ones)?, 0),
+        [b':', minute_tens, minute_ones] => (
+            sexagesimal(*minute_tens, *minute_ones).filter(|&minutes| minutes != 0)?,
+            0,
+        ),
         [
             b':',
             minute_tens,
@@ -123,14 +141,16 @@ fn parse_utc_offset(bytes: &[u8]) -> Option<i64> {
             second_ones,
         ] => (
             sexagesimal(*minute_tens, *minute_ones)?,
-            sexagesimal(*second_tens, *second_ones)?,
+            sexagesimal(*second_tens, *second_ones).filter(|&seconds| seconds != 0)?,
         ),
         _ => return None,
     };
-    let offset = i64::from(number2(*hour_tens, *hour_ones)?) * 3600
-        + i64::from(minutes) * 60
-        + i64::from(seconds);
-    Some(if *sign == b'-' { -offset } else { offset })
+    let offset = i64::from(hours) * 3600 + i64::from(minutes) * 60 + i64::from(seconds);
+    match (sign, offset) {
+        (b'+', offset) => Some(offset),
+        (b'-', offset @ 1..) => Some(-offset),
+        _ => None,
+    }
 }
 
 fn is_leap_year(year: i32) -> bool {

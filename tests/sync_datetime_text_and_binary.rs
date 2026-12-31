@@ -83,7 +83,7 @@ fn timestamptz_text_equals_binary() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let sql = format!(
         "SELECT value::timestamptz FROM ({}) AS timestamps(value) \
-         WHERE value BETWEEN '4713-01-01 BC' AND '9999-12-30'",
+         WHERE value BETWEEN '4713-01-01 BC' AND '9999-12-20'",
         timestamps()
     );
     let since_1700 = format!("{sql} AND value >= '1700-01-01'");
@@ -91,6 +91,8 @@ fn timestamptz_text_equals_binary() -> Result<(), Error> {
         ("UTC", &["+NN", "+NN BC"][..]),
         ("Asia/Kolkata", &["+NN:NN", "+NN:NN:NN", "+NN:NN:NN BC"]),
         ("America/New_York", &["-NN", "-NN:NN:NN", "-NN:NN:NN BC"]),
+        ("100", &["+NNN", "+NNN BC"]),
+        ("-100.5", &["-NNN:NN", "-NNN:NN BC"]),
         ("America/St_Johns", &["-NN:NN", "-NN:NN:NN", "-NN:NN:NN BC"]),
     ] {
         conn.query_drop(&format!("SET TimeZone = '{time_zone}'"))?;

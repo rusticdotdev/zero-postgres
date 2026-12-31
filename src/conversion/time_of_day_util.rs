@@ -72,7 +72,8 @@ pub(super) fn parse_time_of_day(bytes: &[u8]) -> Option<(TimeOfDay, &[u8])> {
     };
     let (microsecond, rest) = match rest {
         [b'.', rest @ ..] => {
-            let (fraction, fraction_len, rest) = leading_decimal(rest, 6)?;
+            let (fraction, fraction_len, rest) =
+                leading_decimal(rest, 6).filter(|(fraction, _, _)| fraction % 10 != 0)?;
             (fraction * 10_u32.pow(6 - fraction_len as u32), rest)
         }
         _ => (0, rest),

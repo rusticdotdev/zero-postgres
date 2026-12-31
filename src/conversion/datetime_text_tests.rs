@@ -43,7 +43,7 @@ const TIMES: [(&str, i64); 10] = [
     ("23:59:59.999999", USECS_PER_DAY - 1),
 ];
 
-const UTC_OFFSETS: [(&str, i64); 8] = [
+const UTC_OFFSETS: [(&str, i64); 10] = [
     ("+00", 0),
     ("+09", 32_400),
     ("-05", -18_000),
@@ -52,6 +52,8 @@ const UTC_OFFSETS: [(&str, i64); 8] = [
     ("+08:27:52", 30_472),
     ("-04:56:02", -17_762),
     ("+15:59:59", 57_599),
+    ("+167", 601_200),
+    ("-100:30", -361_800),
 ];
 
 const INFINITIES: [&str; 2] = ["infinity", "-infinity"];
@@ -229,9 +231,7 @@ fn accepts_exactly_the_hours_minutes_and_seconds_in_range() {
         for text in [
             format!("2000-01-01 00:{value:02}:00+00"),
             format!("2000-01-01 00:00:{value:02}+00"),
-            format!("2000-01-01 00:00:00+00:{value:02}"),
-            format!("2000-01-01 00:00:00+00:{value:02}:00"),
-            format!("2000-01-01 00:00:00+00:00:{value:02}"),
+            format!("2000-01-01 00:00:00+00:{value:02}:01"),
         ] {
             assert_eq!(
                 parse_timestamptz_usecs(text.as_bytes()).is_ok(),
@@ -239,6 +239,39 @@ fn accepts_exactly_the_hours_minutes_and_seconds_in_range() {
                 "{text}"
             );
         }
+    }
+}
+
+#[test]
+fn accepts_utc_offsets_only_without_redundant_zeros() {
+    let is_accepted = |utc_offset: &str| {
+        parse_timestamptz_usecs(format!("2000-01-01 00:00:00{utc_offset}").as_bytes()).is_ok()
+    };
+    for value in 0..=999 {
+        for (utc_offset, expected) in [
+            (format!("+{value:02}"), true),
+            (format!("-{value:02}"), value != 0),
+            (format!("+{value:03}"), value >= 100),
+            (format!("+00:{value:02}"), (1..60).contains(&value)),
+            (format!("-00:{value:02}"), (1..60).contains(&value)),
+            (format!("+00:00:{value:02}"), (1..60).contains(&value)),
+            (format!("-00:00:{value:02}"), (1..60).contains(&value)),
+        ] {
+            assert_eq!(is_accepted(&utc_offset), expected, "{utc_offset}");
+        }
+    }
+    for utc_offset in ["", "+", "+9", "+1000", "+0900", "+08:27:00", "+100:00"] {
+        assert!(!is_accepted(utc_offset), "{utc_offset}");
+    }
+}
+
+#[test]
+fn rejects_fractions_with_trailing_zeros() {
+    for fraction in ["0", "10", "120", "1230", "12340", "123450", "000000"] {
+        let time = format!("12:34:56.{fraction}");
+        assert_malformed(GRAMMARS[1].parse_error, time.as_bytes());
+        let timestamp = format!("2000-01-01 {time}");
+        assert_malformed(GRAMMARS[2].parse_error, timestamp.as_bytes());
     }
 }
 
@@ -257,7 +290,9 @@ fn rejects_times_past_24_00_00() {
 
 #[test]
 fn rejects_years_outside_the_grammar() {
-    for text in ["", "0", "044", "0000", "0000000", "20000000"] {
+    for text in [
+        "", "0", "044", "0000", "0000000", "00044", "02024", "0010000", "20000000",
+    ] {
         for era in ["", " BC"] {
             let text = format!("{text}-01-01{era}");
             assert!(parse_date(text.as_bytes()).is_err(), "{text}");
@@ -286,7 +321,6 @@ struct Grammar {
     parse_error: ParseError,
     longest: &'static str,
     accepted_prefixes: &'static [&'static str],
-    first_fixed_position: usize,
 }
 
 const GRAMMARS: [Grammar; 4] = [
@@ -294,7 +328,6 @@ const GRAMMARS: [Grammar; 4] = [
         parse_error: |bytes| parse_date(bytes).err(),
         longest: "0044-03-15 BC",
         accepted_prefixes: &["0044-03-15"],
-        first_fixed_position: 5,
     },
     Grammar {
         parse_error: |bytes| parse_time(bytes).err(),
@@ -307,7 +340,6 @@ const GRAMMARS: [Grammar; 4] = [
             "12:34:56.1234",
             "12:34:56.12345",
         ],
-        first_fixed_position: 0,
     },
     Grammar {
         parse_error: |bytes| parse_timestamp(bytes).err(),
@@ -321,7 +353,6 @@ const GRAMMARS: [Grammar; 4] = [
             "0044-03-15 12:34:56.12345",
             "0044-03-15 12:34:56.123456",
         ],
-        first_fixed_position: 5,
     },
     Grammar {
         parse_error: |bytes| parse_timestamptz_usecs(bytes).err(),
@@ -331,7 +362,6 @@ const GRAMMARS: [Grammar; 4] = [
             "0044-03-15 12:34:56.123456+08:27",
             "0044-03-15 12:34:56.123456+08:27:52",
         ],
-        first_fixed_position: 5,
     },
 ];
 
@@ -353,9 +383,7 @@ fn rejects_truncated_text() {
             .collect();
         assert_eq!(accepted, grammar.accepted_prefixes);
         for start in 1..grammar.longest.len() {
-            if start >= grammar.first_fixed_position {
-                assert_malformed(grammar.parse_error, &grammar.longest.as_bytes()[start..]);
-            }
+            assert_malformed(grammar.parse_error, &grammar.longest.as_bytes()[start..]);
         }
     }
 }
@@ -386,7 +414,7 @@ fn rejects_an_extra_byte_at_any_position() {
                 }
             }
         }
-        for position in grammar.first_fixed_position..=grammar.longest.len() {
+        for position in 0..=grammar.longest.len() {
             let mut bytes = grammar.longest.as_bytes().to_vec();
             bytes.insert(position, b'0');
             assert_malformed(grammar.parse_error, &bytes);
