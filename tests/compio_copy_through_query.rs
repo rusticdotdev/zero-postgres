@@ -95,12 +95,6 @@ async fn assert_rejected<T: std::fmt::Debug>(
     assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
 }
 
-async fn assert_broken_after_cleanup(conn: &mut Conn) {
-    assert!(conn.is_broken());
-    let next = conn.query_drop("SELECT 1").await;
-    assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
-}
-
 async fn assert_usable(conn: &mut Conn) -> Result<(), Error> {
     assert!(!conn.is_broken());
     conn.query_drop("SELECT 1").await?;
@@ -308,8 +302,7 @@ async fn pipeline_cleanup_breaks_connection_on_unread_copy_in() -> Result<(), Er
         )
         .await
         .expect("pipeline did not finish within 5 seconds");
-        assert!(result.is_ok(), "{result:?}");
-        assert_broken_after_cleanup(&mut conn).await;
+        assert_rejected(&mut conn, result, COPY_IN_REJECTED).await;
 
         let mut conn = get_conn().await?;
         let result = compio::time::timeout(
@@ -328,8 +321,7 @@ async fn pipeline_cleanup_breaks_connection_on_unread_copy_in() -> Result<(), Er
         )
         .await
         .expect("pipeline did not finish within 5 seconds");
-        assert!(matches!(&result, Ok(rows) if rows == &[(1,)]), "{result:?}");
-        assert_broken_after_cleanup(&mut conn).await;
+        assert_rejected(&mut conn, result, COPY_IN_REJECTED).await;
     }
     table.assert_empty().await
 }

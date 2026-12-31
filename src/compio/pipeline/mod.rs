@@ -58,18 +58,18 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
 
     /// Cleanup the pipeline, draining any unread responses.
     #[cfg(feature = "lowlevel")]
-    pub async fn cleanup(&mut self) {
-        self.cleanup_inner().await;
+    pub async fn cleanup(&mut self) -> Result<()> {
+        self.cleanup_inner().await
     }
 
     #[cfg(not(feature = "lowlevel"))]
-    pub(crate) async fn cleanup(&mut self) {
-        self.cleanup_inner().await;
+    pub(crate) async fn cleanup(&mut self) -> Result<()> {
+        self.cleanup_inner().await
     }
 
-    async fn cleanup_inner(&mut self) {
+    async fn cleanup_inner(&mut self) -> Result<()> {
         if self.conn.is_broken {
-            return;
+            return Err(Error::ConnectionBroken);
         }
         if self.sync_needed {
             self.queue_sync();
@@ -80,11 +80,16 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             .filter(|expectation| matches!(expectation, Expectation::Sync))
             .count();
         self.expectations.clear();
-        if sync_count > 0 {
-            let mut state_machine = PipelineDrainStateMachine::new(sync_count);
-            let _ = timeout(self.conn.query_timeout, self.conn.drive(&mut state_machine)).await;
-        }
         self.aborted = false;
+        if sync_count == 0 {
+            return Ok(());
+        }
+        let mut state_machine = PipelineDrainStateMachine::new(sync_count);
+        timeout(self.conn.query_timeout, self.conn.drive(&mut state_machine)).await?;
+        match state_machine.take_error() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     // ========================================================================

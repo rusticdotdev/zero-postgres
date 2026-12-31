@@ -33,7 +33,7 @@ use crate::state::{
 };
 use crate::statement::IntoStatement;
 use crate::type_registry::{CatalogRow, TypeNames};
-use crate::util::merge_error;
+use crate::util::{merge_closure_result, merge_error};
 
 use super::stream::Stream;
 
@@ -755,12 +755,7 @@ impl Conn {
         let sync_result = timeout(portal.conn.query_timeout, portal.conn.drive(&mut sync)).await;
         std::mem::DropGuard::dismiss(guard);
 
-        // Return closure result, or sync error if closure succeeded but sync failed
-        match (result, sync_result) {
-            (Ok(v), Ok(())) => Ok(v),
-            (Err(e), _) => Err(e),
-            (Ok(_), Err(e)) => Err(e.into()),
-        }
+        merge_closure_result(result, sync_result)
     }
 
     /// Low-level close portal: send Close(Portal) and Sync, receive CloseComplete and ReadyForQuery.
@@ -786,9 +781,9 @@ impl Conn {
             },
         );
         let result = f(&mut pipeline).await;
-        pipeline.cleanup().await;
+        let cleanup_result = pipeline.cleanup().await;
         drop(std::mem::DropGuard::dismiss(pipeline));
-        result
+        merge_closure_result(result, cleanup_result)
     }
 
     /// Execute a closure within a transaction.

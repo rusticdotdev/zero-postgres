@@ -618,9 +618,9 @@ async fn pipeline_terminated_backend_returns_server_fatal_error() -> Result<(), 
     let result = conn
         .pipeline(async |p| {
             p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
-            Ok::<_, Error>(p.read_drop().await)
+            p.read_drop().await
         })
-        .await?;
+        .await;
 
     assert!(
         matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
@@ -771,7 +771,10 @@ async fn pipeline_cleanup_after_unread_failed_statement_with_sync() -> Result<()
     .await
     .expect("pipeline did not finish within 5 seconds");
 
-    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{result:?}"
+    );
     assert!(!conn.is_broken());
     let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (3_i32,)).await?;
     assert_eq!(rows, [(3,)]);
@@ -794,7 +797,10 @@ async fn pipeline_cleanup_after_unread_failed_statement_without_sync() -> Result
     .await
     .expect("pipeline did not finish within 5 seconds");
 
-    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),
+        "{result:?}"
+    );
     assert!(!conn.is_broken());
     let rows: Vec<(i32,)> = conn.exec_collect("SELECT $1::int", (3_i32,)).await?;
     assert_eq!(rows, [(3,)]);

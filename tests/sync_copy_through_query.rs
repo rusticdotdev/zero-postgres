@@ -273,10 +273,7 @@ fn pipeline_cleanup_breaks_connection_on_unread_copy_in() -> Result<(), Error> {
                 }
                 Ok::<_, Error>(())
             });
-            assert!(result.is_ok(), "{result:?}");
-            assert!(conn.is_broken());
-            let next = conn.query_drop("SELECT 1");
-            assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+            assert_rejected(&mut conn, result, COPY_IN_REJECTED);
 
             let mut conn = get_conn()?;
             let result = conn.pipeline(|p| {
@@ -290,10 +287,7 @@ fn pipeline_cleanup_breaks_connection_on_unread_copy_in() -> Result<(), Error> {
                 }
                 p.read_collect::<(i32,)>()
             });
-            assert!(matches!(&result, Ok(rows) if rows == &[(1,)]), "{result:?}");
-            assert!(conn.is_broken());
-            let next = conn.query_drop("SELECT 1");
-            assert!(matches!(next, Err(Error::ConnectionBroken)), "{next:?}");
+            assert_rejected(&mut conn, result, COPY_IN_REJECTED);
         }
         Ok::<_, Error>(())
     })?;

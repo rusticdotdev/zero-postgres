@@ -90,18 +90,18 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// This is called automatically by [`Conn::pipeline`].
     /// Also available with the `lowlevel` feature for manual cleanup.
     #[cfg(feature = "lowlevel")]
-    pub fn cleanup(&mut self) {
-        self.cleanup_inner();
+    pub fn cleanup(&mut self) -> Result<()> {
+        self.cleanup_inner()
     }
 
     #[cfg(not(feature = "lowlevel"))]
-    pub(crate) fn cleanup(&mut self) {
-        self.cleanup_inner();
+    pub(crate) fn cleanup(&mut self) -> Result<()> {
+        self.cleanup_inner()
     }
 
-    fn cleanup_inner(&mut self) {
+    fn cleanup_inner(&mut self) -> Result<()> {
         if self.conn.is_broken {
-            return;
+            return Err(Error::ConnectionBroken);
         }
         if self.sync_needed {
             self.queue_sync();
@@ -112,12 +112,16 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
             .filter(|expectation| matches!(expectation, Expectation::Sync))
             .count();
         self.expectations.clear();
-        if sync_count > 0 {
-            let _ = self
-                .conn
-                .drive(&mut PipelineDrainStateMachine::new(sync_count));
-        }
         self.aborted = false;
+        if sync_count == 0 {
+            return Ok(());
+        }
+        let mut state_machine = PipelineDrainStateMachine::new(sync_count);
+        self.conn.drive(&mut state_machine)?;
+        match state_machine.take_error() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     // ========================================================================

@@ -201,6 +201,151 @@ fn pipeline_deferred_constraint_error_at_sync_keeps_connection_usable() -> Resul
 }
 
 #[test]
+fn pipeline_returns_deferred_constraint_error_raised_during_cleanup() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    conn.query_drop(
+        "CREATE TEMP TABLE cleanup_rows (id int4 UNIQUE DEFERRABLE INITIALLY DEFERRED)",
+    )?;
+
+    for sync_after_reads in [true, false] {
+        let result = conn.pipeline(|p| {
+            p.exec("INSERT INTO cleanup_rows VALUES (1)", ())?;
+            p.exec("INSERT INTO cleanup_rows VALUES (1)", ())?;
+            p.read_drop()?;
+            p.read_drop()?;
+            if sync_after_reads {
+                p.sync();
+            }
+            Ok::<_, Error>(())
+        });
+
+        assert!(
+            matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "23505"),
+            "{result:?}"
+        );
+        let rows: Vec<(i64,)> = conn.query_collect("SELECT count(*) FROM cleanup_rows")?;
+        assert_eq!(rows, [(0,)]);
+        assert_connection_usable(&mut conn)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn pipeline_returns_closure_error_over_cleanup_error() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result = conn.pipeline(|p| {
+        p.exec("SELECT 1/0", ())?;
+        Err::<(), _>(Error::InvalidUsage("from closure".into()))
+    });
+
+    assert!(
+        matches!(&result, Err(Error::InvalidUsage(message)) if message == "from closure"),
+        "{result:?}"
+    );
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
+fn pipeline_returns_broken_connection_error_over_closure_error() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result = conn.pipeline(|p| {
+        p.exec("SELECT pg_terminate_backend(pg_backend_pid())", ())?;
+        Err::<(), _>(Error::InvalidUsage("from closure".into()))
+    });
+
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}
+
+#[test]
+fn pipeline_returns_error_when_connection_breaks_before_commit() -> Result<(), Error> {
+    const TERMINATE: &str = "SELECT pg_terminate_backend(pg_backend_pid())";
+
+    let mut conn = get_conn()?;
+    let result = conn.pipeline(|p| p.exec(TERMINATE, ()));
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+
+    let result = conn.pipeline(|p| p.exec("SELECT 1", ()));
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+
+    let result = conn.pipeline(|_p| Ok::<_, Error>(()));
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+
+    let mut conn = get_conn()?;
+    let result = conn.pipeline(|p| {
+        p.exec(TERMINATE, ())?;
+        p.read_drop().unwrap_err();
+        Ok::<_, Error>(())
+    });
+    assert!(matches!(result, Err(Error::ConnectionBroken)), "{result:?}");
+    Ok(())
+}
+
+#[test]
+fn exec_portal_returns_broken_connection_error_over_closure_error() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    let mut terminator = get_conn()?;
+    let pid: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()")?;
+
+    let result = conn.exec_portal("SELECT 1", (), |_portal| {
+        terminator.exec_drop("SELECT pg_terminate_backend($1, 5000)", pid.unwrap())?;
+        Err::<(), _>(Error::InvalidUsage("from closure".into()))
+    });
+
+    let error = result.unwrap_err();
+    assert!(error.is_connection_broken(), "{error:?}");
+    assert!(conn.is_broken());
+    Ok(())
+}
+
+#[test]
+fn exec_portal_returns_closure_error_that_broke_connection() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+
+    let result = conn.exec_portal(
+        "SELECT pg_terminate_backend(pg_backend_pid())",
+        (),
+        |portal| portal.exec(0, &mut DropHandler::new()),
+    );
+
+    assert!(
+        matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "57P01"),
+        "{result:?}"
+    );
+    assert!(conn.is_broken());
+    Ok(())
+}
+
+#[test]
+fn exec_portal_returns_closure_error_over_sync_error() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    conn.query_drop(
+        "CREATE TEMP TABLE portal_rows (id int4 UNIQUE DEFERRABLE INITIALLY DEFERRED)",
+    )?;
+
+    let result = conn.exec_portal("INSERT INTO portal_rows VALUES (1), (1)", (), |portal| {
+        portal.exec(0, &mut DropHandler::new())?;
+        Err::<(), _>(Error::InvalidUsage("from closure".into()))
+    });
+
+    assert!(
+        matches!(&result, Err(Error::InvalidUsage(message)) if message == "from closure"),
+        "{result:?}"
+    );
+    assert_connection_usable(&mut conn)
+}
+
+#[test]
 fn named_portal_exec_error_returned_from_transaction_keeps_connection_usable() -> Result<(), Error>
 {
     let mut conn = get_conn()?;
