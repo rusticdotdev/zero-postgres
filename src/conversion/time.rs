@@ -58,6 +58,9 @@ impl FromWireValue<'_> for time::Date {
             ValueDecodeError::malformed::<Self>(oid, "invalid Date length")
         })?;
         let pg_days = i32::from_be_bytes(arr);
+        if matches!(pg_days, i32::MAX | i32::MIN) {
+            return Err(ValueDecodeError::out_of_range::<Self>(oid, "infinite date"));
+        }
         let julian_day = pg_days
             .checked_add(PG_EPOCH_JULIAN_DAY)
             .ok_or_else(|| ValueDecodeError::out_of_range::<Self>(oid, "date out of range"))?;
@@ -211,6 +214,12 @@ impl FromWireValue<'_> for time::PrimitiveDateTime {
             ValueDecodeError::malformed::<Self>(oid, "invalid Timestamp length")
         })?;
         let usecs = i64::from_be_bytes(arr);
+        if matches!(usecs, i64::MAX | i64::MIN) {
+            return Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "infinite timestamp",
+            ));
+        }
         // PostgreSQL epoch is 2000-01-01 00:00:00
         const PG_EPOCH: time::PrimitiveDateTime = time::macros::datetime!(2000-01-01 00:00:00);
         PG_EPOCH
@@ -242,7 +251,12 @@ impl ToWireValue for time::PrimitiveDateTime {
                 const PG_EPOCH: time::PrimitiveDateTime =
                     time::macros::datetime!(2000-01-01 00:00:00);
                 let duration = *self - PG_EPOCH;
-                let usecs = duration.whole_microseconds() as i64;
+                let usecs = i64::try_from(duration.whole_microseconds())
+                    .ok()
+                    .filter(|usecs| !matches!(*usecs, i64::MAX | i64::MIN))
+                    .ok_or_else(|| {
+                        ValueEncodeError::out_of_range::<Self>(target_oid, "timestamp out of range")
+                    })?;
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())
@@ -282,6 +296,12 @@ impl FromWireValue<'_> for time::OffsetDateTime {
             ValueDecodeError::malformed::<Self>(oid, "invalid Timestamp length")
         })?;
         let usecs = i64::from_be_bytes(arr);
+        if matches!(usecs, i64::MAX | i64::MIN) {
+            return Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "infinite timestamptz",
+            ));
+        }
         // PostgreSQL stores TIMESTAMPTZ as UTC microseconds since 2000-01-01 00:00:00 UTC
         const PG_EPOCH: time::OffsetDateTime = time::macros::datetime!(2000-01-01 00:00:00 UTC);
         PG_EPOCH
@@ -314,7 +334,12 @@ impl ToWireValue for time::OffsetDateTime {
                 const PG_EPOCH: time::OffsetDateTime =
                     time::macros::datetime!(2000-01-01 00:00:00 UTC);
                 let duration = utc - PG_EPOCH;
-                let usecs = duration.whole_microseconds() as i64;
+                let usecs = i64::try_from(duration.whole_microseconds())
+                    .ok()
+                    .filter(|usecs| !matches!(*usecs, i64::MAX | i64::MIN))
+                    .ok_or_else(|| {
+                        ValueEncodeError::out_of_range::<Self>(target_oid, "timestamp out of range")
+                    })?;
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&usecs.to_be_bytes());
                 Ok(())

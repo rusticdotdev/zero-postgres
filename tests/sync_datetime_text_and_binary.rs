@@ -5,9 +5,11 @@ use core::fmt::Debug;
 use std::env;
 use std::time::SystemTime;
 
-use zero_postgres::conversion::{FromWireValue, PgArray, PgRange};
+use zero_postgres::conversion::{FromWireValue, Interval, PgArray, PgRange, ToWireValue};
 use zero_postgres::sync::Conn;
 use zero_postgres::{ConversionReason, Error, RowDecodeError};
+
+const LARGE_DATES: bool = time::Date::MAX.year() > 9999;
 
 fn get_conn() -> Result<Conn, Error> {
     let db_url =
@@ -24,6 +26,41 @@ where
     assert!(!text.is_empty(), "{sql}");
     assert_eq!(text, binary, "{sql}");
     Ok(())
+}
+
+fn assert_server_receives_the_same_values<T>(
+    conn: &mut Conn,
+    sql: &str,
+    array_type: &str,
+) -> Result<(), Error>
+where
+    T: Debug + for<'a> FromWireValue<'a> + ToWireValue,
+{
+    let rows: Vec<(T,)> = conn.exec_collect(sql, ())?;
+    assert!(!rows.is_empty(), "{sql}");
+    let values = PgArray::new(
+        &[rows.len()],
+        &[1],
+        rows.into_iter().map(|(value,)| value).collect(),
+    )?;
+    let received: Option<(bool,)> = conn.exec_first(
+        format!("SELECT $1::{array_type}::text = ARRAY({sql})::text"),
+        (&values,),
+    )?;
+    assert_eq!(received, Some((true,)), "{sql}");
+    Ok(())
+}
+
+fn assert_converts_in_both_directions<T>(
+    conn: &mut Conn,
+    sql: &str,
+    array_type: &str,
+) -> Result<(), Error>
+where
+    T: Debug + PartialEq + for<'a> FromWireValue<'a> + ToWireValue,
+{
+    assert_text_equals_binary::<T>(conn, sql)?;
+    assert_server_receives_the_same_values::<T>(conn, sql, array_type)
 }
 
 fn assert_out_of_range<T: Debug>(result: Result<Option<(T,)>, Error>, sql: &str) {
@@ -65,21 +102,29 @@ fn sorted_utc_offset_forms(conn: &mut Conn, sql: &str) -> Result<Vec<String>, Er
 }
 
 #[test]
-fn date_text_equals_binary() -> Result<(), Error> {
+fn date_text_binary_and_parameter_are_equal() -> Result<(), Error> {
     let mut conn = get_conn()?;
-    assert_text_equals_binary::<time::Date>(&mut conn, &dates(97))?;
-    assert_text_equals_binary::<jiff::civil::Date>(&mut conn, &dates(97))
+    assert_converts_in_both_directions::<time::Date>(&mut conn, &dates(97), "date[]")?;
+    assert_converts_in_both_directions::<jiff::civil::Date>(&mut conn, &dates(97), "date[]")
 }
 
 #[test]
-fn timestamp_text_equals_binary() -> Result<(), Error> {
+fn timestamp_text_binary_and_parameter_are_equal() -> Result<(), Error> {
     let mut conn = get_conn()?;
-    assert_text_equals_binary::<time::PrimitiveDateTime>(&mut conn, &timestamps())?;
-    assert_text_equals_binary::<jiff::civil::DateTime>(&mut conn, &timestamps())
+    assert_converts_in_both_directions::<time::PrimitiveDateTime>(
+        &mut conn,
+        &timestamps(),
+        "timestamp[]",
+    )?;
+    assert_converts_in_both_directions::<jiff::civil::DateTime>(
+        &mut conn,
+        &timestamps(),
+        "timestamp[]",
+    )
 }
 
 #[test]
-fn timestamptz_text_equals_binary() -> Result<(), Error> {
+fn timestamptz_text_binary_and_parameter_are_equal() -> Result<(), Error> {
     let mut conn = get_conn()?;
     let sql = format!(
         "SELECT value::timestamptz FROM ({}) AS timestamps(value) \
@@ -97,18 +142,22 @@ fn timestamptz_text_equals_binary() -> Result<(), Error> {
     ] {
         conn.query_drop(&format!("SET TimeZone = '{time_zone}'"))?;
         assert_eq!(sorted_utc_offset_forms(&mut conn, &sql)?, utc_offset_forms);
-        assert_text_equals_binary::<time::OffsetDateTime>(&mut conn, &sql)?;
-        assert_text_equals_binary::<jiff::Timestamp>(&mut conn, &sql)?;
-        assert_text_equals_binary::<SystemTime>(&mut conn, &since_1700)?;
+        assert_converts_in_both_directions::<time::OffsetDateTime>(
+            &mut conn,
+            &sql,
+            "timestamptz[]",
+        )?;
+        assert_converts_in_both_directions::<jiff::Timestamp>(&mut conn, &sql, "timestamptz[]")?;
+        assert_converts_in_both_directions::<SystemTime>(&mut conn, &since_1700, "timestamptz[]")?;
     }
     Ok(())
 }
 
 #[test]
-fn time_text_equals_binary() -> Result<(), Error> {
+fn time_text_binary_and_parameter_are_equal() -> Result<(), Error> {
     let mut conn = get_conn()?;
-    assert_text_equals_binary::<time::Time>(&mut conn, TIMES)?;
-    assert_text_equals_binary::<jiff::civil::Time>(&mut conn, TIMES)
+    assert_converts_in_both_directions::<time::Time>(&mut conn, TIMES, "time[]")?;
+    assert_converts_in_both_directions::<jiff::civil::Time>(&mut conn, TIMES, "time[]")
 }
 
 #[test]
@@ -126,19 +175,44 @@ fn bc_array_and_range_text_equals_binary() -> Result<(), Error> {
 }
 
 #[test]
+fn interval_binary_and_parameter_are_equal() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    assert_server_receives_the_same_values::<Interval>(
+        &mut conn,
+        "SELECT interval FROM unnest(ARRAY['00:00:00', '1 year 2 mons 3 days 04:05:06.789', \
+         '-1 years -2 mons +3 days -04:05:06.000001', '1 mon -1 days', \
+         '178956970 years 7 mons 2147483647 days 2562047788:00:54.775806', \
+         '-178956970 years -8 mons -2147483648 days']::interval[]) AS interval",
+        "interval[]",
+    )
+}
+
+#[test]
 fn out_of_range_text_and_binary() -> Result<(), Error> {
     let mut conn = get_conn()?;
     for value in ["infinity", "-infinity", "10000-01-01", "5874897-12-31"] {
         let sql = format!("SELECT date '{value}'");
-        assert_out_of_range::<time::Date>(conn.query_first(&sql), &sql);
-        assert_out_of_range::<time::Date>(conn.exec_first(&sql, ()), &sql);
+        if LARGE_DATES && value == "10000-01-01" {
+            assert_converts_in_both_directions::<time::Date>(&mut conn, &sql, "date[]")?;
+        } else {
+            assert_out_of_range::<time::Date>(conn.query_first(&sql), &sql);
+            assert_out_of_range::<time::Date>(conn.exec_first(&sql, ()), &sql);
+        }
         assert_out_of_range::<jiff::civil::Date>(conn.query_first(&sql), &sql);
         assert_out_of_range::<jiff::civil::Date>(conn.exec_first(&sql, ()), &sql);
     }
     for value in ["infinity", "-infinity", "294276-12-31 23:59:59.999999"] {
         let sql = format!("SELECT timestamp '{value}'");
-        assert_out_of_range::<time::PrimitiveDateTime>(conn.query_first(&sql), &sql);
-        assert_out_of_range::<time::PrimitiveDateTime>(conn.exec_first(&sql, ()), &sql);
+        if LARGE_DATES && !value.ends_with("infinity") {
+            assert_converts_in_both_directions::<time::PrimitiveDateTime>(
+                &mut conn,
+                &sql,
+                "timestamp[]",
+            )?;
+        } else {
+            assert_out_of_range::<time::PrimitiveDateTime>(conn.query_first(&sql), &sql);
+            assert_out_of_range::<time::PrimitiveDateTime>(conn.exec_first(&sql, ()), &sql);
+        }
         assert_out_of_range::<jiff::civil::DateTime>(conn.query_first(&sql), &sql);
         assert_out_of_range::<jiff::civil::DateTime>(conn.exec_first(&sql, ()), &sql);
     }
@@ -147,5 +221,28 @@ fn out_of_range_text_and_binary() -> Result<(), Error> {
     assert_out_of_range::<time::Time>(conn.exec_first(sql, ()), sql);
     assert_out_of_range::<jiff::civil::Time>(conn.query_first(sql), sql);
     assert_out_of_range::<jiff::civil::Time>(conn.exec_first(sql, ()), sql);
+    Ok(())
+}
+
+#[test]
+fn server_rejects_parameters_before_4714_bc() -> Result<(), Error> {
+    fn assert_rejected<T: ToWireValue>(conn: &mut Conn, sql: &str, value: &T) {
+        let result: Result<Option<(String,)>, Error> = conn.exec_first(sql, (value,));
+        assert!(result.is_err(), "{sql}: {result:?}");
+    }
+
+    let mut conn = get_conn()?;
+    assert_rejected(&mut conn, "SELECT $1::date::text", &time::Date::MIN);
+    assert_rejected(&mut conn, "SELECT $1::date::text", &jiff::civil::Date::MIN);
+    let timestamp = "SELECT $1::timestamp::text";
+    assert_rejected(&mut conn, timestamp, &time::PrimitiveDateTime::MIN);
+    assert_rejected(&mut conn, timestamp, &jiff::civil::DateTime::MIN);
+    let timestamptz = "SELECT $1::timestamptz::text";
+    assert_rejected(
+        &mut conn,
+        timestamptz,
+        &time::PrimitiveDateTime::MIN.assume_utc(),
+    );
+    assert_rejected(&mut conn, timestamptz, &jiff::Timestamp::MIN);
     Ok(())
 }

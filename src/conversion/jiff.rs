@@ -22,12 +22,6 @@ const PG_EPOCH_DT: DateTime = PG_EPOCH.at(0, 0, 0, 0);
 
 const PG_EPOCH_TS: Timestamp = Timestamp::constant(946_684_800, 0);
 
-#[cfg(test)]
-const USECS_PER_SEC: i64 = 1_000_000;
-
-#[cfg(test)]
-const USECS_PER_DAY: i64 = 86_400_000_000;
-
 fn date_from_calendar_date(date: CalendarDate) -> Result<Date, ConversionReason> {
     let out_of_range = || ConversionReason::OutOfRange("date out of range");
     let year = i16::try_from(date.year).map_err(|_unhelpful_err| out_of_range())?;
@@ -75,6 +69,9 @@ impl FromWireValue<'_> for Date {
             ValueDecodeError::malformed::<Self>(oid, "invalid Date length")
         })?;
         let pg_days = i32::from_be_bytes(arr);
+        if matches!(pg_days, i32::MAX | i32::MIN) {
+            return Err(ValueDecodeError::out_of_range::<Self>(oid, "infinite date"));
+        }
         Span::new()
             .try_days(pg_days)
             .and_then(|days| PG_EPOCH.checked_add(days))
@@ -204,6 +201,12 @@ impl FromWireValue<'_> for DateTime {
             ValueDecodeError::malformed::<Self>(oid, "invalid Timestamp length")
         })?;
         let usecs = i64::from_be_bytes(arr);
+        if matches!(usecs, i64::MAX | i64::MIN) {
+            return Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "infinite timestamp",
+            ));
+        }
         PG_EPOCH_DT
             .checked_add(SignedDuration::from_micros(usecs))
             .map_err(|_unhelpful_err| {
@@ -271,6 +274,12 @@ impl FromWireValue<'_> for Timestamp {
             ValueDecodeError::malformed::<Self>(oid, "invalid Timestamp length")
         })?;
         let usecs = i64::from_be_bytes(arr);
+        if matches!(usecs, i64::MAX | i64::MIN) {
+            return Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "infinite timestamptz",
+            ));
+        }
         PG_EPOCH_TS
             .checked_add(SignedDuration::from_micros(usecs))
             .map_err(|_unhelpful_err| {

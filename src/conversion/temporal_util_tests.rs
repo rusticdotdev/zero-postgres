@@ -1,14 +1,17 @@
+use core::any::type_name;
 use core::fmt::Debug;
+use core::ops::RangeInclusive;
 
 use super::*;
+use crate::conversion::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
 use crate::conversion::time_of_day_util::{TIME_IS_24, TIME_PAST_24, parse_time};
-use crate::conversion::{ConnContext, FromWireValue};
-use crate::error::ValueDecodeError;
-use crate::protocol::types::Oid;
+use crate::conversion::{ConnContext, FromWireValue, ToWireValue};
+use crate::error::{ValueDecodeError, ValueEncodeError};
+use crate::protocol::types::{Oid, oid};
 
 // ─── Server Text Grammar ────────────────────────────────────────────────────
 
-const USECS_PER_DAY: i64 = SECS_PER_DAY * USECS_PER_SEC;
+pub(in crate::conversion) const USECS_PER_DAY: i64 = SECS_PER_DAY * USECS_PER_SEC;
 
 const DATES: [(&str, &str, i32); 11] = [
     ("4714-11-24", " BC", -2_451_545),
@@ -95,32 +98,353 @@ pub(in crate::conversion) fn server_timestamptzs() -> impl Iterator<Item = (Stri
     })
 }
 
-pub(in crate::conversion) fn infinities<T: Copy>(min: T, max: T) -> [(String, T); 2] {
-    [("infinity".to_owned(), max), ("-infinity".to_owned(), min)]
+// ─── Type Conversions ───────────────────────────────────────────────────────
+
+pub(in crate::conversion) trait WireValue:
+    for<'a> FromWireValue<'a> + ToWireValue + Debug
+{
 }
 
-pub(in crate::conversion) fn assert_text_matches_binary<T, const N: usize>(
+impl<T: for<'a> FromWireValue<'a> + ToWireValue + Debug> WireValue for T {}
+
+fn server_values(oid: Oid) -> Vec<(String, i64)> {
+    match oid {
+        oid::DATE => server_dates()
+            .map(|(text, pg_days)| (text, i64::from(pg_days)))
+            .collect(),
+        oid::TIME => server_times()
+            .chain([("24:00:00".to_owned(), USECS_PER_DAY)])
+            .collect(),
+        oid::TIMESTAMP => server_timestamps().collect(),
+        _ => server_timestamptzs().collect(),
+    }
+}
+
+fn binary(oid: Oid, pg_value: i64) -> Vec<u8> {
+    match oid {
+        oid::DATE => i32::try_from(pg_value).unwrap().to_be_bytes().to_vec(),
+        _ => pg_value.to_be_bytes().to_vec(),
+    }
+}
+
+fn length_prefixed(binary: &[u8]) -> Vec<u8> {
+    [&(binary.len() as i32).to_be_bytes()[..], binary].concat()
+}
+
+pub(in crate::conversion) fn encoded<T: ToWireValue>(value: &T, target_oid: Oid) -> Vec<u8> {
+    let mut buf = Vec::new();
+    value
+        .encode(target_oid, &mut buf, &ConnContext::default())
+        .unwrap();
+    buf
+}
+
+fn encode_error<T: ToWireValue>(value: &T, target_oid: Oid) -> ValueEncodeError {
+    let mut buf = vec![0xAA];
+    let error = value
+        .encode(target_oid, &mut buf, &ConnContext::default())
+        .unwrap_err();
+    assert_eq!(buf, [0xAA]);
+    error
+}
+
+fn assert_out_of_range<T: Debug>(result: Result<T, ValueDecodeError>, input: &dyn Debug) {
+    assert!(
+        matches!(
+            &result,
+            Err(ValueDecodeError { reason: ConversionReason::OutOfRange(message), .. })
+                if !message.starts_with("infinite")
+        ),
+        "{input:?}: {result:?}"
+    );
+}
+
+pub(in crate::conversion) fn assert_converts_server_values<T: WireValue + PartialEq>(
     oid: Oid,
-    cases: impl IntoIterator<Item = (String, [u8; N])>,
-) where
-    T: for<'a> FromWireValue<'a> + PartialEq + Debug,
-{
+    representable: RangeInclusive<i64>,
+) {
     let context = ConnContext::default();
-    let is_out_of_range =
-        |error: ValueDecodeError| matches!(error.reason, ConversionReason::OutOfRange(_));
-    let mut decoded_count = 0;
-    let mut out_of_range_count = 0;
-    for (text, binary) in cases {
-        let from_text = T::from_text(oid, text.as_bytes(), &context).map_err(is_out_of_range);
-        let from_binary = T::from_binary(oid, &binary, &context).map_err(is_out_of_range);
-        assert_eq!(from_text, from_binary, "{text}");
-        assert_ne!(from_text, Err(false), "{text}");
-        match from_text {
-            Ok(_) => decoded_count += 1,
-            Err(_) => out_of_range_count += 1,
+    for (text, pg_value) in server_values(oid) {
+        let binary = binary(oid, pg_value);
+        let from_text = T::from_text(oid, text.as_bytes(), &context);
+        let from_unescaped_text = T::from_unescaped_text(oid, text.as_bytes(), &context);
+        let from_binary = T::from_binary(oid, &binary, &context);
+        if representable.contains(&pg_value) {
+            let value = from_binary.unwrap();
+            assert_eq!(from_text.unwrap(), value, "{text}");
+            assert_eq!(from_unescaped_text.unwrap(), value, "{text}");
+            assert_eq!(encoded(&value, oid), length_prefixed(&binary), "{text}");
+        } else {
+            for result in [from_text, from_unescaped_text, from_binary] {
+                assert_out_of_range(result, &text);
+            }
         }
     }
-    assert!(decoded_count > 0 && out_of_range_count > 0);
+}
+
+pub(in crate::conversion) fn assert_converts_binary_up_to_the_limits<T: WireValue>(
+    oid: Oid,
+    representable: RangeInclusive<i64>,
+) {
+    let context = ConnContext::default();
+    let (min, max) = representable.into_inner();
+    for pg_value in [min, max] {
+        let binary = binary(oid, pg_value);
+        let value = T::from_binary(oid, &binary, &context).unwrap();
+        assert_eq!(encoded(&value, oid), length_prefixed(&binary), "{value:?}");
+    }
+    for pg_value in [min - 1, max + 1] {
+        let result = T::from_binary(oid, &binary(oid, pg_value), &context);
+        assert!(
+            matches!(
+                &result,
+                Err(ValueDecodeError {
+                    reason: ConversionReason::OutOfRange(_),
+                    ..
+                })
+            ),
+            "{pg_value}: {result:?}"
+        );
+    }
+}
+
+pub(in crate::conversion) fn assert_rejects_infinity<T: WireValue>(oid: Oid) {
+    let context = ConnContext::default();
+    let (min, max) = match oid {
+        oid::DATE => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => (i64::MIN, i64::MAX),
+    };
+    for (text, pg_value) in [("infinity", max), ("-infinity", min)] {
+        for result in [
+            T::from_text(oid, text.as_bytes(), &context),
+            T::from_binary(oid, &binary(oid, pg_value), &context),
+        ] {
+            assert!(
+                matches!(
+                    &result,
+                    Err(ValueDecodeError { reason: ConversionReason::OutOfRange(message), .. })
+                        if message.starts_with("infinite")
+                ),
+                "{text}: {result:?}"
+            );
+        }
+    }
+}
+
+pub(in crate::conversion) fn assert_encodes_out_of_range<T: ToWireValue + Debug>(
+    value: &T,
+    oid: Oid,
+) {
+    let error = encode_error(value, oid);
+    assert!(
+        matches!(error.reason, ConversionReason::OutOfRange(_)),
+        "{value:?}: {error}"
+    );
+}
+
+pub(in crate::conversion) fn assert_encodes_unless_out_of_range<T: ToWireValue + Debug>(
+    value: &T,
+    oid: Oid,
+    pg_usecs: i128,
+) {
+    match i64::try_from(pg_usecs) {
+        Ok(pg_usecs) if !matches!(pg_usecs, i64::MIN | i64::MAX) => assert_eq!(
+            encoded(value, oid),
+            length_prefixed(&pg_usecs.to_be_bytes()),
+            "{value:?}"
+        ),
+        _ => assert_encodes_out_of_range(value, oid),
+    }
+}
+
+pub(in crate::conversion) fn assert_precision_loss<T: ToWireValue + Debug>(oid: Oid, values: &[T]) {
+    for value in values {
+        let error = encode_error(value, oid);
+        assert!(
+            matches!(error.reason, ConversionReason::PrecisionLoss(_)),
+            "{value:?}: {error}"
+        );
+    }
+}
+
+pub(in crate::conversion) fn assert_rejects_other_types_and_lengths<T: WireValue + Clone>(
+    oid: Oid,
+    values: &[T],
+) {
+    let context = ConnContext::default();
+    assert_eq!(T::natural_oid(&context), Some(oid));
+    let binary_length = encoded(&values[0], oid).len() - 4;
+    for length in (0..=17).filter(|&length| length != binary_length) {
+        let result = T::from_binary(oid, &vec![0; length], &context);
+        assert!(
+            matches!(
+                &result,
+                Err(ValueDecodeError {
+                    reason: ConversionReason::Malformed(_),
+                    ..
+                })
+            ),
+            "{length}: {result:?}"
+        );
+    }
+    for other_oid in [
+        oid::DATE,
+        oid::TIME,
+        oid::TIMETZ,
+        oid::TIMESTAMP,
+        oid::TIMESTAMPTZ,
+        oid::INTERVAL,
+        oid::INT8,
+        oid::TEXT,
+    ]
+    .into_iter()
+    .filter(|&other_oid| other_oid != oid)
+    {
+        for input in [
+            &b""[..],
+            b"\xff\xfe",
+            b"infinity",
+            b"12:34:56",
+            b"2024-01-15",
+            b"2024-01-15 10:30:45",
+            b"2024-01-15 10:30:45+00",
+            &[0; 4],
+            &[0; 8],
+            &[0; 16],
+        ] {
+            for result in [
+                T::from_text(other_oid, input, &context),
+                T::from_unescaped_text(other_oid, input, &context),
+                T::from_binary(other_oid, input, &context),
+            ] {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(
+                        error.reason,
+                        ConversionReason::TypeMismatch("type mismatch")
+                    ),
+                    "{other_oid} {input:?}: {error}"
+                );
+                assert_eq!((error.oid, error.rust_type), (other_oid, type_name::<T>()));
+            }
+        }
+        for value in values {
+            for error in [
+                encode_error(value, other_oid),
+                encode_error(&Some(value.clone()), other_oid),
+            ] {
+                assert!(
+                    matches!(
+                        error.reason,
+                        ConversionReason::TypeMismatch("type mismatch")
+                    ),
+                    "{other_oid} {value:?}: {error}"
+                );
+                assert_eq!(
+                    (error.target_oid, error.rust_type),
+                    (other_oid, type_name::<T>())
+                );
+            }
+        }
+    }
+}
+
+// ─── Interval Conversions ───────────────────────────────────────────────────
+
+pub(in crate::conversion) const JIFF_SPAN_LIMITS: Interval = Interval {
+    months: 239_976,
+    days: 7_304_484,
+    microseconds: 631_107_417_600_000_000,
+};
+
+const INTERVAL_LIMITS: [Interval; 4] = [
+    Interval {
+        months: 1,
+        days: 1,
+        microseconds: 1,
+    },
+    JIFF_SPAN_LIMITS,
+    Interval {
+        months: JIFF_SPAN_LIMITS.months + 1,
+        days: JIFF_SPAN_LIMITS.days + 1,
+        microseconds: JIFF_SPAN_LIMITS.microseconds + 1,
+    },
+    Interval {
+        months: i32::MAX,
+        days: i32::MAX,
+        microseconds: i64::MAX,
+    },
+];
+
+fn intervals() -> impl Iterator<Item = Interval> {
+    let with_negative = |limits: [i64; 4]| {
+        limits
+            .into_iter()
+            .flat_map(|limit| [limit, -limit])
+            .chain([0])
+    };
+    let months = INTERVAL_LIMITS.map(|limit| i64::from(limit.months));
+    let days = INTERVAL_LIMITS.map(|limit| i64::from(limit.days));
+    let microseconds = INTERVAL_LIMITS.map(|limit| limit.microseconds);
+    with_negative(months)
+        .chain([i64::from(i32::MIN)])
+        .flat_map(move |months| {
+            with_negative(days)
+                .chain([i64::from(i32::MIN)])
+                .flat_map(move |days| {
+                    with_negative(microseconds)
+                        .chain([i64::MIN])
+                        .map(move |microseconds| Interval {
+                            months: months as i32,
+                            days: days as i32,
+                            microseconds,
+                        })
+                })
+        })
+}
+
+pub(in crate::conversion) fn assert_converts_intervals<T: WireValue, Key: PartialEq + Debug>(
+    key: impl Fn(T) -> Key,
+    expected: impl Fn(Interval) -> Option<T>,
+) {
+    let context = ConnContext::default();
+    for interval in intervals() {
+        let binary = [
+            &interval.microseconds.to_be_bytes()[..],
+            &interval.days.to_be_bytes(),
+            &interval.months.to_be_bytes(),
+        ]
+        .concat();
+        let result = T::from_binary(oid::INTERVAL, &binary, &context);
+        match expected(interval) {
+            Some(expected) => {
+                assert_eq!(
+                    encoded(&expected, oid::INTERVAL),
+                    length_prefixed(&binary),
+                    "{interval:?}"
+                );
+                assert_eq!(key(result.unwrap()), key(expected), "{interval:?}");
+            }
+            None => assert_out_of_range(result, &interval),
+        }
+    }
+    for text in ["00:00:00", "1 year 2 mons 3 days 04:05:06.789", "infinity"] {
+        for result in [
+            T::from_text(oid::INTERVAL, text.as_bytes(), &context),
+            T::from_unescaped_text(oid::INTERVAL, text.as_bytes(), &context),
+        ] {
+            assert!(
+                matches!(
+                    &result,
+                    Err(ValueDecodeError {
+                        reason: ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
+                        ..
+                    })
+                ),
+                "{text}: {result:?}"
+            );
+        }
+    }
 }
 
 // ─── Accepted Text ──────────────────────────────────────────────────────────
