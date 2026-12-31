@@ -1,5 +1,7 @@
 use super::*;
-use crate::conversion::datetime_text::tests::SERVER_TIMESTAMPS;
+use crate::conversion::datetime_text::tests::{
+    assert_text_matches_binary, infinities, server_timestamptzs,
+};
 
 const SERVER_INTERVALS: [(&str, u128); 20] = [
     (
@@ -420,128 +422,12 @@ fn system_time_range_bounds() {
 
 #[test]
 fn system_time_text_matches_binary() {
-    let context = ConnContext::default();
-    for (text, binary) in SERVER_TIMESTAMPS {
-        let from_text = SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context);
-        let from_binary =
-            SystemTime::from_binary(oid::TIMESTAMPTZ, &binary.to_be_bytes(), &context);
-        match SYSTEM_TIME_USECS.contains(&binary.cast_signed()) {
-            true => assert_eq!(from_text.unwrap(), from_binary.unwrap(), "{text}"),
-            false => {
-                from_text.unwrap_err();
-                from_binary.unwrap_err();
-            }
-        }
-    }
-}
-
-#[test]
-fn system_time_text() {
-    let expected = UNIX_EPOCH + Duration::from_secs(1_705_314_645);
-    for text in [
-        "2024-01-15 10:30:45+00",
-        "2024-01-15 19:30:45+09",
-        "2024-01-15 16:00:45+05:30",
-        "2024-01-15 05:30:45-05",
-    ] {
-        assert_eq!(
-            SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &ConnContext::default())
-                .unwrap(),
-            expected,
-            "{text}"
-        );
-    }
-    assert_eq!(
-        SystemTime::from_text(
-            oid::TIMESTAMPTZ,
-            b"2024-01-15 10:30:45.123456+00",
-            &ConnContext::default()
-        )
-        .unwrap(),
-        expected + Duration::from_micros(123_456)
-    );
-    assert_eq!(
-        SystemTime::from_text(
-            oid::TIMESTAMPTZ,
-            b"1970-01-01 00:00:00+00",
-            &ConnContext::default()
-        )
-        .unwrap(),
-        UNIX_EPOCH
-    );
-    assert_eq!(
-        SystemTime::from_text(
-            oid::TIMESTAMPTZ,
-            b"1969-12-31 23:59:59.999999+00",
-            &ConnContext::default()
-        )
-        .unwrap(),
-        UNIX_EPOCH - Duration::from_micros(1)
-    );
-    assert_eq!(
-        SystemTime::from_text(
-            oid::TIMESTAMPTZ,
-            b"1799-12-31 19:03:58-04:56:02",
-            &ConnContext::default()
-        )
-        .unwrap(),
-        SystemTime::from_text(
-            oid::TIMESTAMPTZ,
-            b"1800-01-01 00:00:00+00",
-            &ConnContext::default()
-        )
-        .unwrap()
-    );
-}
-
-#[test]
-fn system_time_text_invalid() {
-    for text in [
-        "",
-        "2024-01-15",
-        "2024-01-15 10:30:45",
-        "2024-01-15T10:30:45+00",
-        "2024-01-15 10:30:45 +00",
-        "2024-01-15 10:30:45Z",
-        "2024-01-15 10:30:45+0",
-        "2024-01-15 10:30:45+00:",
-        "2024-01-15 10:30:45+00:00:00:00",
-        "2024-01-15 10:30:45+00:60",
-        "2024-01-15 10:30:45.+00",
-        "2024-01-15 10:30:45.1234567+00",
-        "2024-01-15 24:00:00+00",
-        "2024-01-15 1:30:45+00",
-        "2024-01-15 10:60:45+00",
-        "2024-01-15 10:30:60+00",
-        "2024-13-15 10:30:45+00",
-        "2024-00-15 10:30:45+00",
-        "2024-01-00 10:30:45+00",
-        "2024-01-32 10:30:45+00",
-        "2023-02-29 10:30:45+00",
-        "1900-02-29 10:30:45+00",
-        "0000-01-01 00:00:00+00",
-        "024-01-15 10:30:45+00",
-        "-2024-01-15 10:30:45+00",
-        "2024-01-15 10:30:45+00 AD",
-        "01/15/2024 19:30:45 KST",
-        "15.01.2024 19:30:45 KST",
-        "Mon 15 Jan 19:30:45 2024 KST",
-    ] {
-        SystemTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &ConnContext::default())
-            .unwrap_err();
-    }
-    SystemTime::from_text(
+    assert_text_matches_binary::<SystemTime, _>(
         oid::TIMESTAMPTZ,
-        b"2000-02-29 10:30:45+00",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    SystemTime::from_text(
-        oid::TIMESTAMPTZ,
-        b"2024-02-29 10:30:45+00",
-        &ConnContext::default(),
-    )
-    .unwrap();
+        server_timestamptzs()
+            .chain(infinities(i64::MIN, i64::MAX))
+            .map(|(text, usecs)| (text, usecs.to_be_bytes())),
+    );
 }
 
 #[test]

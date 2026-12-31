@@ -3,6 +3,7 @@
 
 use core::fmt::Debug;
 use std::env;
+use std::time::SystemTime;
 
 use zero_postgres::conversion::{FromWireValue, PgArray, PgRange};
 use zero_postgres::sync::Conn;
@@ -36,33 +37,69 @@ fn assert_out_of_range<T: Debug>(result: Result<Option<(T,)>, Error>, sql: &str)
     );
 }
 
-const DATES: &str = "SELECT date '4714-11-24 BC' + day \
-     FROM generate_series(0, 5373484, 997) AS day \
-     UNION ALL SELECT date '0005-02-29 BC' + day FROM generate_series(-800, 2000) AS day \
-     UNION ALL SELECT date '9999-12-31'";
+fn dates(step: u32) -> String {
+    format!(
+        "SELECT date '4714-11-24 BC' + day FROM generate_series(0, 5373484, {step}) AS day \
+         UNION ALL SELECT date '9999-12-31'"
+    )
+}
 
-const TIMESTAMPS: &str = "SELECT timestamp '4714-11-24 00:00:00 BC' \
-         + day * interval '1 day' + day * interval '12345.678901 seconds' \
-     FROM generate_series(0, 4600000, 997) AS day \
-     UNION ALL SELECT timestamp '0001-12-31 23:59:58 BC' + step * interval '0.25 seconds' \
-     FROM generate_series(0, 12) AS step";
+const TIMES: &str = "SELECT time FROM unnest(ARRAY['00:00:00', '00:00:00.000001', '12:34:56', \
+     '12:34:56.1', '12:34:56.12', '12:34:56.123', '12:34:56.1234', '12:34:56.12345', \
+     '12:34:56.123456', '23:59:59.999999']::time[]) AS time";
 
-const TIMES: &str = "SELECT time '00:00:00' + step * interval '0.864001 seconds' \
-     FROM generate_series(0, 99999, 7) AS step \
-     UNION ALL SELECT time '23:59:59.999999'";
+fn timestamps() -> String {
+    format!(
+        "SELECT date + time FROM ({}) AS dates(date), ({TIMES}) AS times(time)",
+        dates(9973)
+    )
+}
+
+fn sorted_utc_offset_forms(conn: &mut Conn, sql: &str) -> Result<Vec<String>, Error> {
+    let rows: Vec<(String,)> = conn.query_collect(&format!(
+        "SELECT DISTINCT regexp_replace(substring(value::text FROM '[+-][0-9:]+(?: BC)?$'), \
+             '[0-9]', 'N', 'g') COLLATE \"C\" \
+         FROM ({sql}) AS timestamps(value) ORDER BY 1"
+    ))?;
+    Ok(rows.into_iter().map(|(form,)| form).collect())
+}
 
 #[test]
 fn date_text_equals_binary() -> Result<(), Error> {
     let mut conn = get_conn()?;
-    assert_text_equals_binary::<time::Date>(&mut conn, DATES)?;
-    assert_text_equals_binary::<jiff::civil::Date>(&mut conn, DATES)
+    assert_text_equals_binary::<time::Date>(&mut conn, &dates(97))?;
+    assert_text_equals_binary::<jiff::civil::Date>(&mut conn, &dates(97))
 }
 
 #[test]
 fn timestamp_text_equals_binary() -> Result<(), Error> {
     let mut conn = get_conn()?;
-    assert_text_equals_binary::<time::PrimitiveDateTime>(&mut conn, TIMESTAMPS)?;
-    assert_text_equals_binary::<jiff::civil::DateTime>(&mut conn, TIMESTAMPS)
+    assert_text_equals_binary::<time::PrimitiveDateTime>(&mut conn, &timestamps())?;
+    assert_text_equals_binary::<jiff::civil::DateTime>(&mut conn, &timestamps())
+}
+
+#[test]
+fn timestamptz_text_equals_binary() -> Result<(), Error> {
+    let mut conn = get_conn()?;
+    let sql = format!(
+        "SELECT value::timestamptz FROM ({}) AS timestamps(value) \
+         WHERE value BETWEEN '4713-01-01 BC' AND '9999-12-30'",
+        timestamps()
+    );
+    let since_1700 = format!("{sql} AND value >= '1700-01-01'");
+    for (time_zone, utc_offset_forms) in [
+        ("UTC", &["+NN", "+NN BC"][..]),
+        ("Asia/Kolkata", &["+NN:NN", "+NN:NN:NN", "+NN:NN:NN BC"]),
+        ("America/New_York", &["-NN", "-NN:NN:NN", "-NN:NN:NN BC"]),
+        ("America/St_Johns", &["-NN:NN", "-NN:NN:NN", "-NN:NN:NN BC"]),
+    ] {
+        conn.query_drop(&format!("SET TimeZone = '{time_zone}'"))?;
+        assert_eq!(sorted_utc_offset_forms(&mut conn, &sql)?, utc_offset_forms);
+        assert_text_equals_binary::<time::OffsetDateTime>(&mut conn, &sql)?;
+        assert_text_equals_binary::<jiff::Timestamp>(&mut conn, &sql)?;
+        assert_text_equals_binary::<SystemTime>(&mut conn, &since_1700)?;
+    }
+    Ok(())
 }
 
 #[test]

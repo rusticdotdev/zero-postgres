@@ -1,17 +1,10 @@
 use super::*;
 use crate::conversion::datetime_text::tests::{
-    SERVER_DATES, SERVER_PLAIN_TIMESTAMPS, SERVER_TIMESTAMPS,
+    assert_text_matches_binary, infinities, server_dates, server_times, server_timestamps,
+    server_timestamptzs,
 };
 use crate::conversion::{PgArray, PgRange};
 use core::ops::Bound;
-
-#[test]
-fn date_text() {
-    let date = time::Date::from_text(oid::DATE, b"2024-01-15", &ConnContext::default()).unwrap();
-    assert_eq!(date.year(), 2024);
-    assert_eq!(date.month() as u8, 1);
-    assert_eq!(date.day(), 15);
-}
 
 #[test]
 fn date_binary() {
@@ -48,24 +41,6 @@ fn date_roundtrip() {
 }
 
 #[test]
-fn time_text() {
-    let time = time::Time::from_text(oid::TIME, b"10:30:45", &ConnContext::default()).unwrap();
-    assert_eq!(time.hour(), 10);
-    assert_eq!(time.minute(), 30);
-    assert_eq!(time.second(), 45);
-}
-
-#[test]
-fn time_text_with_micros() {
-    let time =
-        time::Time::from_text(oid::TIME, b"10:30:45.123456", &ConnContext::default()).unwrap();
-    assert_eq!(time.hour(), 10);
-    assert_eq!(time.minute(), 30);
-    assert_eq!(time.second(), 45);
-    assert_eq!(time.microsecond(), 123456);
-}
-
-#[test]
 fn time_binary() {
     // 10:30:45 = (10*3600 + 30*60 + 45) * 1_000_000 microseconds
     let usecs: i64 = (10 * 3600 + 30 * 60 + 45) * 1_000_000;
@@ -91,22 +66,6 @@ fn time_roundtrip() {
     assert_eq!(original, decoded);
 }
 
-#[test]
-fn timestamp_text() {
-    let ts = time::PrimitiveDateTime::from_text(
-        oid::TIMESTAMP,
-        b"2024-01-15 10:30:45",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(ts.year(), 2024);
-    assert_eq!(ts.month() as u8, 1);
-    assert_eq!(ts.day(), 15);
-    assert_eq!(ts.hour(), 10);
-    assert_eq!(ts.minute(), 30);
-    assert_eq!(ts.second(), 45);
-}
-
 fn assert_decode_type_mismatch<T>(result: Result<T, ValueDecodeError>, oid: Oid, input: &[u8])
 where
     T: core::fmt::Debug,
@@ -126,7 +85,7 @@ where
 #[test]
 fn primitive_datetime_decode_rejects_timestamptz() {
     let context = ConnContext::default();
-    for (text, binary) in SERVER_TIMESTAMPS {
+    for (text, binary) in server_timestamptzs() {
         assert_decode_type_mismatch(
             time::PrimitiveDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context),
             oid::TIMESTAMPTZ,
@@ -724,138 +683,6 @@ fn time_zone_crossing_rejected_through_range() {
 }
 
 #[test]
-fn timestamptz_text_matches_binary() {
-    let context = ConnContext::default();
-    for (text, binary) in SERVER_TIMESTAMPS {
-        assert_eq!(
-            time::OffsetDateTime::from_text(oid::TIMESTAMPTZ, text.as_bytes(), &context)
-                .map_err(|error| error.reason.to_string()),
-            time::OffsetDateTime::from_binary(oid::TIMESTAMPTZ, &binary.to_be_bytes(), &context)
-                .map_err(|error| error.reason.to_string()),
-            "{text}"
-        );
-    }
-}
-
-#[test]
-fn time_text_valid() {
-    let context = ConnContext::default();
-    for (text, expected) in [
-        ("00:00:00", time::Time::MIDNIGHT),
-        (
-            "23:59:59.999999",
-            time::Time::from_hms_micro(23, 59, 59, 999_999).unwrap(),
-        ),
-        ("12:34:56", time::Time::from_hms(12, 34, 56).unwrap()),
-        (
-            "12:34:56.5",
-            time::Time::from_hms_micro(12, 34, 56, 500_000).unwrap(),
-        ),
-        (
-            "12:34:56.05",
-            time::Time::from_hms_micro(12, 34, 56, 50_000).unwrap(),
-        ),
-        (
-            "12:34:56.000001",
-            time::Time::from_hms_micro(12, 34, 56, 1).unwrap(),
-        ),
-        (
-            "12:34:56.123456",
-            time::Time::from_hms_micro(12, 34, 56, 123_456).unwrap(),
-        ),
-        (
-            "12:34:56.999999",
-            time::Time::from_hms_micro(12, 34, 56, 999_999).unwrap(),
-        ),
-        ("12:34:56.0", time::Time::from_hms(12, 34, 56).unwrap()),
-        ("00:59:59", time::Time::from_hms(0, 59, 59).unwrap()),
-    ] {
-        assert_eq!(
-            time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap(),
-            expected,
-            "{text}"
-        );
-    }
-}
-
-#[test]
-fn time_text_24_00_00() {
-    let context = ConnContext::default();
-    for text in ["24:00:00", "24:00:00.0", "24:00:00.000000"] {
-        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap_err();
-        assert!(
-            matches!(
-                error.reason,
-                ConversionReason::OutOfRange("24:00:00 cannot be decoded as this type")
-            ),
-            "{text}: {error}"
-        );
-    }
-}
-
-#[test]
-fn time_text_past_24_00_00() {
-    let context = ConnContext::default();
-    for text in [
-        "24:00:01",
-        "24:01:00",
-        "24:00:00.000001",
-        "25:00:00",
-        "99:59:59",
-        "99:59:59.999999",
-    ] {
-        let error = time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap_err();
-        assert!(
-            matches!(
-                error.reason,
-                ConversionReason::OutOfRange("time is past 24:00:00")
-            ),
-            "{text}: {error}"
-        );
-    }
-}
-
-#[test]
-fn time_text_malformed() {
-    let context = ConnContext::default();
-    for bytes in [
-        &b""[..],
-        b"1:02:03",
-        b"12:34",
-        b"12:34:5",
-        b"12:60:00",
-        b"12:00:60",
-        b"12:34:56.",
-        b"23:59:59.9999999",
-        b"12:34:56+00",
-        b"12:34:56 ",
-        b" 12:34:56",
-        b"-1:00:00",
-        b"ab:cd:ef",
-        b"12-34-56",
-        b"12:34:56,5",
-        b"12:34:56.5x",
-        b"12:34:56\0",
-        b"12:3\x004:56",
-        b"\xef\xbc\x91\xef\xbc\x92:34:56",
-        b"12:34:56\xff",
-        b"\xff\xfe:34:56",
-        b"24:00:00 ",
-        b"24:60:00",
-    ] {
-        let error = time::Time::from_text(oid::TIME, bytes, &context).unwrap_err();
-        assert!(
-            matches!(
-                error.reason,
-                ConversionReason::Malformed("time text is not in the HH:MM:SS[.ffffff] format")
-            ),
-            "{}: {error}",
-            bytes.escape_ascii()
-        );
-    }
-}
-
-#[test]
 fn time_text_wrong_oid() {
     let context = ConnContext::default();
     for oid in [oid::TIMETZ, oid::TEXT, oid::TIMESTAMP, oid::INTERVAL] {
@@ -930,109 +757,41 @@ fn time_binary_wrong_length() {
 }
 
 #[test]
-fn time_text_matches_binary() {
-    let context = ConnContext::default();
-    for text in [
-        "00:00:00",
-        "00:00:00.000001",
-        "01:02:03.04",
-        "12:34:56.5",
-        "12:34:56.123456",
-        "23:59:59",
-        "23:59:59.999999",
-    ] {
-        let from_text = time::Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap();
-        let usecs = i64::from(from_text.hour()) * 3_600_000_000
-            + i64::from(from_text.minute()) * 60_000_000
-            + i64::from(from_text.second()) * 1_000_000
-            + i64::from(from_text.microsecond());
-        assert_eq!(
-            time::Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &context).unwrap(),
-            from_text,
-            "{text}"
-        );
-    }
+fn date_text_matches_binary() {
+    assert_text_matches_binary::<time::Date, _>(
+        oid::DATE,
+        server_dates()
+            .chain(infinities(i32::MIN, i32::MAX))
+            .map(|(text, pg_days)| (text, pg_days.to_be_bytes())),
+    );
 }
 
 #[test]
-fn date_text_matches_binary() {
-    let context = ConnContext::default();
-    for (text, pg_days) in SERVER_DATES {
-        assert_eq!(
-            time::Date::from_text(oid::DATE, text.as_bytes(), &context).unwrap(),
-            time::Date::from_binary(oid::DATE, &pg_days.to_be_bytes(), &context).unwrap(),
-            "{text}"
-        );
-    }
+fn time_text_matches_binary() {
+    assert_text_matches_binary::<time::Time, _>(
+        oid::TIME,
+        server_times()
+            .chain([("24:00:00".to_owned(), 86_400_000_000)])
+            .map(|(text, usecs)| (text, usecs.to_be_bytes())),
+    );
 }
 
 #[test]
 fn timestamp_text_matches_binary() {
-    let context = ConnContext::default();
-    for (text, usecs) in SERVER_PLAIN_TIMESTAMPS {
-        assert_eq!(
-            time::PrimitiveDateTime::from_text(oid::TIMESTAMP, text.as_bytes(), &context).unwrap(),
-            time::PrimitiveDateTime::from_binary(oid::TIMESTAMP, &usecs.to_be_bytes(), &context)
-                .unwrap(),
-            "{text}"
-        );
-    }
+    assert_text_matches_binary::<time::PrimitiveDateTime, _>(
+        oid::TIMESTAMP,
+        server_timestamps()
+            .chain(infinities(i64::MIN, i64::MAX))
+            .map(|(text, usecs)| (text, usecs.to_be_bytes())),
+    );
 }
 
 #[test]
-fn date_and_timestamp_text_out_of_range() {
-    let context = ConnContext::default();
-    for text in ["infinity", "-infinity", "10000-01-01", "5874897-12-31"] {
-        let error = time::Date::from_text(oid::DATE, text.as_bytes(), &context).unwrap_err();
-        assert!(
-            matches!(error.reason, ConversionReason::OutOfRange(_)),
-            "{text}: {error}"
-        );
-    }
-    for text in [
-        "infinity",
-        "-infinity",
-        "10000-01-01 00:00:00",
-        "294276-12-31 23:59:59.999999",
-    ] {
-        let error = time::PrimitiveDateTime::from_text(oid::TIMESTAMP, text.as_bytes(), &context)
-            .unwrap_err();
-        assert!(
-            matches!(error.reason, ConversionReason::OutOfRange(_)),
-            "{text}: {error}"
-        );
-    }
-}
-
-#[test]
-fn bc_text_through_array_and_range() {
-    let context = ConnContext::default();
-    let date = time::Date::from_text(oid::DATE, b"0044-03-15 BC", &context).unwrap();
-    let datetime =
-        time::PrimitiveDateTime::from_text(oid::TIMESTAMP, b"0044-03-15 12:00:00 BC", &context)
-            .unwrap();
-    assert_eq!(
-        PgArray::<time::Date>::from_text(oid::DATE_ARRAY, br#"{"0044-03-15 BC"}"#, &context)
-            .unwrap()
-            .into_elements(),
-        [date]
-    );
-    assert_eq!(
-        PgArray::<time::PrimitiveDateTime>::from_text(
-            oid::TIMESTAMP_ARRAY,
-            br#"{"0044-03-15 12:00:00 BC"}"#,
-            &context
-        )
-        .unwrap()
-        .into_elements(),
-        [datetime]
-    );
-    assert_eq!(
-        PgRange::<time::Date>::from_text(oid::DATERANGE, br#"["0044-03-15 BC",)"#, &context)
-            .unwrap(),
-        PgRange::NonEmpty {
-            lower: Bound::Included(date),
-            upper: Bound::Unbounded,
-        }
+fn timestamptz_text_matches_binary() {
+    assert_text_matches_binary::<time::OffsetDateTime, _>(
+        oid::TIMESTAMPTZ,
+        server_timestamptzs()
+            .chain(infinities(i64::MIN, i64::MAX))
+            .map(|(text, usecs)| (text, usecs.to_be_bytes())),
     );
 }

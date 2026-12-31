@@ -1,7 +1,3 @@
-#[cfg(test)]
-#[path = "time_of_day_util_tests.rs"]
-mod tests;
-
 #[cfg(any(test, feature = "with-jiff", feature = "with-time"))]
 use crate::error::ConversionReason;
 
