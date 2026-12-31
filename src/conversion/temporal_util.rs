@@ -5,8 +5,80 @@ pub(super) mod tests;
 use crate::error::ConversionReason;
 
 use super::time_of_day_util::{
-    TimeOfDay, leading_decimal, number2, parse_time_of_day, sexagesimal,
+    SUB_MICROSECOND, TimeOfDay, leading_decimal, number2, parse_time_of_day, sexagesimal,
 };
+
+macro_rules! impl_temporal_wire_value {
+    ($rust:ty, $oid:ident, $from_text:expr, $from_binary:expr, $to_binary:expr) => {
+        impl $crate::conversion::FromWireValue<'_> for $rust {
+            fn from_text(
+                oid: $crate::protocol::types::Oid,
+                bytes: &[u8],
+                _context: &$crate::conversion::ConnContext,
+            ) -> Result<Self, $crate::error::ValueDecodeError> {
+                if oid != $crate::protocol::types::oid::$oid {
+                    return Err($crate::error::ValueDecodeError::type_mismatch::<Self>(oid));
+                }
+                let from_text: fn(&[u8]) -> Result<Self, $crate::error::ConversionReason> =
+                    $from_text;
+                from_text(bytes)
+                    .map_err(|reason| $crate::error::ValueDecodeError::new::<Self>(oid, reason))
+            }
+
+            fn from_unescaped_text(
+                oid: $crate::protocol::types::Oid,
+                bytes: &[u8],
+                context: &$crate::conversion::ConnContext,
+            ) -> Result<Self, $crate::error::ValueDecodeError> {
+                Self::from_text(oid, bytes, context)
+            }
+
+            fn from_binary(
+                oid: $crate::protocol::types::Oid,
+                bytes: &[u8],
+                _context: &$crate::conversion::ConnContext,
+            ) -> Result<Self, $crate::error::ValueDecodeError> {
+                if oid != $crate::protocol::types::oid::$oid {
+                    return Err($crate::error::ValueDecodeError::type_mismatch::<Self>(oid));
+                }
+                let from_binary: fn(&[u8]) -> Result<Self, $crate::error::ConversionReason> =
+                    $from_binary;
+                from_binary(bytes)
+                    .map_err(|reason| $crate::error::ValueDecodeError::new::<Self>(oid, reason))
+            }
+        }
+
+        impl $crate::conversion::ToWireValue for $rust {
+            fn natural_oid(
+                _context: &$crate::conversion::ConnContext,
+            ) -> Option<$crate::protocol::types::Oid> {
+                Some($crate::protocol::types::oid::$oid)
+            }
+
+            fn encode(
+                &self,
+                target_oid: $crate::protocol::types::Oid,
+                buf: &mut Vec<u8>,
+                _context: &$crate::conversion::ConnContext,
+            ) -> Result<(), $crate::error::ValueEncodeError> {
+                if target_oid != $crate::protocol::types::oid::$oid {
+                    return Err($crate::error::ValueEncodeError::type_mismatch::<Self>(
+                        target_oid,
+                    ));
+                }
+                let to_binary: fn(&Self) -> Result<[u8; _], $crate::error::ConversionReason> =
+                    $to_binary;
+                let binary = to_binary(self).map_err(|reason| {
+                    $crate::error::ValueEncodeError::new::<Self>(target_oid, reason)
+                })?;
+                buf.extend_from_slice(&(binary.len() as i32).to_be_bytes());
+                buf.extend_from_slice(&binary);
+                Ok(())
+            }
+        }
+    };
+}
+pub(super) use impl_temporal_wire_value;
 
 // Text sent by PostgreSQL when `DateStyle` is `ISO`:
 //
@@ -27,6 +99,13 @@ const SECS_PER_DAY: i64 = 86_400;
 
 const PG_EPOCH_UNIX_DAYS: i64 = 10_957;
 
+pub(super) const PG_EPOCH_UNIX_USECS: i64 = PG_EPOCH_UNIX_DAYS * SECS_PER_DAY * USECS_PER_SEC;
+
+#[cfg(any(test, feature = "with-jiff", feature = "with-time"))]
+const INFINITE_DATE: &str = "infinite date";
+
+const INFINITE_TIMESTAMP: &str = "infinite timestamp";
+
 pub(super) struct CalendarDate {
     pub(super) year: i32,
     pub(super) month: u8,
@@ -37,11 +116,7 @@ pub(super) struct CalendarDate {
 pub(super) fn parse_date(bytes: &[u8]) -> Result<CalendarDate, ConversionReason> {
     match split_date(bytes) {
         Some((date, [])) => Ok(date),
-        _ => Err(infinite_or_malformed(
-            bytes,
-            "infinite date",
-            "invalid date",
-        )),
+        _ => Err(infinite_or_malformed(bytes, INFINITE_DATE, "invalid date")),
     }
 }
 
@@ -51,7 +126,7 @@ pub(super) fn parse_timestamp(bytes: &[u8]) -> Result<(CalendarDate, TimeOfDay),
         Some((date, time_of_day, [])) => Ok((date, time_of_day)),
         _ => Err(infinite_or_malformed(
             bytes,
-            "infinite timestamp",
+            INFINITE_TIMESTAMP,
             "invalid timestamp",
         )),
     }
@@ -60,9 +135,7 @@ pub(super) fn parse_timestamp(bytes: &[u8]) -> Result<(CalendarDate, TimeOfDay),
 pub(super) fn parse_timestamptz_usecs(bytes: &[u8]) -> Result<i64, ConversionReason> {
     let (date, time_of_day, utc_offset) = split_date_and_time(bytes)
         .and_then(|(date, time_of_day, rest)| Some((date, time_of_day, parse_utc_offset(rest)?)))
-        .ok_or_else(|| {
-            infinite_or_malformed(bytes, "infinite timestamptz", "invalid timestamptz")
-        })?;
+        .ok_or_else(|| infinite_or_malformed(bytes, INFINITE_TIMESTAMP, "invalid timestamptz"))?;
     let seconds_of_day = i64::from(time_of_day.hour) * 3600
         + i64::from(time_of_day.minute) * 60
         + i64::from(time_of_day.second);
@@ -71,6 +144,42 @@ pub(super) fn parse_timestamptz_usecs(bytes: &[u8]) -> Result<i64, ConversionRea
         .checked_mul(USECS_PER_SEC)
         .and_then(|usecs| usecs.checked_add(i64::from(time_of_day.microsecond)))
         .ok_or(ConversionReason::OutOfRange("timestamp overflow"))
+}
+
+#[cfg(any(feature = "with-jiff", feature = "with-time"))]
+pub(super) fn pg_days_from_binary(bytes: &[u8]) -> Result<i32, ConversionReason> {
+    match bytes.try_into().map(i32::from_be_bytes) {
+        Ok(i32::MIN | i32::MAX) => Err(ConversionReason::OutOfRange(INFINITE_DATE)),
+        Ok(pg_days) => Ok(pg_days),
+        Err(_) => Err(ConversionReason::Malformed("invalid Date length")),
+    }
+}
+
+pub(super) fn timestamp_usecs_from_binary(bytes: &[u8]) -> Result<i64, ConversionReason> {
+    match bytes.try_into().map(i64::from_be_bytes) {
+        Ok(i64::MIN | i64::MAX) => Err(ConversionReason::OutOfRange(INFINITE_TIMESTAMP)),
+        Ok(pg_usecs) => Ok(pg_usecs),
+        Err(_) => Err(ConversionReason::Malformed("invalid Timestamp length")),
+    }
+}
+
+pub(super) fn finite_timestamp_usecs(pg_usecs: i128) -> Result<i64, ConversionReason> {
+    match i64::try_from(pg_usecs) {
+        Ok(i64::MIN | i64::MAX) | Err(_) => {
+            Err(ConversionReason::OutOfRange("timestamp out of range"))
+        }
+        Ok(pg_usecs) => Ok(pg_usecs),
+    }
+}
+
+pub(super) fn timestamp_usecs_to_binary(
+    subsec_nanos: u32,
+    pg_usecs: i64,
+) -> Result<[u8; 8], ConversionReason> {
+    if !subsec_nanos.is_multiple_of(1_000) {
+        return Err(ConversionReason::PrecisionLoss(SUB_MICROSECOND));
+    }
+    Ok(pg_usecs.to_be_bytes())
 }
 
 fn infinite_or_malformed(

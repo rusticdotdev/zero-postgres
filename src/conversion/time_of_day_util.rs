@@ -7,6 +7,11 @@ pub(super) const TIME_IS_24: &str = "24:00:00 cannot be decoded as this type";
 #[cfg(any(test, feature = "with-jiff", feature = "with-time"))]
 pub(super) const TIME_PAST_24: &str = "time is past 24:00:00";
 
+pub(super) const SUB_MICROSECOND: &str = "value has sub-microsecond precision";
+
+#[cfg(any(feature = "with-jiff", feature = "with-time"))]
+pub(super) const USECS_PER_DAY: i64 = 86_400_000_000;
+
 pub(super) struct TimeOfDay {
     pub(super) hour: u8,
     pub(super) minute: u8,
@@ -87,4 +92,45 @@ pub(super) fn parse_time_of_day(bytes: &[u8]) -> Option<(TimeOfDay, &[u8])> {
         },
         rest,
     ))
+}
+
+#[cfg(any(feature = "with-jiff", feature = "with-time"))]
+pub(super) fn time_of_day_from_usecs(usecs_of_day: i64) -> TimeOfDay {
+    TimeOfDay {
+        hour: (usecs_of_day / 3_600_000_000) as u8,
+        minute: (usecs_of_day / 60_000_000 % 60) as u8,
+        second: (usecs_of_day / 1_000_000 % 60) as u8,
+        microsecond: (usecs_of_day % 1_000_000) as u32,
+    }
+}
+
+#[cfg(any(feature = "with-jiff", feature = "with-time"))]
+pub(super) fn time_of_day_from_binary(bytes: &[u8]) -> Result<TimeOfDay, ConversionReason> {
+    let pg_usecs = bytes
+        .try_into()
+        .map(i64::from_be_bytes)
+        .map_err(|_unhelpful_err| ConversionReason::Malformed("invalid Time length"))?;
+    match pg_usecs {
+        0..USECS_PER_DAY => Ok(time_of_day_from_usecs(pg_usecs)),
+        USECS_PER_DAY => Err(ConversionReason::OutOfRange(TIME_IS_24)),
+        ..0 => Err(ConversionReason::OutOfRange("time is negative")),
+        _ => Err(ConversionReason::OutOfRange(TIME_PAST_24)),
+    }
+}
+
+#[cfg(any(feature = "with-jiff", feature = "with-time"))]
+pub(super) fn time_of_day_to_binary(
+    hour: u8,
+    minute: u8,
+    second: u8,
+    nanosecond: u32,
+) -> Result<[u8; 8], ConversionReason> {
+    if !nanosecond.is_multiple_of(1_000) {
+        return Err(ConversionReason::PrecisionLoss(SUB_MICROSECOND));
+    }
+    let pg_usecs = i64::from(hour) * 3_600_000_000
+        + i64::from(minute) * 60_000_000
+        + i64::from(second) * 1_000_000
+        + i64::from(nanosecond / 1_000);
+    Ok(pg_usecs.to_be_bytes())
 }
