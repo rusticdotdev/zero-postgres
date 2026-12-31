@@ -307,6 +307,9 @@ struct TlsHandshake {
 
 impl TlsHandshake {
     fn new(client_config: Arc<ClientConfig>) -> Self {
+        let mut client_config = Arc::unwrap_or_clone(client_config);
+        client_config.resumption = rustls::client::Resumption::disabled();
+        let client_config = Arc::new(client_config);
         let server_config = ServerConfig::builder_with_provider(crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
