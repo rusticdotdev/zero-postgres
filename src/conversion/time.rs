@@ -330,10 +330,9 @@ impl ToWireValue for time::OffsetDateTime {
                     ));
                 }
                 // Convert to UTC and calculate microseconds since PostgreSQL epoch
-                let utc = self.to_offset(time::UtcOffset::UTC);
                 const PG_EPOCH: time::OffsetDateTime =
                     time::macros::datetime!(2000-01-01 00:00:00 UTC);
-                let duration = utc - PG_EPOCH;
+                let duration = *self - PG_EPOCH;
                 let usecs = i64::try_from(duration.whole_microseconds())
                     .ok()
                     .filter(|usecs| !matches!(*usecs, i64::MAX | i64::MIN))

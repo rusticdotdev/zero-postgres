@@ -151,6 +151,26 @@ fn datetimes_past_i64_microseconds_are_out_of_range() {
 }
 
 #[test]
+fn offset_datetime_encodes_as_utc() {
+    let [(first, first_pg_usecs), (last, last_pg_usecs)] = first_and_last_datetime();
+    for (datetime, pg_usecs) in [
+        (datetime!(2024-01-15 10:30:45.123456), 758_629_845_123_456),
+        (datetime!(1999-12-31 23:59:59.999999), -1),
+        (first, first_pg_usecs),
+        (last, last_pg_usecs),
+    ] {
+        for (hours, minutes, seconds) in [(9, 0, 0), (-5, -30, 0), (25, 59, 59), (-25, -59, -59)] {
+            let utc_offset = time::UtcOffset::from_hms(hours, minutes, seconds).unwrap();
+            assert_encodes_unless_out_of_range(
+                &datetime.assume_offset(utc_offset),
+                oid::TIMESTAMPTZ,
+                pg_usecs - i128::from(utc_offset.whole_seconds()) * 1_000_000,
+            );
+        }
+    }
+}
+
+#[test]
 fn signed_duration_conversions() {
     assert_converts_intervals(
         |signed_duration: time::SignedDuration| signed_duration,
