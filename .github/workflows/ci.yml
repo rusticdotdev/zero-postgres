@@ -66,6 +66,10 @@ jobs:
         run: cargo test --workspace --all-features
         env:
           DATABASE_URL: postgres://test:1234@localhost/test
+      - name: Run date and time tests with time/large-dates
+        run: cargo test --all-features --features time/large-dates --lib --test sync_datetime_text_and_binary
+        env:
+          DATABASE_URL: postgres://test:1234@localhost/test
 
   test-os:
     name: Test / ${{ matrix.os }}
