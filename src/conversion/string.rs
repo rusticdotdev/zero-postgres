@@ -8,7 +8,7 @@ use crate::error::{ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::{PgTypeKind, TypeRegistry};
 
-use super::numeric_util::encode_numeric_text;
+use super::numeric_util::{encode_numeric_text, numeric_to_string};
 use super::{ConnContext, FromWireValue, ToWireValue};
 
 const JSONB_VERSION: u8 = 1;
@@ -121,9 +121,12 @@ impl FromWireValue<'_> for String {
                     "unsupported binary version",
                 ));
             }
+            (oid::NUMERIC, _) => {
+                return numeric_to_string(bytes)
+                    .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason));
+            }
             _ => {}
         }
-        // Note: NUMERIC binary format is NOT UTF-8, so we don't accept it here
         if !matches!(
             oid,
             oid::TEXT | oid::VARCHAR | oid::BPCHAR | oid::NAME | oid::JSON | oid::XML

@@ -182,6 +182,42 @@ fn numeric_encode() {
 }
 
 #[test]
+fn numeric_binary_decode() {
+    let context = nested_context();
+    let domain_oid = context.registry().root_oid(PRICE);
+    let mut buf = Vec::new();
+    "-12.50".encode(oid::NUMERIC, &mut buf, &context).unwrap();
+    let payload = &buf[4..];
+    for oid in [oid::NUMERIC, domain_oid] {
+        assert_eq!(
+            String::from_binary(oid, payload, &context).unwrap(),
+            "-12.50"
+        );
+        assert!(matches!(
+            <&str>::from_binary(oid, payload, &context)
+                .unwrap_err()
+                .reason,
+            ConversionReason::TypeMismatch(_)
+        ));
+    }
+
+    let invalid_sign = [0, 1, 0, 0, 0x80, 0, 0, 0, 0, 1];
+    let digit_group_above_9999 = [0, 1, 0, 0, 0, 0, 0, 0, 0x27, 0x10];
+    let truncated = (0..payload.len()).map(|length| &payload[..length]);
+    for malformed in truncated.chain([&invalid_sign[..], &digit_group_above_9999]) {
+        assert!(
+            matches!(
+                String::from_binary(oid::NUMERIC, malformed, &context)
+                    .unwrap_err()
+                    .reason,
+                ConversionReason::Malformed(_)
+            ),
+            "{malformed:?}"
+        );
+    }
+}
+
+#[test]
 fn xml_decode() {
     let xml = "<a>\u{e9}</a>".as_bytes();
     assert_eq!(
