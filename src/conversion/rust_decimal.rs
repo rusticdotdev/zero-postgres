@@ -15,7 +15,7 @@ const NUMERIC_PINF: u16 = 0xD000;
 const NUMERIC_NINF: u16 = 0xF000;
 const NBASE: i128 = 10000;
 const DEC_DIGITS: i32 = 4;
-const MAX_MANTISSA: i128 = Decimal::MAX.mantissa();
+const MAX_MANTISSA_DIGITS: usize = 29;
 
 fn decode_digit(oid: Oid, bytes: [u8; 2]) -> Result<i128, ValueDecodeError> {
     let digit = i128::from(u16::from_be_bytes(bytes));
@@ -36,16 +36,36 @@ impl FromWireValue<'_> for Decimal {
         let s = simdutf8::compat::from_utf8(bytes)
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
 
-        // Handle special values
-        if s == "NaN" {
-            return Err(ValueDecodeError::out_of_range::<Self>(
+        match s {
+            "NaN" => Err(ValueDecodeError::out_of_range::<Self>(
                 oid,
                 "NaN cannot be represented as Decimal",
-            ));
+            )),
+            "Infinity" => Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "Infinity cannot be represented as Decimal",
+            )),
+            "-Infinity" => Err(ValueDecodeError::out_of_range::<Self>(
+                oid,
+                "-Infinity cannot be represented as Decimal",
+            )),
+            _ => Decimal::from_str_exact(s).map_err(|error| {
+                let integer_digits = s
+                    .trim_start_matches('-')
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count();
+                if error == rust_decimal::Error::Underflow || integer_digits >= MAX_MANTISSA_DIGITS
+                {
+                    ValueDecodeError::precision_loss::<Self>(
+                        oid,
+                        "NUMERIC value cannot be represented as Decimal without precision loss",
+                    )
+                } else {
+                    ValueDecodeError::malformed::<Self>(oid, "invalid decimal")
+                }
+            }),
         }
-
-        Decimal::from_str_exact(s)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid decimal"))
     }
 
     fn from_unescaped_text(
@@ -108,7 +128,13 @@ impl FromWireValue<'_> for Decimal {
             .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?
             .as_chunks::<2>();
 
-        let display_scale = u32::from(dscale).min(Decimal::MAX_SCALE);
+        let display_scale = u32::from(dscale);
+        if display_scale > Decimal::MAX_SCALE {
+            return Err(ValueDecodeError::precision_loss::<Self>(
+                oid,
+                "NUMERIC value cannot be represented as Decimal without precision loss",
+            ));
+        }
         let Some((last_digit, leading_digits)) = digits.split_last() else {
             return Ok(Decimal::new(0, display_scale));
         };
@@ -132,7 +158,7 @@ impl FromWireValue<'_> for Decimal {
         let mut last_digit = decode_digit(oid, *last_digit)?;
         let mut last_digit_base = NBASE;
 
-        let trailing_zeros = match scale.saturating_sub(u32::from(dscale)) {
+        let trailing_zeros = match scale.saturating_sub(display_scale) {
             0 => 1,
             1 => 10,
             2 => 100,
@@ -154,9 +180,10 @@ impl FromWireValue<'_> for Decimal {
                 )
             })?;
 
-        if exponent > 0 {
+        let omitted_zeros = exponent.max(0).unsigned_abs() + display_scale.saturating_sub(scale);
+        if omitted_zeros > 0 {
             value = 10_i128
-                .checked_pow(exponent.unsigned_abs())
+                .checked_pow(omitted_zeros)
                 .and_then(|power| value.checked_mul(power))
                 .ok_or_else(|| {
                     ValueDecodeError::precision_loss::<Self>(
@@ -166,22 +193,11 @@ impl FromWireValue<'_> for Decimal {
                 })?;
         }
 
-        while scale < display_scale {
-            let Some(scaled) = value
-                .checked_mul(10)
-                .filter(|scaled| *scaled <= MAX_MANTISSA)
-            else {
-                break;
-            };
-            value = scaled;
-            scale += 1;
-        }
-
         if negative {
             value = -value;
         }
 
-        Decimal::try_from_i128_with_scale(value, scale).map_err(|_error| {
+        Decimal::try_from_i128_with_scale(value, scale.max(display_scale)).map_err(|_error| {
             ValueDecodeError::precision_loss::<Self>(
                 oid,
                 "NUMERIC value cannot be represented as Decimal without precision loss",
@@ -225,17 +241,7 @@ mod tests {
     use crate::error::ConversionReason;
     use std::str::FromStr;
 
-    #[test]
-    fn decimal_text_decode() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"123.45", &ConnContext::default()).unwrap();
-        assert_eq!(dec, Decimal::from_str("123.45").unwrap());
-    }
-
-    #[test]
-    fn decimal_text_negative() {
-        let dec = Decimal::from_text(oid::NUMERIC, b"-999.999", &ConnContext::default()).unwrap();
-        assert_eq!(dec, Decimal::from_str("-999.999").unwrap());
-    }
+    const MAX_MANTISSA: i128 = Decimal::MAX.mantissa();
 
     #[test]
     fn decimal_zero() {
@@ -286,12 +292,6 @@ mod tests {
         assert_eq!(buf[4..], numeric(0, NUMERIC_NEG, 3, &[123, 4560]));
     }
 
-    #[test]
-    fn decimal_nan_text() {
-        let result = Decimal::from_text(oid::NUMERIC, b"NaN", &ConnContext::default());
-        result.unwrap_err();
-    }
-
     fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(&(digits.len() as u16).to_be_bytes());
@@ -304,13 +304,175 @@ mod tests {
         buf
     }
 
-    fn decoded(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Decimal {
-        Decimal::from_binary(
-            oid::NUMERIC,
-            &numeric(weight, sign, dscale, digits),
-            &ConnContext::default(),
-        )
-        .unwrap()
+    fn decode_text_and_binary(text: &str) -> [Result<Decimal, ValueDecodeError>; 2] {
+        let mut binary = Vec::new();
+        encode_numeric_text(text.as_bytes(), &mut binary, None).unwrap();
+        [
+            Decimal::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()),
+            Decimal::from_binary(oid::NUMERIC, &binary[4..], &ConnContext::default()),
+        ]
+    }
+
+    fn numeric_digit_patterns(integer_length: usize, scale: usize) -> Vec<String> {
+        let length = integer_length + scale;
+        let mut patterns = vec![
+            "1234567890".repeat(7)[..length].to_string(),
+            "9".repeat(length),
+        ];
+        if length >= 1 {
+            patterns.push(format!("1{}", "0".repeat(length - 1)));
+        }
+        if length >= 2 {
+            patterns.push(format!("1{}1", "0".repeat(length - 2)));
+        }
+        if integer_length == 0 {
+            patterns.push("0".repeat(length));
+            patterns.extend(
+                (1..length)
+                    .map(|zeros| format!("{}{}", "0".repeat(zeros), "9".repeat(length - zeros))),
+            );
+        }
+        if length == 29 {
+            patterns.push(MAX_MANTISSA.to_string());
+            patterns.push((MAX_MANTISSA + 1).to_string());
+        }
+        patterns
+    }
+
+    #[test]
+    fn decimal_decode_every_integer_length_and_scale() {
+        for integer_length in 0..=30 {
+            for scale in 0..=30 {
+                for digits in numeric_digit_patterns(integer_length, scale) {
+                    let (integer, fraction) = digits.split_at(integer_length);
+                    let integer = if integer.is_empty() { "0" } else { integer };
+                    let point = if fraction.is_empty() { "" } else { "." };
+                    let magnitude = format!("{integer}{point}{fraction}");
+                    let mantissa = format!("0{digits}")
+                        .parse::<i128>()
+                        .ok()
+                        .filter(|value| *value <= MAX_MANTISSA && scale <= 28);
+
+                    let mut cases = vec![(magnitude.clone(), mantissa)];
+                    if digits.bytes().any(|digit| digit != b'0') {
+                        cases.push((format!("-{magnitude}"), mantissa.map(|value| -value)));
+                    }
+                    for (text, expected_mantissa) in cases {
+                        for result in decode_text_and_binary(&text) {
+                            let decoded = match result {
+                                Ok(decimal) => Some((decimal.mantissa(), decimal.scale() as usize)),
+                                Err(error) => {
+                                    assert!(
+                                        matches!(error.reason, ConversionReason::PrecisionLoss(_)),
+                                        "{text}: {error:?}"
+                                    );
+                                    None
+                                }
+                            };
+                            assert_eq!(
+                                decoded,
+                                expected_mantissa.map(|value| (value, scale)),
+                                "{text}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_decode_largest_server_formats() {
+        const INTEGER_DIGITS_MAX: usize = 1 << 17;
+        const DSCALE_MAX: usize = (1 << 14) - 1;
+        let integer = "9".repeat(INTEGER_DIGITS_MAX);
+        for magnitude in [
+            integer.clone(),
+            format!("1{}", "0".repeat(INTEGER_DIGITS_MAX - 1)),
+            format!("0.{}1", "0".repeat(DSCALE_MAX - 1)),
+            format!("{integer}.{}", "9".repeat(DSCALE_MAX)),
+        ] {
+            for sign in ["", "-"] {
+                for result in decode_text_and_binary(&format!("{sign}{magnitude}")) {
+                    assert!(matches!(
+                        result.unwrap_err().reason,
+                        ConversionReason::PrecisionLoss(_)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_decode_special_values() {
+        for text in ["NaN", "Infinity", "-Infinity"] {
+            for result in decode_text_and_binary(text) {
+                let error = result.unwrap_err();
+                assert!(
+                    matches!(error.reason, ConversionReason::OutOfRange(_)),
+                    "{text}: {error:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decimal_text_decode_malformed() {
+        for text in [
+            &b""[..],
+            b"-",
+            b".",
+            b"abc",
+            b"1x",
+            b"1.x",
+            b"--1",
+            b"1.2.3",
+            b"1e5",
+            b"1234567890123456789012345678x",
+            b" 1",
+            b"-NaN",
+            b"\xFF",
+        ] {
+            let error =
+                Decimal::from_text(oid::NUMERIC, text, &ConnContext::default()).unwrap_err();
+            assert!(
+                matches!(error.reason, ConversionReason::Malformed(_)),
+                "{text:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_binary_decode_invalid_sign() {
+        for sign in [0x0001, 0x8000, 0xE000, 0xFFFF] {
+            let error = Decimal::from_binary(
+                oid::NUMERIC,
+                &numeric(0, sign, 0, &[1]),
+                &ConnContext::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(
+                error.reason,
+                ConversionReason::Malformed("invalid NUMERIC sign")
+            ));
+        }
+    }
+
+    #[test]
+    fn decimal_decode_wrong_oid() {
+        for source_oid in [oid::INT4, oid::FLOAT8, oid::TEXT] {
+            for error in [
+                Decimal::from_text(source_oid, b"1", &ConnContext::default()).unwrap_err(),
+                Decimal::from_binary(
+                    source_oid,
+                    &numeric(0, NUMERIC_POS, 0, &[1]),
+                    &ConnContext::default(),
+                )
+                .unwrap_err(),
+            ] {
+                assert!(matches!(error.reason, ConversionReason::TypeMismatch(_)));
+            }
+        }
     }
 
     fn encoded(decimal: &Decimal) -> Vec<u8> {
@@ -324,98 +486,6 @@ mod tests {
 
     fn encoded_numeric_string(decimal: &Decimal) -> String {
         numeric_to_string(&encoded(decimal)).unwrap()
-    }
-
-    #[test]
-    fn decimal_binary_decode() {
-        let cases: [(i16, u16, u16, &[u16], &str); 12] = [
-            (0, NUMERIC_POS, 0, &[], "0"),
-            (0, NUMERIC_NEG, 0, &[], "0"),
-            (1, NUMERIC_POS, 0, &[1, 2345], "12345"),
-            (1, NUMERIC_NEG, 0, &[1, 2345], "-12345"),
-            (2, NUMERIC_POS, 0, &[1], "100000000"),
-            (2, NUMERIC_POS, 0, &[1, 0, 1], "100000001"),
-            (0, NUMERIC_NEG, 2, &[123, 4500], "-123.45"),
-            (0, NUMERIC_POS, 3, &[1, 2340], "1.234"),
-            (0, NUMERIC_POS, 4, &[9999, 9999], "9999.9999"),
-            (-1, NUMERIC_POS, 4, &[1], "0.0001"),
-            (-1, NUMERIC_POS, 5, &[1, 2000], "0.00012"),
-            (-2, NUMERIC_POS, 8, &[1], "0.00000001"),
-        ];
-        for (weight, sign, dscale, digits, expected) in cases {
-            assert_eq!(
-                decoded(weight, sign, dscale, digits).to_string(),
-                expected,
-                "weight {} sign {:#06x} dscale {} digits {:?}",
-                weight,
-                sign,
-                dscale,
-                digits
-            );
-        }
-    }
-
-    #[test]
-    fn decimal_binary_decode_boundaries() {
-        assert_eq!(
-            decoded(
-                7,
-                NUMERIC_POS,
-                0,
-                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
-            ),
-            Decimal::MAX
-        );
-        assert_eq!(
-            decoded(
-                7,
-                NUMERIC_NEG,
-                0,
-                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
-            ),
-            Decimal::MIN
-        );
-        assert_eq!(
-            decoded(-7, NUMERIC_POS, 28, &[1]).to_string(),
-            "0.0000000000000000000000000001"
-        );
-        assert_eq!(
-            decoded(
-                0,
-                NUMERIC_POS,
-                28,
-                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335]
-            )
-            .to_string(),
-            "7.9228162514264337593543950335"
-        );
-    }
-
-    #[test]
-    fn decimal_binary_decode_out_of_range() {
-        for bytes in [
-            numeric(
-                7,
-                NUMERIC_POS,
-                0,
-                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 336],
-            ),
-            numeric(
-                7,
-                NUMERIC_NEG,
-                0,
-                &[7, 9228, 1625, 1426, 4337, 5935, 4395, 336],
-            ),
-            numeric(7, NUMERIC_POS, 0, &[10]),
-            numeric(-8, NUMERIC_POS, 29, &[1000]),
-            numeric(-8, NUMERIC_POS, 32, &[1]),
-            numeric(100, NUMERIC_POS, 0, &[1]),
-            numeric(i16::MAX, NUMERIC_POS, 0, &[1]),
-            numeric(i16::MIN, NUMERIC_POS, 0, &[1]),
-            numeric(39, NUMERIC_POS, 0, &[9999; 40]),
-        ] {
-            Decimal::from_binary(oid::NUMERIC, &bytes, &ConnContext::default()).unwrap_err();
-        }
     }
 
     #[test]
@@ -483,18 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn decimal_binary_decode_special_values() {
-        for sign in [NUMERIC_NAN, NUMERIC_PINF, NUMERIC_NINF, 0x8000, 0x0001] {
-            Decimal::from_binary(
-                oid::NUMERIC,
-                &numeric(0, sign, 0, &[]),
-                &ConnContext::default(),
-            )
-            .unwrap_err();
-        }
-    }
-
-    #[test]
     fn decimal_binary_decode_invalid_input() {
         Decimal::from_binary(oid::NUMERIC, &[], &ConnContext::default()).unwrap_err();
         Decimal::from_binary(oid::NUMERIC, &[0; 7], &ConnContext::default()).unwrap_err();
@@ -516,113 +574,6 @@ mod tests {
             &ConnContext::default(),
         )
         .unwrap_err();
-    }
-
-    #[test]
-    fn decimal_binary_decode_matches_text_decode() {
-        let cases: [(i16, u16, u16, &[u16], &str); 10] = [
-            (0, NUMERIC_POS, 2, &[], "0.00"),
-            (0, NUMERIC_POS, 28, &[], "0.0000000000000000000000000000"),
-            (0, NUMERIC_POS, 2, &[100], "100.00"),
-            (0, NUMERIC_POS, 6, &[1, 5000], "1.500000"),
-            (0, NUMERIC_NEG, 6, &[1, 5000], "-1.500000"),
-            (-1, NUMERIC_POS, 9, &[1], "0.000100000"),
-            (1, NUMERIC_POS, 3, &[1, 0], "10000.000"),
-            (0, NUMERIC_NEG, 2, &[123, 4500], "-123.45"),
-            (-1, NUMERIC_POS, 5, &[1, 2000], "0.00012"),
-            (
-                4,
-                NUMERIC_POS,
-                8,
-                &[1234, 5678, 9012, 3456, 7890, 1234, 5678],
-                "12345678901234567890.12345678",
-            ),
-        ];
-        for (weight, sign, dscale, digits, text) in cases {
-            let binary = decoded(weight, sign, dscale, digits);
-            let text_decoded =
-                Decimal::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap();
-            assert_eq!(binary, text_decoded);
-            assert_eq!(binary.scale(), text_decoded.scale(), "{}", text);
-            assert_eq!(binary.to_string(), text);
-        }
-    }
-
-    #[test]
-    fn decimal_binary_decode_keeps_as_much_of_dscale_as_fits() {
-        let max_digits: &[u16] = &[7, 9228, 1625, 1426, 4337, 5935, 4395, 335];
-        let cases: [(i16, u16, u16, &[u16], &str); 4] = [
-            (
-                7,
-                NUMERIC_POS,
-                2,
-                max_digits,
-                "79228162514264337593543950335",
-            ),
-            (0, NUMERIC_POS, 40, &[], "0.0000000000000000000000000000"),
-            (0, NUMERIC_POS, 40, &[1], "1.0000000000000000000000000000"),
-            (0, NUMERIC_POS, 40, &[8], "8.000000000000000000000000000"),
-        ];
-        for (weight, sign, dscale, digits, expected) in cases {
-            let binary = decoded(weight, sign, dscale, digits);
-            assert_eq!(binary.to_string(), expected);
-        }
-    }
-
-    #[test]
-    fn decimal_text_decode_invalid_input() {
-        for text in [
-            &b""[..],
-            b"-",
-            b"abc",
-            b"1.2.3",
-            b"Infinity",
-            b"-Infinity",
-            b"79228162514264337593543950336",
-            b"-79228162514264337593543950336",
-            b"0.00000000000000000000000000001",
-            b"\xFF",
-        ] {
-            assert!(
-                Decimal::from_text(oid::NUMERIC, text, &ConnContext::default()).is_err(),
-                "accepted {:?}",
-                text
-            );
-        }
-        Decimal::from_text(oid::INT4, b"1", &ConnContext::default()).unwrap_err();
-        Decimal::from_text(oid::FLOAT8, b"1", &ConnContext::default()).unwrap_err();
-    }
-
-    #[test]
-    fn decimal_text_decode_boundaries() {
-        assert_eq!(
-            Decimal::from_text(
-                oid::NUMERIC,
-                b"79228162514264337593543950335",
-                &ConnContext::default()
-            )
-            .unwrap(),
-            Decimal::MAX
-        );
-        assert_eq!(
-            Decimal::from_text(
-                oid::NUMERIC,
-                b"-79228162514264337593543950335",
-                &ConnContext::default()
-            )
-            .unwrap(),
-            Decimal::MIN
-        );
-        let tiny = Decimal::from_text(
-            oid::NUMERIC,
-            b"0.0000000000000000000000000001",
-            &ConnContext::default(),
-        )
-        .unwrap();
-        assert_eq!(tiny.scale(), 28);
-        assert_eq!(tiny.mantissa(), 1);
-        let scaled = Decimal::from_text(oid::NUMERIC, b"1.500", &ConnContext::default()).unwrap();
-        assert_eq!(scaled.scale(), 3);
     }
 
     #[test]
