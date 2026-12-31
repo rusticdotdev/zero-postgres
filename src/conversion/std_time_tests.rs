@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversion::timestamptz_text::tests::SERVER_TIMESTAMPS;
+use crate::conversion::datetime_text::tests::SERVER_TIMESTAMPS;
 
 const SERVER_INTERVALS: [(&str, u128); 20] = [
     (

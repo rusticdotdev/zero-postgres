@@ -7,6 +7,7 @@ mod array;
 mod bit_string;
 mod bool;
 mod bytes;
+mod datetime_text;
 mod network;
 mod number;
 mod numeric_util;
@@ -17,7 +18,6 @@ mod row;
 mod std_time;
 mod string;
 mod time_of_day_util;
-mod timestamptz_text;
 mod unit;
 
 pub use array::PgArray;

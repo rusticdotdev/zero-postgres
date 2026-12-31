@@ -7,21 +7,35 @@ mod tests;
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::datetime_text::{CalendarDate, parse_date, parse_timestamp, parse_timestamptz_usecs};
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
-use super::time_of_day_util::{TimeOfDay, parse_time_of_day};
-use super::timestamptz_text::parse_timestamptz_usecs;
+use super::time_of_day_util::{TIME_IS_24, TIME_PAST_24, TimeOfDay, parse_time};
 use super::{ConnContext, FromWireValue, PG_EPOCH_JULIAN_DAY, ToWireValue};
+
+fn date_from_calendar_date(date: CalendarDate) -> Result<time::Date, ConversionReason> {
+    time::Month::try_from(date.month)
+        .and_then(|month| time::Date::from_calendar_date(date.year, month, date.day))
+        .map_err(|_unhelpful_err| ConversionReason::OutOfRange("date out of range"))
+}
+
+fn time_from_time_of_day(time_of_day: TimeOfDay) -> Result<time::Time, ConversionReason> {
+    time::Time::from_hms_micro(
+        time_of_day.hour,
+        time_of_day.minute,
+        time_of_day.second,
+        time_of_day.microsecond,
+    )
+    .map_err(|_unhelpful_err| ConversionReason::OutOfRange(TIME_PAST_24))
+}
 
 impl FromWireValue<'_> for time::Date {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::DATE {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        let format = time::macros::format_description!("[year]-[month]-[day]");
-        time::Date::parse(s, &format)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid date"))
+        parse_date(bytes)
+            .and_then(date_from_calendar_date)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
     fn from_unescaped_text(
@@ -77,36 +91,14 @@ impl ToWireValue for time::Date {
 
 const USECS_PER_DAY: i64 = 86_400_000_000;
 
-const TIME_TEXT_FORMAT: &str = "time text is not in the HH:MM:SS[.ffffff] format";
-
-const TIME_IS_24: &str = "24:00:00 cannot be represented as time::Time";
-
-const TIME_PAST_24: &str = "time is past 24:00:00";
-
 impl FromWireValue<'_> for time::Time {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::TIME {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        match parse_time_of_day(bytes) {
-            Some((
-                TimeOfDay {
-                    hour: 24,
-                    minute: 0,
-                    second: 0,
-                    microsecond: 0,
-                },
-                [],
-            )) => Err(ValueDecodeError::out_of_range::<Self>(oid, TIME_IS_24)),
-            Some((time_of_day, [])) => time::Time::from_hms_micro(
-                time_of_day.hour as u8,
-                time_of_day.minute as u8,
-                time_of_day.second as u8,
-                time_of_day.microsecond,
-            )
-            .map_err(|_unhelpful_err| ValueDecodeError::out_of_range::<Self>(oid, TIME_PAST_24)),
-            _ => Err(ValueDecodeError::malformed::<Self>(oid, TIME_TEXT_FORMAT)),
-        }
+        parse_time(bytes)
+            .and_then(time_from_time_of_day)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
     fn from_unescaped_text(
@@ -189,16 +181,14 @@ impl FromWireValue<'_> for time::PrimitiveDateTime {
         if oid != oid::TIMESTAMP {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        let format_with_micro = time::macros::format_description!(
-            "[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]"
-        );
-        let format_without_micro =
-            time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
-        time::PrimitiveDateTime::parse(s, &format_with_micro)
-            .or_else(|_| time::PrimitiveDateTime::parse(s, &format_without_micro))
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
+        parse_timestamp(bytes)
+            .and_then(|(date, time_of_day)| {
+                Ok(Self::new(
+                    date_from_calendar_date(date)?,
+                    time_from_time_of_day(time_of_day)?,
+                ))
+            })
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
     fn from_unescaped_text(

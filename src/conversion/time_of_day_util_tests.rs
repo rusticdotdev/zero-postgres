@@ -1,6 +1,6 @@
 use super::*;
 
-fn fields_and_rest(bytes: &[u8]) -> Option<((u32, u32, u32, u32), &[u8])> {
+fn fields_and_rest(bytes: &[u8]) -> Option<((u8, u8, u8, u32), &[u8])> {
     parse_time_of_day(bytes).map(|(time_of_day, rest)| {
         (
             (

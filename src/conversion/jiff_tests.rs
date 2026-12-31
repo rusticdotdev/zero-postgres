@@ -1,5 +1,7 @@
 use super::*;
-use crate::conversion::timestamptz_text::tests::SERVER_TIMESTAMPS;
+use crate::conversion::datetime_text::tests::{
+    SERVER_DATES, SERVER_PLAIN_TIMESTAMPS, SERVER_TIMESTAMPS,
+};
 use crate::conversion::{PgArray, PgRange};
 use core::ops::Bound;
 use jiff::civil::{date, time};
@@ -1146,4 +1148,111 @@ fn timestamptz_text_matches_binary() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn date_text_matches_binary() {
+    let context = ConnContext::default();
+    for (text, pg_days) in SERVER_DATES {
+        assert_eq!(
+            Date::from_text(oid::DATE, text.as_bytes(), &context).unwrap(),
+            Date::from_binary(oid::DATE, &pg_days.to_be_bytes(), &context).unwrap(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn timestamp_text_matches_binary() {
+    let context = ConnContext::default();
+    for (text, usecs) in SERVER_PLAIN_TIMESTAMPS {
+        assert_eq!(
+            DateTime::from_text(oid::TIMESTAMP, text.as_bytes(), &context).unwrap(),
+            DateTime::from_binary(oid::TIMESTAMP, &usecs.to_be_bytes(), &context).unwrap(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn date_and_timestamp_text_out_of_range() {
+    let context = ConnContext::default();
+    for text in ["infinity", "-infinity", "10000-01-01", "5874897-12-31"] {
+        let error = Date::from_text(oid::DATE, text.as_bytes(), &context).unwrap_err();
+        assert!(
+            matches!(error.reason, ConversionReason::OutOfRange(_)),
+            "{text}: {error}"
+        );
+    }
+    for text in [
+        "infinity",
+        "-infinity",
+        "10000-01-01 00:00:00",
+        "294276-12-31 23:59:59.999999",
+    ] {
+        let error = DateTime::from_text(oid::TIMESTAMP, text.as_bytes(), &context).unwrap_err();
+        assert!(
+            matches!(error.reason, ConversionReason::OutOfRange(_)),
+            "{text}: {error}"
+        );
+    }
+}
+
+#[test]
+fn bc_text_through_array_and_range() {
+    let context = ConnContext::default();
+    let date = Date::from_text(oid::DATE, b"0044-03-15 BC", &context).unwrap();
+    let datetime =
+        DateTime::from_text(oid::TIMESTAMP, b"0044-03-15 12:00:00 BC", &context).unwrap();
+    assert_eq!(
+        PgArray::<Date>::from_text(oid::DATE_ARRAY, br#"{"0044-03-15 BC"}"#, &context)
+            .unwrap()
+            .into_elements(),
+        [date]
+    );
+    assert_eq!(
+        PgArray::<DateTime>::from_text(
+            oid::TIMESTAMP_ARRAY,
+            br#"{"0044-03-15 12:00:00 BC"}"#,
+            &context
+        )
+        .unwrap()
+        .into_elements(),
+        [datetime]
+    );
+    assert_eq!(
+        PgRange::<Date>::from_text(oid::DATERANGE, br#"["0044-03-15 BC",)"#, &context).unwrap(),
+        PgRange::NonEmpty {
+            lower: Bound::Included(date),
+            upper: Bound::Unbounded,
+        }
+    );
+}
+
+#[test]
+fn time_text_boundaries() {
+    let context = ConnContext::default();
+    for (text, usecs) in [
+        ("00:00:00", 0),
+        ("12:34:56.05", 45_296_050_000),
+        ("23:59:59.999999", USECS_PER_DAY - 1),
+    ] {
+        assert_eq!(
+            Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap(),
+            Time::from_binary(oid::TIME, &usecs.to_be_bytes(), &context).unwrap(),
+            "{text}"
+        );
+    }
+    for text in ["24:00:00", "24:00:01"] {
+        let error = Time::from_text(oid::TIME, text.as_bytes(), &context).unwrap_err();
+        assert!(
+            matches!(error.reason, ConversionReason::OutOfRange(_)),
+            "{text}: {error}"
+        );
+    }
+    let error = Time::from_text(oid::TIME, b"12:34:56+00", &context).unwrap_err();
+    assert!(
+        matches!(error.reason, ConversionReason::Malformed(_)),
+        "{error}"
+    );
 }

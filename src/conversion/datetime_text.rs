@@ -1,0 +1,158 @@
+#[cfg(test)]
+#[path = "datetime_text_tests.rs"]
+pub(super) mod tests;
+
+use crate::error::ConversionReason;
+
+use super::time_of_day_util::{
+    TimeOfDay, leading_decimal, number2, parse_time_of_day, sexagesimal,
+};
+
+const USECS_PER_SEC: i64 = 1_000_000;
+
+const SECS_PER_DAY: i64 = 86_400;
+
+const PG_EPOCH_UNIX_DAYS: i64 = 10_957;
+
+pub(super) struct CalendarDate {
+    pub(super) year: i32,
+    pub(super) month: u8,
+    pub(super) day: u8,
+}
+
+#[cfg(any(test, feature = "with-jiff", feature = "with-time"))]
+pub(super) fn parse_date(bytes: &[u8]) -> Result<CalendarDate, ConversionReason> {
+    match split_date(bytes) {
+        Some((date, [])) => Ok(date),
+        _ => Err(infinite_or_malformed(
+            bytes,
+            "infinite date",
+            "invalid date",
+        )),
+    }
+}
+
+#[cfg(any(test, feature = "with-jiff", feature = "with-time"))]
+pub(super) fn parse_timestamp(bytes: &[u8]) -> Result<(CalendarDate, TimeOfDay), ConversionReason> {
+    match split_date_and_time(bytes) {
+        Some((date, time_of_day, [])) => Ok((date, time_of_day)),
+        _ => Err(infinite_or_malformed(
+            bytes,
+            "infinite timestamp",
+            "invalid timestamp",
+        )),
+    }
+}
+
+pub(super) fn parse_timestamptz_usecs(bytes: &[u8]) -> Result<i64, ConversionReason> {
+    let (date, time_of_day, utc_offset) = split_date_and_time(bytes)
+        .and_then(|(date, time_of_day, rest)| Some((date, time_of_day, parse_utc_offset(rest)?)))
+        .ok_or_else(|| {
+            infinite_or_malformed(bytes, "infinite timestamptz", "invalid timestamptz")
+        })?;
+    let seconds_of_day = i64::from(time_of_day.hour) * 3600
+        + i64::from(time_of_day.minute) * 60
+        + i64::from(time_of_day.second);
+    let pg_days = unix_days(&date) - PG_EPOCH_UNIX_DAYS;
+    (pg_days * SECS_PER_DAY + seconds_of_day - utc_offset)
+        .checked_mul(USECS_PER_SEC)
+        .and_then(|usecs| usecs.checked_add(i64::from(time_of_day.microsecond)))
+        .ok_or(ConversionReason::OutOfRange("timestamp overflow"))
+}
+
+fn infinite_or_malformed(
+    bytes: &[u8],
+    infinite: &'static str,
+    malformed: &'static str,
+) -> ConversionReason {
+    match bytes {
+        b"infinity" | b"-infinity" => ConversionReason::OutOfRange(infinite),
+        _ => ConversionReason::Malformed(malformed),
+    }
+}
+
+fn split_date(bytes: &[u8]) -> Option<(CalendarDate, &[u8])> {
+    let (bytes, is_bc) = match bytes {
+        [bytes @ .., b' ', b'B', b'C'] => (bytes, true),
+        _ => (bytes, false),
+    };
+    let (era_year, year_len, rest) = leading_decimal(bytes, 7)?;
+    let [
+        b'-',
+        month_tens,
+        month_ones,
+        b'-',
+        day_tens,
+        day_ones,
+        rest @ ..,
+    ] = rest
+    else {
+        return None;
+    };
+    let year = match (era_year.cast_signed(), is_bc) {
+        (0, _) => return None,
+        _ if year_len < 4 => return None,
+        (era_year, true) => 1 - era_year,
+        (era_year, false) => era_year,
+    };
+    let month = number2(*month_tens, *month_ones).filter(|month| (1..=12).contains(month))?;
+    let day = number2(*day_tens, *day_ones)
+        .filter(|&day| (1..=days_in_month(year, month)).contains(&day))?;
+    Some((CalendarDate { year, month, day }, rest))
+}
+
+fn split_date_and_time(bytes: &[u8]) -> Option<(CalendarDate, TimeOfDay, &[u8])> {
+    let (date, rest) = split_date(bytes)?;
+    let (time_of_day, rest) = parse_time_of_day(rest.strip_prefix(b" ")?)?;
+    (time_of_day.hour < 24).then_some((date, time_of_day, rest))
+}
+
+fn parse_utc_offset(bytes: &[u8]) -> Option<i64> {
+    let [sign @ (b'+' | b'-'), hour_tens, hour_ones, rest @ ..] = bytes else {
+        return None;
+    };
+    let (minutes, seconds) = match rest {
+        [] => (0, 0),
+        [b':', minute_tens, minute_ones] => (sexagesimal(*minute_tens, *minute_ones)?, 0),
+        [
+            b':',
+            minute_tens,
+            minute_ones,
+            b':',
+            second_tens,
+            second_ones,
+        ] => (
+            sexagesimal(*minute_tens, *minute_ones)?,
+            sexagesimal(*second_tens, *second_ones)?,
+        ),
+        _ => return None,
+    };
+    let offset = i64::from(number2(*hour_tens, *hour_ones)?) * 3600
+        + i64::from(minutes) * 60
+        + i64::from(seconds);
+    Some(if *sign == b'-' { -offset } else { offset })
+}
+
+fn is_leap_year(year: i32) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+fn unix_days(date: &CalendarDate) -> i64 {
+    let month = i64::from(date.month);
+    let shifted_year = i64::from(date.year) - i64::from(month <= 2);
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year.rem_euclid(400);
+    let shifted_month = (month + 9) % 12;
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(date.day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}

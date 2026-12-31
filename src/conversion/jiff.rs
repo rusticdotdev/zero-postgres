@@ -11,8 +11,9 @@ use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
+use super::datetime_text::{CalendarDate, parse_date, parse_timestamp, parse_timestamptz_usecs};
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
-use super::timestamptz_text::parse_timestamptz_usecs;
+use super::time_of_day_util::{TIME_PAST_24, TimeOfDay, parse_time};
 use super::{ConnContext, FromWireValue, ToWireValue};
 
 const PG_EPOCH: Date = jiff::civil::date(2000, 1, 1);
@@ -27,15 +28,31 @@ const USECS_PER_SEC: i64 = 1_000_000;
 #[cfg(test)]
 const USECS_PER_DAY: i64 = 86_400_000_000;
 
+fn date_from_calendar_date(date: CalendarDate) -> Result<Date, ConversionReason> {
+    let out_of_range = || ConversionReason::OutOfRange("date out of range");
+    let year = i16::try_from(date.year).map_err(|_unhelpful_err| out_of_range())?;
+    Date::new(year, date.month.cast_signed(), date.day.cast_signed())
+        .map_err(|_unhelpful_err| out_of_range())
+}
+
+fn time_from_time_of_day(time_of_day: TimeOfDay) -> Result<Time, ConversionReason> {
+    Time::new(
+        time_of_day.hour.cast_signed(),
+        time_of_day.minute.cast_signed(),
+        time_of_day.second.cast_signed(),
+        time_of_day.microsecond.cast_signed() * 1000,
+    )
+    .map_err(|_unhelpful_err| ConversionReason::OutOfRange(TIME_PAST_24))
+}
+
 impl FromWireValue<'_> for Date {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         if oid != oid::DATE {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        Date::strptime("%Y-%m-%d", s)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid date"))
+        parse_date(bytes)
+            .and_then(date_from_calendar_date)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
     fn from_unescaped_text(
@@ -95,10 +112,9 @@ impl FromWireValue<'_> for Time {
         if oid != oid::TIME {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        Time::strptime("%H:%M:%S%.f", s)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid time"))
+        parse_time(bytes)
+            .and_then(time_from_time_of_day)
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
     fn from_unescaped_text(
@@ -161,10 +177,11 @@ impl FromWireValue<'_> for DateTime {
         if oid != oid::TIMESTAMP {
             return Err(ValueDecodeError::type_mismatch::<Self>(oid));
         }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-        DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", s)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid timestamp"))
+        parse_timestamp(bytes)
+            .and_then(|(date, time_of_day)| {
+                Ok(date_from_calendar_date(date)?.to_datetime(time_from_time_of_day(time_of_day)?))
+            })
+            .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
     }
 
     fn from_unescaped_text(
