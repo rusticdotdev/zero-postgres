@@ -290,10 +290,26 @@ impl TryFrom<&Url> for Opts {
     /// followed by two hex digits must be written as `%25`.
     ///
     /// Supported query parameters:
-    /// - `tls_mode`: insecure, pki, channel-binding, hardened
+    /// - `socket`: full path of the Unix socket file, such as `/var/run/postgresql/.s.PGSQL.5432`
+    /// - `user`: username
+    /// - `password`: password
+    /// - `tls_mode`: `insecure`, `pki`, `channel-binding`, `hardened`
     /// - `application_name`: application name
-    /// - `pool_max_idle_conn`: maximum idle connections (positive integer)
-    /// - `pool_max_concurrency`: maximum concurrent connections (positive integer)
+    /// - `pool_max_idle_conn`: maximum idle connections (>=0)
+    /// - `pool_max_concurrency`: maximum concurrent connections (>0)
+    /// - `pool_max_lifetime`: maximum age of a pooled connection (seconds such as `1800` or `0.5`, `0` for no limit)
+    /// - `client_timeout.async_startup`: timeout for connecting on tokio and compio (seconds such as `5` or `0.5`, `0` for no timeout)
+    /// - `client_timeout.async_query`: timeout for a query on tokio and compio (seconds such as `5` or `0.5`, `0` for no timeout)
+    /// - `client_timeout.pool_get`: timeout for `Pool::get` (seconds such as `30` or `0.5`, `0` for no timeout)
+    /// - `client_timeout.tcp_connect_ms`: timeout for each TCP connection attempt (`0` for no timeout)
+    /// - `client_timeout.socket_read_ms`: timeout for each socket read (`0` for no timeout)
+    /// - `client_timeout.socket_write_ms`: timeout for each socket write (`0` for no timeout)
+    /// - `client_timeout.tcp_keepalive_idle_secs`: idle time before the first keepalive probe (>0)
+    /// - `client_timeout.tcp_keepalive_interval_secs`: time between keepalive probes (>0)
+    /// - `client_timeout.tcp_keepalive_count`: unanswered keepalive probes before the connection is closed (>0)
+    /// - `server_params.<name>`: sent to the server as `<name>` when connecting, such as `server_params.statement_timeout=30s`
+    ///
+    /// Any other query parameter returns [`Error::InvalidOpts`].
     fn try_from(url: &Url) -> Result<Self, Self::Error> {
         if !["pg", "postgres", "postgresql"].contains(&url.scheme()) {
             return Err(Error::InvalidOpts(format!(
