@@ -90,13 +90,13 @@ fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
     }
     thread::sleep(MAX_LIFETIME);
     let fresh = pool.get()?;
-    let fresh_id = fresh.connection_id();
+    let fresh_id = fresh.backend_key().unwrap().process_id();
 
     drop(fresh);
     drop(expired);
 
     let conn = pool.get()?;
-    assert_eq!(conn.connection_id(), fresh_id);
+    assert_eq!(conn.backend_key().unwrap().process_id(), fresh_id);
     Ok(())
 }
 

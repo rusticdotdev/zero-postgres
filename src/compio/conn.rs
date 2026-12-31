@@ -1,5 +1,9 @@
 //! Asynchronous PostgreSQL connection.
 
+#[cfg(test)]
+#[path = "conn_tests.rs"]
+mod tests;
+
 use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -190,11 +194,8 @@ impl Conn {
         self.backend_key.as_ref()
     }
 
-    /// Get the connection ID (backend process ID).
-    ///
-    /// Returns 0 if the backend key data is not available.
-    pub fn connection_id(&self) -> u32 {
-        self.backend_key.as_ref().map_or(0, |k| k.process_id())
+    pub fn client_connection_id(&self) -> u64 {
+        self.client_connection_id
     }
 
     /// Get server parameters.
@@ -801,7 +802,7 @@ impl Conn {
         self.query_drop("BEGIN").await?;
         self.expects_open_transaction = true;
 
-        let tx = super::transaction::Transaction::new(self.connection_id());
+        let tx = super::transaction::Transaction::new(self.client_connection_id);
 
         let mut guard = self.mark_broken_on_drop()?;
         let conn: &mut Self = &mut guard;

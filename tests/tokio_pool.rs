@@ -45,12 +45,12 @@ async fn zero_max_idle_keeps_no_conns() {
     let pool = Arc::new(Pool::new(opts).unwrap());
 
     let first = pool.get().await.unwrap();
-    let first_id = first.connection_id();
+    let first_id = first.backend_key().unwrap().process_id();
     drop(first);
 
     // The only permit is released after check-in, so this waits for it.
     let second = pool.get().await.unwrap();
-    assert_ne!(second.connection_id(), first_id);
+    assert_ne!(second.backend_key().unwrap().process_id(), first_id);
 }
 
 #[tokio::test]
@@ -64,7 +64,7 @@ async fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
     }
     tokio::time::sleep(MAX_LIFETIME).await;
     let fresh = pool.get().await?;
-    let fresh_id = fresh.connection_id();
+    let fresh_id = fresh.backend_key().unwrap().process_id();
 
     drop(fresh);
     tokio::time::sleep(CHECK_IN_WAIT).await;
@@ -72,7 +72,7 @@ async fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
     tokio::time::sleep(CHECK_IN_WAIT).await;
 
     let conn = pool.get().await?;
-    assert_eq!(conn.connection_id(), fresh_id);
+    assert_eq!(conn.backend_key().unwrap().process_id(), fresh_id);
     Ok(())
 }
 

@@ -619,7 +619,7 @@ impl FakeServer {
 fn sync_startup_with_notices() -> TestResult {
     let mut server = FakeServer::accept_startup_with_notices()?;
     let mut conn = zero_postgres::sync::Conn::new(server.opts())?;
-    assert_eq!(conn.connection_id(), BACKEND_PID);
+    assert_eq!(conn.backend_key().unwrap().process_id(), BACKEND_PID);
     assert_eq!(conn.server_params().server_version.as_deref(), Some("19.0"));
     assert_eq!(
         conn.server_params().application_name.as_deref(),
@@ -644,7 +644,7 @@ fn sync_startup_with_notices() -> TestResult {
 async fn tokio_startup_with_notices() -> TestResult {
     let mut server = FakeServer::accept_startup_with_notices()?;
     let mut conn = zero_postgres::tokio::Conn::new(server.opts()).await?;
-    assert_eq!(conn.connection_id(), BACKEND_PID);
+    assert_eq!(conn.backend_key().unwrap().process_id(), BACKEND_PID);
     assert_eq!(conn.server_params().server_version.as_deref(), Some("19.0"));
     assert_eq!(
         conn.server_params().application_name.as_deref(),
@@ -670,7 +670,7 @@ async fn tokio_startup_with_notices() -> TestResult {
 async fn compio_startup_with_notices() -> TestResult {
     let mut server = FakeServer::accept_startup_with_notices()?;
     let mut conn = zero_postgres::compio::Conn::new(server.opts()).await?;
-    assert_eq!(conn.connection_id(), BACKEND_PID);
+    assert_eq!(conn.backend_key().unwrap().process_id(), BACKEND_PID);
     assert_eq!(conn.server_params().server_version.as_deref(), Some("19.0"));
     assert_eq!(
         conn.server_params().application_name.as_deref(),

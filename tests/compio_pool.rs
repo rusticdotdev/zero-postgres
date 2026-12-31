@@ -76,7 +76,7 @@ async fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
     }
     compio::time::sleep(MAX_LIFETIME).await;
     let fresh = pool.get().await?;
-    let fresh_id = fresh.connection_id();
+    let fresh_id = fresh.backend_key().unwrap().process_id();
 
     drop(fresh);
     compio::time::sleep(CHECK_IN_WAIT).await;
@@ -84,7 +84,7 @@ async fn get_skips_conns_older_than_max_lifetime() -> Result<(), Error> {
     compio::time::sleep(CHECK_IN_WAIT).await;
 
     let conn = pool.get().await?;
-    assert_eq!(conn.connection_id(), fresh_id);
+    assert_eq!(conn.backend_key().unwrap().process_id(), fresh_id);
     Ok(())
 }
 

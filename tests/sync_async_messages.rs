@@ -315,7 +315,7 @@ impl Notifier {
     ) -> Result<(), Error> {
         let query = format!(
             "SELECT 1 FROM pg_stat_activity WHERE pid = {} AND wait_event = 'ClientWrite'",
-            listener.conn.connection_id()
+            listener.conn.backend_key().unwrap().process_id()
         );
         while self.conn.query_first::<(i32,)>(&query)?.is_none() {}
         Ok(())
@@ -333,7 +333,7 @@ impl Notifier {
         let notifications = listener.received.notifications();
         let first_difference = notifications.into_iter().zip(1..).find(
             |((pid, channel, payload), number): &(_, usize)| {
-                *pid != self.conn.connection_id()
+                *pid != self.conn.backend_key().unwrap().process_id()
                     || *channel != self.channel
                     || *payload != format!("{number} {}", self.padding)
             },
@@ -791,7 +791,7 @@ fn notice_inside_transaction_arrives_before_the_query_finishes() -> Result<(), E
     TIME_LIMIT.run(|| {
         let mut connection = ObservedConnection::connect(ObservedConnection::opts()?)?;
         let mut lock_holder = Conn::new(ObservedConnection::opts()?)?;
-        let lock_key = lock_holder.connection_id();
+        let lock_key = lock_holder.backend_key().unwrap().process_id();
         lock_holder.query_drop(&format!("SELECT pg_advisory_lock({lock_key})"))?;
         let received = connection.received.clone();
 

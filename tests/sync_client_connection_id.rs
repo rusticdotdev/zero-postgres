@@ -245,14 +245,14 @@ fn pool_check_in_invalidates_statement() -> Result<(), Error> {
     let pool = Arc::new(Pool::new(opts)?);
 
     let mut conn = pool.get()?;
-    let connection_id = conn.connection_id();
+    let backend_pid = conn.backend_key().unwrap().process_id();
     let old_stmt = conn.prepare("SELECT 1")?;
     let row: Option<(i32,)> = conn.exec_first(&old_stmt, ())?;
     assert_eq!(row, Some((1,)));
     drop(conn);
 
     let mut conn = pool.get()?;
-    assert_eq!(conn.connection_id(), connection_id);
+    assert_eq!(conn.backend_key().unwrap().process_id(), backend_pid);
     assert!(matches!(
         conn.exec_first::<(i32,), _, _>(&old_stmt, ()),
         Err(Error::InvalidUsage(_))
@@ -272,7 +272,7 @@ fn pool_check_in_invalidates_statement() -> Result<(), Error> {
     drop(conn);
 
     let mut conn = pool.get()?;
-    assert_eq!(conn.connection_id(), connection_id);
+    assert_eq!(conn.backend_key().unwrap().process_id(), backend_pid);
     assert!(matches!(
         conn.exec_drop(&new_stmt, ()),
         Err(Error::InvalidUsage(_))

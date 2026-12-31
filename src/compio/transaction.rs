@@ -11,15 +11,15 @@ use crate::statement::IntoStatement;
 
 /// A PostgreSQL transaction for the asynchronous connection.
 pub struct Transaction<'tx> {
-    connection_id: u32,
+    client_connection_id: u64,
     _marker: PhantomData<&'tx ()>,
 }
 
 impl Transaction<'_> {
     /// Create a new transaction (internal use only).
-    pub(crate) fn new(connection_id: u32) -> Self {
+    pub(crate) fn new(client_connection_id: u64) -> Self {
         Self {
-            connection_id,
+            client_connection_id,
             _marker: PhantomData,
         }
     }
@@ -31,11 +31,11 @@ impl Transaction<'_> {
         statement: S,
         params: P,
     ) -> Result<NamedPortal<'_>> {
-        let actual = conn.connection_id();
-        if self.connection_id != actual {
+        let actual = conn.client_connection_id;
+        if self.client_connection_id != actual {
             return Err(Error::InvalidUsage(format!(
                 "connection mismatch: expected {}, got {}",
-                self.connection_id, actual
+                self.client_connection_id, actual
             )));
         }
 

@@ -287,3 +287,24 @@ async fn named_portal_handler_error_keeps_connection_usable() -> Result<()> {
 
     assert_connection_usable(&mut conn).await
 }
+
+#[tokio::test]
+async fn transaction_rejects_another_connection_with_the_same_backend_pid() -> Result<()> {
+    let mut conn = get_conn().await?;
+    let mut other = get_conn().await?;
+    other.backend_key = conn.backend_key.clone();
+
+    conn.transaction(async |conn, tx| {
+        assert!(matches!(
+            tx.exec_portal_named(&mut other, "SELECT 1", ()).await,
+            Err(Error::InvalidUsage(_))
+        ));
+        let portal = tx.exec_portal_named(conn, "SELECT 1", ()).await?;
+        portal.close(conn).await
+    })
+    .await?;
+
+    assert!(!conn.is_broken());
+    other.query_drop("SELECT 1").await?;
+    Ok(())
+}

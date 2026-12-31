@@ -839,3 +839,23 @@ fn exec_batch_does_not_buffer_every_row() -> Result<()> {
     assert!(capacity <= 256 * 1024, "{capacity}");
     assert_connection_usable(&mut conn)
 }
+
+#[test]
+fn transaction_rejects_another_connection_with_the_same_backend_pid() -> Result<()> {
+    let mut conn = get_conn()?;
+    let mut other = get_conn()?;
+    other.backend_key = conn.backend_key.clone();
+
+    conn.transaction(|conn, tx| {
+        assert!(matches!(
+            tx.exec_portal_named(&mut other, "SELECT 1", ()),
+            Err(Error::InvalidUsage(_))
+        ));
+        let portal = tx.exec_portal_named(conn, "SELECT 1", ())?;
+        portal.close(conn)
+    })?;
+
+    assert!(!conn.is_broken());
+    other.query_drop("SELECT 1")?;
+    Ok(())
+}
