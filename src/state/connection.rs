@@ -166,13 +166,13 @@ impl<'a> ConnectionStateMachine<'a> {
     }
 
     fn write_startup_message(&self, write_buffer: &mut Vec<u8>) -> Result<()> {
-        for (name, _) in &self.options.params {
+        for (name, _) in &self.options.server_params {
             if name.is_empty() {
                 return Err(Error::InvalidOpts(
-                    "Empty parameter name in Opts::params".into(),
+                    "Empty parameter name in Opts::server_params".into(),
                 ));
             }
-            reject_nul_byte_in_opts(name, "a parameter name in Opts::params")?;
+            reject_nul_byte_in_opts(name, "a parameter name in Opts::server_params")?;
         }
 
         let params = [
@@ -194,7 +194,7 @@ impl<'a> ConnectionStateMachine<'a> {
         )
         .chain(
             self.options
-                .params
+                .server_params
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         );
@@ -235,7 +235,7 @@ impl<'a> ConnectionStateMachine<'a> {
         if type_byte == msg_type::NEGOTIATE_PROTOCOL_VERSION {
             let sent_option_count = self
                 .options
-                .params
+                .server_params
                 .iter()
                 .filter(|(name, _)| name.starts_with("_pq_."))
                 .count();
@@ -739,7 +739,7 @@ mod tests {
 
     fn opts_with_params(params: &[(&str, &str)]) -> Opts {
         Opts {
-            params: params
+            server_params: params
                 .iter()
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
                 .collect(),
@@ -970,7 +970,7 @@ mod tests {
             user: "alice".into(),
             database: Some("shop".into()),
             application_name: Some("app".into()),
-            params: vec![("search_path".into(), "public".into())],
+            server_params: vec![("search_path".into(), "public".into())],
             tls_mode: TlsMode::Insecure,
             ..Opts::default()
         };
@@ -1000,12 +1000,12 @@ mod tests {
     }
 
     fn is_empty_parameter_name_error(err: &Error) -> bool {
-        matches!(err, Error::InvalidOpts(message) if message == "Empty parameter name in Opts::params")
+        matches!(err, Error::InvalidOpts(message) if message == "Empty parameter name in Opts::server_params")
     }
 
     #[test]
     fn initial_step_rejects_empty_parameter_name() {
-        for params in [
+        for server_params in [
             vec![("".into(), "x".into())],
             vec![
                 ("search_path".into(), "public".into()),
@@ -1014,7 +1014,7 @@ mod tests {
         ] {
             let options = Opts {
                 user: "alice".into(),
-                params,
+                server_params,
                 tls_mode: TlsMode::Insecure,
                 ..Opts::default()
             };
@@ -1033,7 +1033,7 @@ mod tests {
             user: "alice".into(),
             database: Some("shop".into()),
             application_name: Some("app".into()),
-            params: vec![("search_path".into(), "public".into())],
+            server_params: vec![("search_path".into(), "public".into())],
             tls_mode: TlsMode::Insecure,
             ..Opts::default()
         };
@@ -1061,17 +1061,17 @@ mod tests {
             ),
             (
                 Opts {
-                    params: vec![
+                    server_params: vec![
                         ("search_path".into(), "public".into()),
                         ("search\0path".into(), "x".into()),
                     ],
                     ..base.clone()
                 },
-                "NUL byte in a parameter name in Opts::params",
+                "NUL byte in a parameter name in Opts::server_params",
             ),
             (
                 Opts {
-                    params: vec![("search_path".into(), "pub\0lic".into())],
+                    server_params: vec![("search_path".into(), "pub\0lic".into())],
                     ..base.clone()
                 },
                 r#"NUL byte in the value of startup parameter "search_path""#,
@@ -1094,7 +1094,7 @@ mod tests {
     fn initial_step_accepts_empty_parameter_value() {
         let options = Opts {
             user: "alice".into(),
-            params: vec![("search_path".into(), "".into())],
+            server_params: vec![("search_path".into(), "".into())],
             tls_mode: TlsMode::Insecure,
             ..Opts::default()
         };
@@ -1109,7 +1109,7 @@ mod tests {
     fn ssl_response_refused_rejects_empty_parameter_name() {
         let options = Opts {
             user: "alice".into(),
-            params: vec![("".into(), "x".into())],
+            server_params: vec![("".into(), "x".into())],
             tls_mode: TlsMode::Insecure,
             ..Opts::default()
         };
@@ -1128,7 +1128,7 @@ mod tests {
         for tls_mode in TlsMode::ALL {
             let options = Opts {
                 user: "alice".into(),
-                params: vec![("".into(), "x".into())],
+                server_params: vec![("".into(), "x".into())],
                 tls_mode,
                 ..Opts::default()
             };
@@ -1150,7 +1150,7 @@ mod tests {
     fn ssl_response_refused_accepts_empty_parameter_value() {
         let options = Opts {
             user: "alice".into(),
-            params: vec![("search_path".into(), "".into())],
+            server_params: vec![("search_path".into(), "".into())],
             tls_mode: TlsMode::Insecure,
             ..Opts::default()
         };

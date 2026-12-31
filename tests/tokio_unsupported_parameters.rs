@@ -16,7 +16,7 @@ async fn get_conn() -> Result<Conn, Error> {
 
 async fn connect_with_param(name: &str, value: &str) -> Result<Conn, Error> {
     let mut opts = test_opts()?;
-    opts.params.push((name.to_owned(), value.to_owned()));
+    opts.server_params.push((name.to_owned(), value.to_owned()));
     Conn::new(opts).await
 }
 

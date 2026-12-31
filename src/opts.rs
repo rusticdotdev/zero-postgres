@@ -183,7 +183,7 @@ pub struct Opts {
     /// Additional connection parameters.
     ///
     /// Default: `[]`
-    pub params: Vec<(String, String)>,
+    pub server_params: Vec<(String, String)>,
 
     /// Maximum number of idle connections in the pool.
     ///
@@ -267,7 +267,7 @@ impl Default for Opts {
             tls_mode: TlsMode::Insecure,
             #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
             tls_config: None,
-            params: Vec::new(),
+            server_params: Vec::new(),
             pool_max_idle_conn: 100,
             pool_max_concurrency: None,
             pool_max_lifetime: None,
@@ -384,9 +384,17 @@ impl TryFrom<&Url> for Opts {
                 "client_timeout.tcp_keepalive_count" => {
                     opts.client_timeout.tcp_keepalive_count = parse_positive(&key, &value)?;
                 }
-                _ => {
-                    opts.params.push((key.into_owned(), value.into_owned()));
-                }
+                name => match name.strip_prefix("server_params.") {
+                    Some(server_param) => {
+                        opts.server_params
+                            .push((server_param.to_owned(), value.into_owned()));
+                    }
+                    None => {
+                        return Err(Error::InvalidOpts(format!(
+                            "Unknown URL option `{name}`: if it is a server parameter, write `server_params.{name}`"
+                        )));
+                    }
+                },
             }
         }
 
@@ -485,7 +493,7 @@ mod tests {
         assert_eq!(opts.socket.as_deref(), Some("/run/a+b/.s.PGSQL.5432"));
         assert_eq!(opts.application_name.as_deref(), Some("my app"));
         assert_eq!(opts.database.as_deref(), Some("db"));
-        assert!(opts.params.is_empty());
+        assert!(opts.server_params.is_empty());
     }
 
     #[test]
@@ -673,19 +681,93 @@ mod tests {
         }
     }
 
+    const URL_OPTIONS: [(&str, &str); 17] = [
+        ("socket", "/run/.s.PGSQL.5432"),
+        ("user", "bob"),
+        ("password", "secret"),
+        ("tls_mode", "pki"),
+        ("application_name", "app"),
+        ("pool_max_idle_conn", "1"),
+        ("pool_max_concurrency", "1"),
+        ("pool_max_lifetime", "1"),
+        ("client_timeout.async_startup", "1"),
+        ("client_timeout.async_query", "1"),
+        ("client_timeout.tcp_connect_ms", "1"),
+        ("client_timeout.socket_read_ms", "1"),
+        ("client_timeout.socket_write_ms", "1"),
+        ("client_timeout.pool_get", "1"),
+        ("client_timeout.tcp_keepalive_idle_secs", "1"),
+        ("client_timeout.tcp_keepalive_interval_secs", "1"),
+        ("client_timeout.tcp_keepalive_count", "1"),
+    ];
+
     #[test]
-    fn unknown_url_parameters_go_to_params() {
+    fn url_option_names_match_exactly() {
+        let parse = |name: &str, value: &str| {
+            Opts::try_from(format!("postgres://alice@localhost/db?{name}={value}").as_str())
+        };
+        let assert_unknown = |name: &str, value: &str| {
+            let result = parse(name, value);
+            assert!(
+                matches!(&result, Err(Error::InvalidOpts(message)) if message.contains(&format!("`{name}`"))),
+                "{name}: {result:?}"
+            );
+        };
+
+        for (name, value) in URL_OPTIONS {
+            assert!(parse(name, value).unwrap().server_params.is_empty());
+            let (last, without_last) = name.as_bytes().split_last().unwrap();
+            assert!(last.is_ascii());
+            assert_unknown(std::str::from_utf8(without_last).unwrap(), value);
+            assert_unknown(&format!("{name}x"), value);
+            assert_unknown(&format!("x{name}"), value);
+            assert_unknown(&format!("x.{name}"), value);
+            assert_unknown(&name.to_ascii_uppercase(), value);
+        }
+        for name in [
+            "",
+            "client_timeout",
+            "client_timeout.",
+            "client_timeout.query",
+            "client_timeout.connect",
+            "sslmode",
+            "channel_binding",
+            "search_path",
+            "myapp.tenant",
+            "server_params",
+            "server_param.search_path",
+            "SERVER_PARAMS.search_path",
+        ] {
+            assert_unknown(name, "1");
+        }
+        parse("server_params.search_path=public&search_path", "public").unwrap_err();
+    }
+
+    #[test]
+    fn server_params_prefix_is_removed_and_the_rest_is_kept() {
         let opts = Opts::try_from(
-            "postgres://alice@localhost/db?search_path=my%20schema&application_name=app&empty=",
+            "postgres://alice@localhost/db?server_params.search_path=my%20schema&application_name=app&server_params.empty=&server_params.no_value&server_params%2Emyapp.tenant=a%3Db&server_params.search_path=public&server_params.client_timeout.async_query=60&server_params.server_params.x=1",
         )
         .unwrap();
+        let server_params: Vec<_> = opts
+            .server_params
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
         assert_eq!(
-            opts.params,
+            server_params,
             [
-                ("search_path".to_owned(), "my schema".to_owned()),
-                ("empty".to_owned(), "".to_owned()),
+                ("search_path", "my schema"),
+                ("empty", ""),
+                ("no_value", ""),
+                ("myapp.tenant", "a=b"),
+                ("search_path", "public"),
+                ("client_timeout.async_query", "60"),
+                ("server_params.x", "1"),
             ]
         );
+        assert_eq!(opts.application_name.as_deref(), Some("app"));
+        assert_eq!(opts.client_timeout, ClientTimeout::default());
     }
 
     #[test]

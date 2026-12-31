@@ -16,7 +16,7 @@ fn get_conn() -> Result<Conn, Error> {
 
 fn connect_with_param(name: &str, value: &str) -> Result<Conn, Error> {
     let mut opts = test_opts()?;
-    opts.params.push((name.to_owned(), value.to_owned()));
+    opts.server_params.push((name.to_owned(), value.to_owned()));
     Conn::new(opts)
 }
 
@@ -292,5 +292,32 @@ fn supported_client_encoding_at_startup_connects() -> Result<(), Error> {
         Some("UNICODE")
     );
     assert_usable(&mut conn)?;
+    Ok(())
+}
+
+// ─── Server Parameters From URL ───────────────────────────────────────────────
+
+fn connect_with_url_option(option: &str) -> Result<Conn, Error> {
+    let db_url = std::env::var("DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://localhost/postgres".to_string());
+    let separator = if db_url.contains('?') { '&' } else { '?' };
+    Conn::new(Opts::try_from(
+        format!("{db_url}{separator}{option}").as_str(),
+    )?)
+}
+
+#[test]
+fn server_decides_whether_a_url_server_param_is_valid() -> Result<(), Error> {
+    for (name, value) in [("statement_timeout", "7s"), ("myapp.tenant", "7")] {
+        let mut conn = connect_with_url_option(&format!("server_params.{name}={value}"))?;
+        let rows: Vec<(String,)> = conn.exec_collect("SELECT current_setting($1)", (name,))?;
+        assert_eq!(rows, [(value.to_owned(),)]);
+    }
+    let unrecognized = connect_with_url_option("server_params.statement_timeoutx=7s").err();
+    assert_eq!(
+        unrecognized.as_ref().and_then(Error::sqlstate_code),
+        Some("42704"),
+        "{unrecognized:?}"
+    );
     Ok(())
 }

@@ -1018,18 +1018,6 @@ fn sync_pool_get_reuses_conn_returned_while_retrying() -> TestResult {
 
 // ─── URL Parsing ──────────────────────────────────────────────────────────────
 
-const TIMEOUT_KEYS: [&str; 9] = [
-    "client_timeout.async_startup",
-    "client_timeout.async_query",
-    "client_timeout.tcp_connect_ms",
-    "client_timeout.socket_read_ms",
-    "client_timeout.socket_write_ms",
-    "client_timeout.pool_get",
-    "client_timeout.tcp_keepalive_idle_secs",
-    "client_timeout.tcp_keepalive_interval_secs",
-    "client_timeout.tcp_keepalive_count",
-];
-
 #[test]
 fn url_parses_timeout_options() -> TestResult {
     let opts = Opts::try_from(
@@ -1050,13 +1038,6 @@ fn url_parses_timeout_options() -> TestResult {
     assert_eq!(opts.client_timeout.tcp_keepalive_idle_secs, 30);
     assert_eq!(opts.client_timeout.tcp_keepalive_interval_secs, 5);
     assert_eq!(opts.client_timeout.tcp_keepalive_count, 3);
-    assert!(
-        opts.params
-            .iter()
-            .all(|(name, _)| !TIMEOUT_KEYS.contains(&name.as_str())),
-        "{:?}",
-        opts.params
-    );
     Ok(())
 }
 
@@ -1103,7 +1084,6 @@ fn url_last_timeout_option_wins() -> TestResult {
         Some(Duration::from_millis(250))
     );
     assert_eq!(opts.client_timeout.pool_get, None);
-    assert!(opts.params.is_empty(), "{:?}", opts.params);
     Ok(())
 }
 
@@ -1134,18 +1114,7 @@ fn url_rejects_invalid_timeout_options() {
         assert!(
             matches!(result, Err(Error::InvalidOpts(_))),
             "{query} gave {:?}",
-            result.map(|opts| opts.params)
+            result.map(|opts| opts.client_timeout)
         );
     }
-}
-
-#[test]
-fn url_statement_timeout_stays_in_params() -> TestResult {
-    let opts = Opts::try_from("postgres://u@localhost/db?statement_timeout=5s")?;
-    assert_eq!(
-        opts.params,
-        [("statement_timeout".to_owned(), "5s".to_owned())]
-    );
-    assert_default_timeouts(&opts);
-    Ok(())
 }
