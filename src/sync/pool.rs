@@ -49,7 +49,8 @@ impl Pool {
             Some(semaphore) => Some(semaphore.acquire(deadline)?),
             None => None,
         };
-        let conn = 'conn: {
+        let mut attempt = 0;
+        let conn = 'conn: loop {
             for _ in 0..MAX_IDLE_PINGS {
                 let Some(mut conn) = self.pop_idle() else {
                     break;
@@ -58,19 +59,16 @@ impl Pool {
                     break 'conn conn;
                 }
             }
-            let mut attempt = 0;
-            loop {
-                match Conn::new(self.opts.clone()) {
-                    Ok(conn) => break 'conn conn,
-                    Err(error) if is_permanent(&error) => return Err(error),
-                    Err(_) => {}
-                }
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    return Err(Error::Timeout);
-                }
-                thread::sleep(full_jitter(attempt));
-                attempt = attempt.saturating_add(1);
+            match Conn::new(self.opts.clone()) {
+                Ok(conn) => break 'conn conn,
+                Err(error) if is_permanent(&error) => return Err(error),
+                Err(_) => {}
             }
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(Error::Timeout);
+            }
+            thread::sleep(full_jitter(attempt));
+            attempt = attempt.saturating_add(1);
         };
         Ok(PooledConn {
             conn: ManuallyDrop::new(conn),

@@ -49,7 +49,8 @@ impl Pool {
                 )?),
                 None => None,
             };
-            let conn = 'conn: {
+            let mut attempt = 0;
+            let conn = 'conn: loop {
                 for _ in 0..MAX_IDLE_PINGS {
                     let Some(mut conn) = self.pop_idle() else {
                         break;
@@ -58,16 +59,13 @@ impl Pool {
                         break 'conn conn;
                     }
                 }
-                let mut attempt = 0;
-                loop {
-                    match Conn::new(self.opts.clone()).await {
-                        Ok(conn) => break 'conn conn,
-                        Err(error) if is_permanent(&error) => return Err(error),
-                        Err(_) => {}
-                    }
-                    tokio::time::sleep(full_jitter(attempt)).await;
-                    attempt = attempt.saturating_add(1);
+                match Conn::new(self.opts.clone()).await {
+                    Ok(conn) => break 'conn conn,
+                    Err(error) if is_permanent(&error) => return Err(error),
+                    Err(_) => {}
                 }
+                tokio::time::sleep(full_jitter(attempt)).await;
+                attempt = attempt.saturating_add(1);
             };
             Ok(PooledConn {
                 conn: ManuallyDrop::new(conn),

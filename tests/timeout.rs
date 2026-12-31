@@ -57,26 +57,7 @@ impl FakeServer {
         Self::spawn(move |mut stream| {
             read_startup(&mut stream)?;
             write_ready(&mut stream)?;
-            loop {
-                let mut header = [0u8; 5];
-                match stream.read_exact(&mut header) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(()),
-                    Err(error) => return Err(error),
-                }
-                let [tag, length @ ..] = header;
-                let mut body = vec![0u8; (u32::from_be_bytes(length) as usize).saturating_sub(4)];
-                stream.read_exact(&mut body)?;
-                match tag {
-                    b'Q' => {
-                        thread::sleep(delay);
-                        write_command_complete(&mut stream, "SELECT 1")?;
-                        write_ready_for_query(&mut stream)?;
-                    }
-                    b'X' => return drain(stream),
-                    _ => {}
-                }
-            }
+            answer_queries(stream, delay)
         })
     }
 
@@ -111,6 +92,29 @@ impl FakeServer {
 fn drain(mut stream: TcpStream) -> std::io::Result<()> {
     std::io::copy(&mut stream, &mut std::io::sink())?;
     Ok(())
+}
+
+fn answer_queries(mut stream: TcpStream, delay: Duration) -> std::io::Result<()> {
+    loop {
+        let mut header = [0u8; 5];
+        match stream.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let [tag, length @ ..] = header;
+        let mut body = vec![0u8; (u32::from_be_bytes(length) as usize).saturating_sub(4)];
+        stream.read_exact(&mut body)?;
+        match tag {
+            b'Q' => {
+                thread::sleep(delay);
+                write_command_complete(&mut stream, "SELECT 1")?;
+                write_ready_for_query(&mut stream)?;
+            }
+            b'X' => return drain(stream),
+            _ => {}
+        }
+    }
 }
 
 fn read_untyped_packet(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
@@ -909,6 +913,106 @@ async fn compio_pool_get_times_out_waiting_for_permit() -> TestResult {
     let result = pool.get().await;
     assert_timed_out(result, started.elapsed(), TIMEOUT);
     drop(held);
+    Ok(())
+}
+
+// ─── Pool Get Under Server Connection Limit ───────────────────────────────────
+
+const REFUSED_ATTEMPTS_BEFORE_CHECK_IN: usize = 2;
+const REFUSED_ATTEMPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+struct SingleConnectionServer {
+    port: u16,
+    refused: Arc<AtomicUsize>,
+}
+
+impl SingleConnectionServer {
+    fn spawn() -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let refused = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&refused);
+        thread::spawn(move || -> std::io::Result<()> {
+            let (mut served, _) = listener.accept()?;
+            thread::spawn(move || -> std::io::Result<()> {
+                read_startup(&mut served)?;
+                write_ready(&mut served)?;
+                answer_queries(served, Duration::ZERO)
+            });
+            for stream in listener.incoming() {
+                drop(stream);
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(())
+        });
+        Ok(Self { port, refused })
+    }
+
+    fn opts(&self) -> Opts {
+        Opts {
+            host: "127.0.0.1".into(),
+            port: self.port,
+            user: "u".into(),
+            client_timeout: ClientTimeout {
+                pool_get: Some(UPPER_BOUND),
+                ..ClientTimeout::default()
+            },
+            ..Opts::default()
+        }
+    }
+
+    fn refused_enough(&self) -> bool {
+        self.refused.load(Ordering::SeqCst) >= REFUSED_ATTEMPTS_BEFORE_CHECK_IN
+    }
+}
+
+#[tokio::test]
+async fn tokio_pool_get_reuses_conn_returned_while_retrying() -> TestResult {
+    let server = SingleConnectionServer::spawn()?;
+    let pool = Arc::new(zero_postgres::tokio::Pool::new(server.opts())?);
+    let held = pool.get().await?;
+    let return_held = async {
+        while !server.refused_enough() {
+            tokio::time::sleep(REFUSED_ATTEMPT_POLL_INTERVAL).await;
+        }
+        drop(held);
+    };
+    let (reused, ()) = tokio::join!(pool.get(), return_held);
+    reused?;
+    Ok(())
+}
+
+#[compio::test]
+async fn compio_pool_get_reuses_conn_returned_while_retrying() -> TestResult {
+    let server = SingleConnectionServer::spawn()?;
+    let pool = zero_postgres::compio::Pool::new(server.opts())?;
+    let held = pool.get().await?;
+    let return_held = async {
+        while !server.refused_enough() {
+            compio::time::sleep(REFUSED_ATTEMPT_POLL_INTERVAL).await;
+        }
+        drop(held);
+    };
+    let (reused, ()) = tokio::join!(pool.get(), return_held);
+    reused?;
+    Ok(())
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn sync_pool_get_reuses_conn_returned_while_retrying() -> TestResult {
+    let server = SingleConnectionServer::spawn()?;
+    let pool = Arc::new(zero_postgres::sync::Pool::new(server.opts())?);
+    let held = pool.get()?;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !server.refused_enough() {
+                thread::sleep(REFUSED_ATTEMPT_POLL_INTERVAL);
+            }
+            drop(held);
+        });
+        pool.get().map(drop)
+    })?;
     Ok(())
 }
 
