@@ -98,7 +98,11 @@ impl Pool {
         }
         let pool = Rc::clone(self);
         let reset = async move {
-            if conn.discard_all().await.is_ok() {
+            if conn
+                .reset(Arc::clone(&pool.opts.type_registry))
+                .await
+                .is_ok()
+            {
                 let mut conns = pool.conns.borrow_mut();
                 if conns.len() < pool.max_idle {
                     conns.push(conn);

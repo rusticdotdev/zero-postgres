@@ -5,10 +5,11 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use zero_postgres::compio::Pool;
-use zero_postgres::{Error, Opts};
+use zero_postgres::{AsyncMessage, Error, Opts, TypeRegistry};
 
 const MAX_LIFETIME: Duration = Duration::from_secs(1);
 const CHECK_IN_WAIT: Duration = Duration::from_millis(200);
@@ -114,5 +115,36 @@ async fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
         let row: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()").await?;
         assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
     }
+    Ok(())
+}
+
+#[compio::test]
+async fn check_in_resets_async_message_handler_and_type_registry() -> Result<(), Error> {
+    let pool_registry = Arc::new(TypeRegistry::default());
+    let mut opts = test_opts()?;
+    opts.pool_max_concurrency = Some(1);
+    opts.type_registry = Arc::clone(&pool_registry);
+    let pool = Pool::new(opts)?;
+    let received_messages = Rc::new(Cell::new(0));
+
+    let mut first = pool.get().await?;
+    let first_id = first.backend_key().unwrap().process_id();
+    let handler_messages = Rc::clone(&received_messages);
+    first.set_async_message_handler(move |_: &AsyncMessage| {
+        handler_messages.set(handler_messages.get() + 1);
+    });
+    first.set_type_registry(Arc::new(TypeRegistry::default()));
+    first.query_drop("SET application_name = 'first'").await?;
+    assert_eq!(received_messages.get(), 1);
+    drop(first);
+
+    let mut second = pool.get().await?;
+    assert_eq!(second.backend_key().unwrap().process_id(), first_id);
+    assert!(std::ptr::eq(
+        second.type_registry(),
+        Arc::as_ptr(&pool_registry)
+    ));
+    second.query_drop("SET application_name = 'second'").await?;
+    assert_eq!(received_messages.get(), 1);
     Ok(())
 }

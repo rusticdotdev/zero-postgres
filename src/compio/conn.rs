@@ -237,7 +237,9 @@ impl Conn {
         format!("_zero_p_{}", next_object_id())
     }
 
-    pub(crate) async fn discard_all(&mut self) -> Result<()> {
+    pub(crate) async fn reset(&mut self, type_registry: Arc<TypeRegistry>) -> Result<()> {
+        self.clear_async_message_handler();
+        self.set_type_registry(type_registry);
         self.query_drop("DISCARD ALL").await?;
         self.client_connection_id = next_object_id();
         Ok(())

@@ -104,7 +104,11 @@ impl Pool {
         };
         let pool = Arc::clone(self);
         handle.spawn(async move {
-            if conn.discard_all().await.is_ok() {
+            if conn
+                .reset(Arc::clone(&pool.opts.type_registry))
+                .await
+                .is_ok()
+            {
                 let mut conns = pool.conns.lock().unwrap_or_else(PoisonError::into_inner);
                 if conns.len() < pool.max_idle {
                     conns.push(conn);

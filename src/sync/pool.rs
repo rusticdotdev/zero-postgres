@@ -98,7 +98,7 @@ impl Pool {
         if conn.is_broken() {
             return;
         }
-        if conn.discard_all().is_err() {
+        if conn.reset(Arc::clone(&self.opts.type_registry)).is_err() {
             return;
         }
         let mut conns = self.conns.lock().unwrap_or_else(PoisonError::into_inner);
