@@ -3,11 +3,17 @@
 #![cfg(feature = "compio")]
 #![allow(clippy::panic_in_result_fn)]
 
+mod session_state;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use session_state::{
+    CHANGE_SESSION_STATE, DROP_SEQUENCE, LAST_SEQUENCE_VALUE_NOT_DEFINED,
+    SELECT_LAST_SEQUENCE_VALUE, SELECT_SESSION_STATE, SessionState,
+};
 use zero_postgres::compio::Pool;
 use zero_postgres::{AsyncMessage, Error, Opts, TypeRegistry};
 
@@ -115,6 +121,40 @@ async fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
         let row: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()").await?;
         assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
     }
+    Ok(())
+}
+
+#[compio::test]
+async fn check_in_resets_session_and_drops_conn_in_transaction() -> Result<(), Error> {
+    let mut opts = test_opts()?;
+    opts.pool_max_concurrency = Some(1);
+    let pool = Pool::new(opts)?;
+
+    let mut first = pool.get().await?;
+    let first_id = first.backend_key().unwrap().process_id();
+    let initial_state: SessionState = first.query_collect(SELECT_SESSION_STATE).await?;
+    first.query_drop(CHANGE_SESSION_STATE).await?;
+    let changed_state: SessionState = first.query_collect(SELECT_SESSION_STATE).await?;
+    for (initial, changed) in initial_state.iter().zip(&changed_state) {
+        assert_ne!(initial, changed);
+    }
+    drop(first);
+
+    let mut second = pool.get().await?;
+    assert_eq!(second.backend_key().unwrap().process_id(), first_id);
+    let reset_state: SessionState = second.query_collect(SELECT_SESSION_STATE).await?;
+    assert_eq!(reset_state, initial_state);
+    let last_sequence_value = second.query_drop(SELECT_LAST_SEQUENCE_VALUE).await;
+    assert_eq!(
+        last_sequence_value.unwrap_err().sqlstate_code(),
+        Some(LAST_SEQUENCE_VALUE_NOT_DEFINED)
+    );
+    second.query_drop(DROP_SEQUENCE).await?;
+    second.query_drop("BEGIN").await?;
+    drop(second);
+
+    let third = pool.get().await?;
+    assert_ne!(third.backend_key().unwrap().process_id(), first_id);
     Ok(())
 }
 

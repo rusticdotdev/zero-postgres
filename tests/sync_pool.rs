@@ -3,12 +3,18 @@
 #![cfg(feature = "sync")]
 #![allow(clippy::panic_in_result_fn)]
 
+mod session_state;
+
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use session_state::{
+    CHANGE_SESSION_STATE, DROP_SEQUENCE, LAST_SEQUENCE_VALUE_NOT_DEFINED,
+    SELECT_LAST_SEQUENCE_VALUE, SELECT_SESSION_STATE, SessionState,
+};
 use zero_postgres::sync::Pool;
 use zero_postgres::{AsyncMessage, Error, Opts, TypeRegistry};
 
@@ -123,6 +129,40 @@ fn get_replaces_terminated_idle_conns() -> Result<(), Error> {
         let row: Option<(i32,)> = conn.query_first("SELECT pg_backend_pid()")?;
         assert!(row.is_some_and(|row| !backend_ids.contains(&row)));
     }
+    Ok(())
+}
+
+#[test]
+fn check_in_resets_session_and_drops_conn_in_transaction() -> Result<(), Error> {
+    let mut opts = test_opts()?;
+    opts.pool_max_concurrency = Some(1);
+    let pool = Arc::new(Pool::new(opts)?);
+
+    let mut first = pool.get()?;
+    let first_id = first.backend_key().unwrap().process_id();
+    let initial_state: SessionState = first.query_collect(SELECT_SESSION_STATE)?;
+    first.query_drop(CHANGE_SESSION_STATE)?;
+    let changed_state: SessionState = first.query_collect(SELECT_SESSION_STATE)?;
+    for (initial, changed) in initial_state.iter().zip(&changed_state) {
+        assert_ne!(initial, changed);
+    }
+    drop(first);
+
+    let mut second = pool.get()?;
+    assert_eq!(second.backend_key().unwrap().process_id(), first_id);
+    let reset_state: SessionState = second.query_collect(SELECT_SESSION_STATE)?;
+    assert_eq!(reset_state, initial_state);
+    let last_sequence_value = second.query_drop(SELECT_LAST_SEQUENCE_VALUE);
+    assert_eq!(
+        last_sequence_value.unwrap_err().sqlstate_code(),
+        Some(LAST_SEQUENCE_VALUE_NOT_DEFINED)
+    );
+    second.query_drop(DROP_SEQUENCE)?;
+    second.query_drop("BEGIN")?;
+    drop(second);
+
+    let third = pool.get()?;
+    assert_ne!(third.backend_key().unwrap().process_id(), first_id);
     Ok(())
 }
 
