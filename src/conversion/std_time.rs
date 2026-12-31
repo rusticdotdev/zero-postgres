@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::datetime_text::parse_timestamptz_usecs;
+use super::temporal_util::parse_timestamptz_usecs;
 use super::{ConnContext, FromWireValue, ToWireValue};
 
 const NANOS_PER_USEC: i128 = 1_000;

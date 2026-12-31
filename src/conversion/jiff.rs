@@ -11,8 +11,8 @@ use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::datetime_text::{CalendarDate, parse_date, parse_timestamp, parse_timestamptz_usecs};
 use super::std_time::{INTERVAL_TEXT_UNSUPPORTED, Interval};
+use super::temporal_util::{CalendarDate, parse_date, parse_timestamp, parse_timestamptz_usecs};
 use super::time_of_day_util::{TIME_PAST_24, TimeOfDay, parse_time};
 use super::{ConnContext, FromWireValue, ToWireValue};
 

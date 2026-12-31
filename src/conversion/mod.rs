@@ -7,7 +7,6 @@ mod array;
 mod bit_string;
 mod bool;
 mod bytes;
-mod datetime_text;
 mod network;
 mod number;
 mod numeric_util;
@@ -17,6 +16,7 @@ pub mod ref_row;
 mod row;
 mod std_time;
 mod string;
+mod temporal_util;
 mod time_of_day_util;
 mod unit;
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::conversion::datetime_text::tests::{
+use crate::conversion::temporal_util::tests::{
     assert_text_matches_binary, infinities, server_dates, server_times, server_timestamps,
     server_timestamptzs,
 };

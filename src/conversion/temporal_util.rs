@@ -1,5 +1,5 @@
 #[cfg(test)]
-#[path = "datetime_text_tests.rs"]
+#[path = "temporal_util_tests.rs"]
 pub(super) mod tests;
 
 use crate::error::ConversionReason;
