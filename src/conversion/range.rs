@@ -8,6 +8,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::PgTypeKind;
 
+use super::byte_search::position_of_byte;
 use super::{ConnContext, FromWireValue, ToWireValue};
 
 const FLAG_EMPTY: u8 = 0x01;
@@ -370,88 +371,138 @@ fn range_from_binary<'a, Target: ?Sized, T: FromWireValue<'a>>(
     Ok(range)
 }
 
-fn take_bound_from_text<'text, Target: ?Sized, T>(
-    included: bool,
-    oid: Oid,
-    element_oid: Oid,
-    unread: &mut &'text [u8],
-    context: &ConnContext,
-    decode_bound: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
-) -> Result<Bound<T>, ValueDecodeError> {
-    let value = if let Some(quoted) = unread.strip_prefix(b"\"") {
-        let (value, rest) = memchr::memchr(b'"', quoted)
-            .and_then(|closing_quote| quoted.split_at_checked(closing_quote))
-            .ok_or_else(|| {
-                ValueDecodeError::malformed::<Target>(oid, "range bound has no closing quote")
-            })?;
-        let rest = rest.get(1..).unwrap_or_default();
-        if memchr::memchr(b'\\', value).is_some() || rest.starts_with(b"\"") {
-            return Err(ValueDecodeError::malformed::<Target>(
-                oid,
-                "range bound with an escaped character is not supported",
-            ));
-        }
-        *unread = rest;
-        value
-    } else {
-        let (value, rest) = unread.split_at(memchr::memchr(b',', unread).unwrap_or(unread.len()));
-        *unread = rest;
-        if value.is_empty() {
-            return Ok(Bound::Unbounded);
-        }
-        value
-    };
-    let value = decode_bound(element_oid, value, context)?;
-    Ok(if included {
-        Bound::Included(value)
-    } else {
-        Bound::Excluded(value)
-    })
+// Text sent by PostgreSQL for a range (`range_out`):
+//
+//   range   empty|[(\[]<bound>,<bound>[)\]]
+//   bound   (<bare>|"<quoted>")?, left out when unbounded, which is never next to `[` or `]`
+//   bare    [^"\\()\[\], \t\n\v\f\r]+
+//   quoted  ([^"\\]|""|\\\\)*, never a bound that fits <bare>, unless it has a non-ASCII byte,
+//           which the locale of the server can count as a space
+
+const NO_CLOSING_QUOTE: &str = "range bound has no closing quote";
+
+const fn requires_quotes(byte: u8) -> bool {
+    (byte == b'"')
+        | (byte == b',')
+        | (byte == b' ')
+        | (byte.wrapping_sub(b'(') <= b')' - b'(')
+        | (byte.wrapping_sub(b'[') <= b']' - b'[')
+        | (byte.wrapping_sub(b'\t') <= b'\r' - b'\t')
 }
 
-fn range_from_text<'text, Target: ?Sized, T>(
+enum BoundText<'text> {
+    Unbounded,
+    Borrowed(&'text [u8]),
+    Unescaped,
+}
+
+#[inline(always)]
+fn take_bound_text<'text>(
+    unread: &mut &'text [u8],
+    unescaped: &mut Vec<u8>,
+) -> Result<BoundText<'text>, &'static str> {
+    let Some(quoted) = unread.strip_prefix(b"\"") else {
+        let length = position_of_byte(unread, requires_quotes);
+        let (bare, rest) = unread.split_at(length.unwrap_or(unread.len()));
+        *unread = rest;
+        return Ok(match bare {
+            b"" => BoundText::Unbounded,
+            _ => BoundText::Borrowed(bare),
+        });
+    };
+    let length = memchr::memchr2(b'"', b'\\', quoted).ok_or(NO_CLOSING_QUOTE)?;
+    let (value, rest) = quoted.split_at(length);
+    match rest {
+        [b'"', b'"', ..] | [b'\\', ..] => {
+            *unread = unescape_quoted_bound(quoted, length, unescaped)?;
+            Ok(BoundText::Unescaped)
+        }
+        _ => {
+            *unread = &rest[1..];
+            let fits_without_quotes = !value.is_empty()
+                && position_of_byte(quoted, |byte| requires_quotes(byte) | !byte.is_ascii())
+                    == Some(length);
+            if fits_without_quotes {
+                return Err("range bound is quoted without need");
+            }
+            Ok(BoundText::Borrowed(value))
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unescape_quoted_bound<'text>(
+    quoted: &'text [u8],
+    first_special: usize,
+    unescaped: &mut Vec<u8>,
+) -> Result<&'text [u8], &'static str> {
+    unescaped.clear();
+    let mut unread = quoted;
+    let mut special = first_special;
+    loop {
+        match &unread[special..] {
+            [b'"', b'"', rest @ ..] | [b'\\', b'\\', rest @ ..] => {
+                unescaped.extend_from_slice(&unread[..=special]);
+                unread = rest;
+            }
+            [b'"', after_closing_quote @ ..] => {
+                unescaped.extend_from_slice(&unread[..special]);
+                return Ok(after_closing_quote);
+            }
+            _ => return Err("range bound has a backslash that is not doubled"),
+        }
+        special = memchr::memchr2(b'"', b'\\', unread).ok_or(NO_CLOSING_QUOTE)?;
+    }
+}
+
+fn range_from_text<'a, 'text, Target: ?Sized, T: FromWireValue<'a>>(
     oid: Oid,
     text: &'text [u8],
     context: &ConnContext,
-    decode_bound: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
+    decode_borrowed: impl Fn(Oid, &'text [u8], &ConnContext) -> Result<T, ValueDecodeError>,
 ) -> Result<PgRange<T>, ValueDecodeError> {
     let malformed = |message: &'static str| ValueDecodeError::malformed::<Target>(oid, message);
     let element_oid = element_oid_of_range(oid)
         .or_else(|| element_root_oid_of_registered_range(oid, context))
         .ok_or_else(|| ValueDecodeError::type_mismatch::<Target>(oid))?;
-    if text == b"empty" {
-        return Ok(PgRange::Empty);
-    }
-    let (lower_included, upper_included, between_brackets) = match text {
-        [b'[', between_brackets @ .., b']'] => (true, true, between_brackets),
-        [b'[', between_brackets @ .., b')'] => (true, false, between_brackets),
-        [b'(', between_brackets @ .., b']'] => (false, true, between_brackets),
-        [b'(', between_brackets @ .., b')'] => (false, false, between_brackets),
-        _ => return Err(malformed("range has no enclosing brackets")),
+    let decode_bound = |bound_text: BoundText<'text>, included: bool, unescaped: &[u8]| {
+        let value = match bound_text {
+            BoundText::Unbounded if included => {
+                return Err(malformed(
+                    "range has a square bracket next to an unbounded side",
+                ));
+            }
+            BoundText::Unbounded => return Ok(Bound::Unbounded),
+            BoundText::Borrowed(value) => decode_borrowed(element_oid, value, context)?,
+            BoundText::Unescaped => T::from_text(element_oid, unescaped, context)?,
+        };
+        Ok(if included {
+            Bound::Included(value)
+        } else {
+            Bound::Excluded(value)
+        })
     };
-    let mut unread = between_brackets;
-    let lower = take_bound_from_text::<Target, T>(
-        lower_included,
-        oid,
-        element_oid,
-        &mut unread,
-        context,
-        &decode_bound,
-    )?;
+
+    let (lower_included, mut unread) = match text {
+        b"empty" => return Ok(PgRange::Empty),
+        [b'[', rest @ ..] => (true, rest),
+        [b'(', rest @ ..] => (false, rest),
+        _ => return Err(malformed("range has no opening bracket")),
+    };
+    let mut unescaped = Vec::new();
+    let lower_text = take_bound_text(&mut unread, &mut unescaped).map_err(malformed)?;
+    let lower = decode_bound(lower_text, lower_included, &unescaped)?;
     unread = unread
         .strip_prefix(b",")
-        .ok_or_else(|| malformed("range has no comma between bounds"))?;
-    let upper = take_bound_from_text::<Target, T>(
-        upper_included,
-        oid,
-        element_oid,
-        &mut unread,
-        context,
-        &decode_bound,
-    )?;
-    if !unread.is_empty() {
-        return Err(malformed("range has more than two bounds"));
-    }
+        .ok_or_else(|| malformed("range bounds are not separated by a comma"))?;
+    let upper_text = take_bound_text(&mut unread, &mut unescaped).map_err(malformed)?;
+    let upper_included = match unread {
+        b"]" => true,
+        b")" => false,
+        _ => return Err(malformed("range does not end with one closing bracket")),
+    };
+    let upper = decode_bound(upper_text, upper_included, &unescaped)?;
     Ok(PgRange::NonEmpty { lower, upper })
 }
 

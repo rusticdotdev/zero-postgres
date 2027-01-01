@@ -9,6 +9,7 @@ use crate::error::{ConversionReason, Error, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::PgTypeKind;
 
+use super::byte_search::position_of_byte;
 use super::range::fill_length_prefix;
 use super::{ConnContext, FromWireValue, ToWireValue};
 
@@ -315,17 +316,7 @@ const fn requires_quotes(byte: u8, delimiter: u8) -> bool {
 
 #[inline]
 fn position_requiring_quotes(bytes: &[u8], delimiter: u8) -> Option<usize> {
-    let (blocks, rest) = bytes.as_chunks::<16>();
-    for (index, block) in blocks.iter().enumerate() {
-        let found = block.map(|byte| u8::from(requires_quotes(byte, delimiter)));
-        let found = u128::from_le_bytes(found);
-        if found != 0 {
-            return Some(index * 16 + found.trailing_zeros() as usize / 8);
-        }
-    }
-    rest.iter()
-        .position(|&byte| requires_quotes(byte, delimiter))
-        .map(|position| blocks.len() * 16 + position)
+    position_of_byte(bytes, |byte| requires_quotes(byte, delimiter))
 }
 
 enum ElementText<'text> {

@@ -6,6 +6,7 @@
 mod array;
 mod bit_string;
 mod bool;
+mod byte_search;
 mod bytes;
 mod network;
 mod number;
