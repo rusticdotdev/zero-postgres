@@ -5,52 +5,61 @@ mod tests;
 use bigdecimal::BigDecimal;
 use bigdecimal::num_bigint::{BigInt, Sign};
 
-use crate::error::{ValueDecodeError, ValueEncodeError};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::numeric_util::encode_numeric_decimal_digits;
+use super::numeric_util::{
+    classify_numeric_text, decode_value_if_numeric_oid, encode_numeric_decimal_digits,
+    parse_numeric_binary, split_digit_group_into_decimal_digits,
+};
 use super::{ConnContext, FromWireValue, ToWireValue};
 
-const NUMERIC_POS: u16 = 0x0000;
-const NUMERIC_NEG: u16 = 0x4000;
-const NUMERIC_NAN: u16 = 0xC000;
-const NUMERIC_PINF: u16 = 0xD000;
-const NUMERIC_NINF: u16 = 0xF000;
-const NBASE: u16 = 10000;
-const DEC_DIGITS: i64 = 4;
+fn numeric_text_to_big_decimal(bytes: &[u8]) -> Result<BigDecimal, ConversionReason> {
+    classify_numeric_text(bytes)?
+        .finite_or_out_of_range()?
+        .parse()
+        .map_err(|_error| ConversionReason::Malformed("invalid decimal"))
+}
+
+fn numeric_binary_to_big_decimal(bytes: &[u8]) -> Result<BigDecimal, ConversionReason> {
+    let finite = parse_numeric_binary(bytes)?.finite_or_out_of_range()?;
+    let display_scale = i64::from(finite.display_scale);
+    let digit_groups = finite.decode_digit_groups();
+
+    if digit_groups.len() == 0 {
+        return Ok(BigDecimal::new(BigInt::from(0), display_scale));
+    }
+
+    let mut decimal_digits = Vec::with_capacity(digit_groups.len() * 4);
+    for digit_group in digit_groups {
+        decimal_digits.extend_from_slice(&split_digit_group_into_decimal_digits(digit_group?));
+    }
+
+    let mut scale = -i64::from(finite.decimal_exponent_of_last_digit_group());
+    while scale > display_scale && decimal_digits.len() > 1 && decimal_digits.last() == Some(&0) {
+        decimal_digits.pop();
+        scale -= 1;
+    }
+
+    let sign = if finite.negative {
+        Sign::Minus
+    } else {
+        Sign::Plus
+    };
+    let unscaled = BigInt::from_radix_be(sign, &decimal_digits, 10)
+        .ok_or(ConversionReason::Malformed("invalid NUMERIC digits"))?;
+    let decimal = BigDecimal::new(unscaled, scale);
+
+    if scale < display_scale {
+        Ok(decimal.with_scale(display_scale))
+    } else {
+        Ok(decimal)
+    }
+}
 
 impl FromWireValue<'_> for BigDecimal {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
-        if oid != oid::NUMERIC {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
-        }
-        let text = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-
-        match text {
-            "NaN" => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "NaN cannot be represented as BigDecimal",
-                ));
-            }
-            "Infinity" => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "Infinity cannot be represented as BigDecimal",
-                ));
-            }
-            "-Infinity" => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "-Infinity cannot be represented as BigDecimal",
-                ));
-            }
-            _ => {}
-        }
-
-        text.parse()
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid decimal"))
+        decode_value_if_numeric_oid(oid, bytes, numeric_text_to_big_decimal)
     }
 
     fn from_unescaped_text(
@@ -66,89 +75,7 @@ impl FromWireValue<'_> for BigDecimal {
         bytes: &[u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        if oid != oid::NUMERIC {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
-        }
-
-        let (header, digit_bytes) = bytes
-            .split_first_chunk::<8>()
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?;
-
-        let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
-        let weight = i16::from_be_bytes([header[2], header[3]]);
-        let sign = u16::from_be_bytes([header[4], header[5]]);
-        let dscale = i64::from(u16::from_be_bytes([header[6], header[7]]));
-
-        let sign = match sign {
-            NUMERIC_POS => Sign::Plus,
-            NUMERIC_NEG => Sign::Minus,
-            NUMERIC_NAN => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "NaN cannot be represented as BigDecimal",
-                ));
-            }
-            NUMERIC_PINF => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "Infinity cannot be represented as BigDecimal",
-                ));
-            }
-            NUMERIC_NINF => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "-Infinity cannot be represented as BigDecimal",
-                ));
-            }
-            _ => {
-                return Err(ValueDecodeError::malformed::<Self>(
-                    oid,
-                    "invalid NUMERIC sign",
-                ));
-            }
-        };
-
-        let (digits, _) = digit_bytes
-            .get(..ndigits * 2)
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?
-            .as_chunks::<2>();
-
-        if digits.is_empty() {
-            return Ok(BigDecimal::new(BigInt::from(0), dscale));
-        }
-
-        let mut decimal_digits = Vec::with_capacity(ndigits * 4);
-        for digit in digits {
-            let digit = u16::from_be_bytes(*digit);
-            if digit >= NBASE {
-                return Err(ValueDecodeError::malformed::<Self>(
-                    oid,
-                    "invalid NUMERIC digit",
-                ));
-            }
-            decimal_digits.extend_from_slice(&[
-                (digit / 1000) as u8,
-                (digit / 100 % 10) as u8,
-                (digit / 10 % 10) as u8,
-                (digit % 10) as u8,
-            ]);
-        }
-
-        let mut scale = (ndigits as i64 - 1 - i64::from(weight)) * DEC_DIGITS;
-        while scale > dscale && decimal_digits.len() > 1 && decimal_digits.last() == Some(&0) {
-            decimal_digits.pop();
-            scale -= 1;
-        }
-
-        let unscaled = BigInt::from_radix_be(sign, &decimal_digits, 10)
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC digits"))?;
-        let decimal = BigDecimal::new(unscaled, scale);
-
-        if scale < dscale {
-            Ok(decimal.with_scale(dscale))
-        } else {
-            Ok(decimal)
-        }
+        decode_value_if_numeric_oid(oid, bytes, numeric_binary_to_big_decimal)
     }
 }
 

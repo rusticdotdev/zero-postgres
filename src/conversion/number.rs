@@ -6,8 +6,7 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::{
-    NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, encode_numeric_finite_float, encode_numeric_special,
-    numeric_to_f32, numeric_to_f64,
+    encode_numeric_float, numeric_text_to_float, numeric_to_f32, numeric_to_f64,
 };
 use super::{ConnContext, FromWireValue, ToWireValue};
 
@@ -420,20 +419,8 @@ impl FromWireValue<'_> for f32 {
                 .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?
                 .parse()
                 .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid f32")),
-            oid::NUMERIC => {
-                let value: f32 = simdutf8::compat::from_utf8(bytes)
-                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?
-                    .parse()
-                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid f32"))?;
-                if value.is_infinite() && bytes.iter().any(u8::is_ascii_digit) {
-                    Err(ValueDecodeError::out_of_range::<Self>(
-                        oid,
-                        "NUMERIC value overflows f32",
-                    ))
-                } else {
-                    Ok(value)
-                }
-            }
+            oid::NUMERIC => numeric_text_to_float(bytes, "NUMERIC value overflows f32")
+                .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason)),
             _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
         }
     }
@@ -489,12 +476,7 @@ impl ToWireValue for f32 {
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&(*self as f64).to_bits().to_be_bytes());
             }
-            oid::NUMERIC => match (self.is_nan(), self.is_infinite(), self.is_sign_negative()) {
-                (true, _, _) => encode_numeric_special(NUMERIC_NAN, buf),
-                (false, true, false) => encode_numeric_special(NUMERIC_PINF, buf),
-                (false, true, true) => encode_numeric_special(NUMERIC_NINF, buf),
-                (false, false, _) => encode_numeric_finite_float(*self, buf),
-            },
+            oid::NUMERIC => encode_numeric_float(*self, buf),
             _ => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
         Ok(())
@@ -514,20 +496,8 @@ impl FromWireValue<'_> for f64 {
                 .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?
                 .parse()
                 .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid f64")),
-            oid::NUMERIC => {
-                let value: f64 = simdutf8::compat::from_utf8(bytes)
-                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?
-                    .parse()
-                    .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid f64"))?;
-                if value.is_infinite() && bytes.iter().any(u8::is_ascii_digit) {
-                    Err(ValueDecodeError::out_of_range::<Self>(
-                        oid,
-                        "NUMERIC value overflows f64",
-                    ))
-                } else {
-                    Ok(value)
-                }
-            }
+            oid::NUMERIC => numeric_text_to_float(bytes, "NUMERIC value overflows f64")
+                .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason)),
             _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
         }
     }
@@ -597,12 +567,7 @@ impl ToWireValue for f64 {
                 buf.extend_from_slice(&8_i32.to_be_bytes());
                 buf.extend_from_slice(&self.to_bits().to_be_bytes());
             }
-            oid::NUMERIC => match (self.is_nan(), self.is_infinite(), self.is_sign_negative()) {
-                (true, _, _) => encode_numeric_special(NUMERIC_NAN, buf),
-                (false, true, false) => encode_numeric_special(NUMERIC_PINF, buf),
-                (false, true, true) => encode_numeric_special(NUMERIC_NINF, buf),
-                (false, false, _) => encode_numeric_finite_float(*self, buf),
-            },
+            oid::NUMERIC => encode_numeric_float(*self, buf),
             _ => return Err(ValueEncodeError::type_mismatch::<Self>(target_oid)),
         }
         Ok(())

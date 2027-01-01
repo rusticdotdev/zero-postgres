@@ -2,70 +2,99 @@
 
 use rust_decimal::Decimal;
 
-use crate::error::{ValueDecodeError, ValueEncodeError};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::numeric_util::encode_numeric_unscaled;
+use super::numeric_util::{
+    NUMERIC_DIGIT_GROUP_BASE, classify_numeric_text, decode_value_if_numeric_oid,
+    encode_numeric_unscaled, parse_numeric_binary,
+};
 use super::{ConnContext, FromWireValue, ToWireValue};
 
-const NUMERIC_POS: u16 = 0x0000;
-const NUMERIC_NEG: u16 = 0x4000;
-const NUMERIC_NAN: u16 = 0xC000;
-const NUMERIC_PINF: u16 = 0xD000;
-const NUMERIC_NINF: u16 = 0xF000;
-const NBASE: i128 = 10000;
-const DEC_DIGITS: i32 = 4;
 const MAX_MANTISSA_DIGITS: usize = 29;
 
-fn decode_digit(oid: Oid, bytes: [u8; 2]) -> Result<i128, ValueDecodeError> {
-    let digit = i128::from(u16::from_be_bytes(bytes));
-    if digit >= NBASE {
-        return Err(ValueDecodeError::malformed::<Decimal>(
-            oid,
-            "invalid NUMERIC digit",
-        ));
+const PRECISION_LOSS: ConversionReason = ConversionReason::PrecisionLoss(
+    "NUMERIC value cannot be represented as Decimal without precision loss",
+);
+
+fn numeric_text_to_decimal(bytes: &[u8]) -> Result<Decimal, ConversionReason> {
+    let text = classify_numeric_text(bytes)?.finite_or_out_of_range()?;
+    Decimal::from_str_exact(text).map_err(|error| {
+        let integer_digits = text
+            .trim_start_matches('-')
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if error == rust_decimal::Error::Underflow || integer_digits >= MAX_MANTISSA_DIGITS {
+            PRECISION_LOSS
+        } else {
+            ConversionReason::Malformed("invalid decimal")
+        }
+    })
+}
+
+fn numeric_binary_to_decimal(bytes: &[u8]) -> Result<Decimal, ConversionReason> {
+    let finite = parse_numeric_binary(bytes)?.finite_or_out_of_range()?;
+
+    let display_scale = u32::from(finite.display_scale);
+    if display_scale > Decimal::MAX_SCALE {
+        return Err(PRECISION_LOSS);
     }
-    Ok(digit)
+    let mut leading_digit_groups = finite.decode_digit_groups();
+    let Some(last_digit_group) = leading_digit_groups.next_back() else {
+        return Ok(Decimal::new(0, display_scale));
+    };
+
+    let mut value: i128 = 0;
+    for digit_group in leading_digit_groups {
+        let digit_group = i128::from(digit_group?);
+        value = value
+            .checked_mul(i128::from(NUMERIC_DIGIT_GROUP_BASE))
+            .and_then(|value| value.checked_add(digit_group))
+            .ok_or(PRECISION_LOSS)?;
+    }
+
+    let exponent = finite.decimal_exponent_of_last_digit_group();
+    let mut scale = exponent.min(0).unsigned_abs();
+    let mut last_digit_group = i128::from(last_digit_group?);
+    let mut last_digit_group_base = i128::from(NUMERIC_DIGIT_GROUP_BASE);
+
+    let trailing_zeros = match scale.saturating_sub(display_scale) {
+        0 => 1,
+        1 => 10,
+        2 => 100,
+        _ => 1000,
+    };
+    if last_digit_group % trailing_zeros == 0 {
+        last_digit_group /= trailing_zeros;
+        last_digit_group_base /= trailing_zeros;
+        scale -= trailing_zeros.ilog10();
+    }
+
+    value = value
+        .checked_mul(last_digit_group_base)
+        .and_then(|value| value.checked_add(last_digit_group))
+        .ok_or(PRECISION_LOSS)?;
+
+    let omitted_zeros = exponent.max(0).unsigned_abs() + display_scale.saturating_sub(scale);
+    if omitted_zeros > 0 {
+        value = 10_i128
+            .checked_pow(omitted_zeros)
+            .and_then(|power| value.checked_mul(power))
+            .ok_or(PRECISION_LOSS)?;
+    }
+
+    if finite.negative {
+        value = -value;
+    }
+
+    Decimal::try_from_i128_with_scale(value, scale.max(display_scale))
+        .map_err(|_error| PRECISION_LOSS)
 }
 
 impl FromWireValue<'_> for Decimal {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
-        if oid != oid::NUMERIC {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
-        }
-        let s = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-
-        match s {
-            "NaN" => Err(ValueDecodeError::out_of_range::<Self>(
-                oid,
-                "NaN cannot be represented as Decimal",
-            )),
-            "Infinity" => Err(ValueDecodeError::out_of_range::<Self>(
-                oid,
-                "Infinity cannot be represented as Decimal",
-            )),
-            "-Infinity" => Err(ValueDecodeError::out_of_range::<Self>(
-                oid,
-                "-Infinity cannot be represented as Decimal",
-            )),
-            _ => Decimal::from_str_exact(s).map_err(|error| {
-                let integer_digits = s
-                    .trim_start_matches('-')
-                    .bytes()
-                    .take_while(u8::is_ascii_digit)
-                    .count();
-                if error == rust_decimal::Error::Underflow || integer_digits >= MAX_MANTISSA_DIGITS
-                {
-                    ValueDecodeError::precision_loss::<Self>(
-                        oid,
-                        "NUMERIC value cannot be represented as Decimal without precision loss",
-                    )
-                } else {
-                    ValueDecodeError::malformed::<Self>(oid, "invalid decimal")
-                }
-            }),
-        }
+        decode_value_if_numeric_oid(oid, bytes, numeric_text_to_decimal)
     }
 
     fn from_unescaped_text(
@@ -81,128 +110,7 @@ impl FromWireValue<'_> for Decimal {
         bytes: &[u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        if oid != oid::NUMERIC {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
-        }
-
-        let (header, digit_bytes) = bytes
-            .split_first_chunk::<8>()
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?;
-
-        let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
-        let weight = i16::from_be_bytes([header[2], header[3]]);
-        let sign = u16::from_be_bytes([header[4], header[5]]);
-        let dscale = u16::from_be_bytes([header[6], header[7]]);
-
-        let negative = match sign {
-            NUMERIC_POS => false,
-            NUMERIC_NEG => true,
-            NUMERIC_NAN => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "NaN cannot be represented as Decimal",
-                ));
-            }
-            NUMERIC_PINF => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "Infinity cannot be represented as Decimal",
-                ));
-            }
-            NUMERIC_NINF => {
-                return Err(ValueDecodeError::out_of_range::<Self>(
-                    oid,
-                    "-Infinity cannot be represented as Decimal",
-                ));
-            }
-            _ => {
-                return Err(ValueDecodeError::malformed::<Self>(
-                    oid,
-                    "invalid NUMERIC sign",
-                ));
-            }
-        };
-
-        let (digits, _) = digit_bytes
-            .get(..ndigits * 2)
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?
-            .as_chunks::<2>();
-
-        let display_scale = u32::from(dscale);
-        if display_scale > Decimal::MAX_SCALE {
-            return Err(ValueDecodeError::precision_loss::<Self>(
-                oid,
-                "NUMERIC value cannot be represented as Decimal without precision loss",
-            ));
-        }
-        let Some((last_digit, leading_digits)) = digits.split_last() else {
-            return Ok(Decimal::new(0, display_scale));
-        };
-
-        let mut value: i128 = 0;
-        for digit in leading_digits {
-            let digit = decode_digit(oid, *digit)?;
-            value = value
-                .checked_mul(NBASE)
-                .and_then(|value| value.checked_add(digit))
-                .ok_or_else(|| {
-                    ValueDecodeError::precision_loss::<Self>(
-                        oid,
-                        "NUMERIC value cannot be represented as Decimal without precision loss",
-                    )
-                })?;
-        }
-
-        let exponent = (i32::from(weight) - (ndigits as i32 - 1)) * DEC_DIGITS;
-        let mut scale = exponent.min(0).unsigned_abs();
-        let mut last_digit = decode_digit(oid, *last_digit)?;
-        let mut last_digit_base = NBASE;
-
-        let trailing_zeros = match scale.saturating_sub(display_scale) {
-            0 => 1,
-            1 => 10,
-            2 => 100,
-            _ => 1000,
-        };
-        if last_digit % trailing_zeros == 0 {
-            last_digit /= trailing_zeros;
-            last_digit_base /= trailing_zeros;
-            scale -= trailing_zeros.ilog10();
-        }
-
-        value = value
-            .checked_mul(last_digit_base)
-            .and_then(|value| value.checked_add(last_digit))
-            .ok_or_else(|| {
-                ValueDecodeError::precision_loss::<Self>(
-                    oid,
-                    "NUMERIC value cannot be represented as Decimal without precision loss",
-                )
-            })?;
-
-        let omitted_zeros = exponent.max(0).unsigned_abs() + display_scale.saturating_sub(scale);
-        if omitted_zeros > 0 {
-            value = 10_i128
-                .checked_pow(omitted_zeros)
-                .and_then(|power| value.checked_mul(power))
-                .ok_or_else(|| {
-                    ValueDecodeError::precision_loss::<Self>(
-                        oid,
-                        "NUMERIC value cannot be represented as Decimal without precision loss",
-                    )
-                })?;
-        }
-
-        if negative {
-            value = -value;
-        }
-
-        Decimal::try_from_i128_with_scale(value, scale.max(display_scale)).map_err(|_error| {
-            ValueDecodeError::precision_loss::<Self>(
-                oid,
-                "NUMERIC value cannot be represented as Decimal without precision loss",
-            )
-        })
+        decode_value_if_numeric_oid(oid, bytes, numeric_binary_to_decimal)
     }
 }
 
@@ -237,8 +145,9 @@ impl ToWireValue for Decimal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conversion::numeric_util::{encode_numeric_text, numeric_to_string};
-    use crate::error::ConversionReason;
+    use crate::conversion::numeric_util::{
+        NUMERIC_NEG, NUMERIC_POS, encode_numeric_text, numeric_to_string,
+    };
     use std::str::FromStr;
 
     const MAX_MANTISSA: i128 = Decimal::MAX.mantissa();

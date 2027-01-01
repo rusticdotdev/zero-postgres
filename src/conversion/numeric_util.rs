@@ -1,9 +1,11 @@
 use core::fmt::Write;
 use core::num::IntErrorKind;
+use core::str::FromStr;
 
 use arrayvec::ArrayString;
 
-use crate::error::ConversionReason;
+use crate::error::{ConversionReason, ValueDecodeError};
+use crate::protocol::types::{Oid, oid};
 
 // NUMERIC sign constants
 pub(super) const NUMERIC_POS: u16 = 0x0000;
@@ -19,6 +21,7 @@ const NUMERIC_VALUE_OVERFLOW: &str = "value overflows numeric format";
 
 const F64_MIDPOINT_MAX_SIGNIFICANT_DIGITS: usize = 768;
 const NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS: usize = 4;
+pub(super) const NUMERIC_DIGIT_GROUP_BASE: u16 = 10000;
 const NUMERIC_SCIENTIFIC_TEXT_DIGIT_GROUPS: usize =
     (F64_MIDPOINT_MAX_SIGNIFICANT_DIGITS + NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS - 1)
         .div_ceil(NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS);
@@ -29,6 +32,126 @@ const NUMERIC_SCIENTIFIC_TEXT_CAPACITY: usize = 1
     + 1
     + 1
     + 6;
+
+pub(super) enum NumericValue<T> {
+    Finite(T),
+    NaN,
+    PositiveInfinity,
+    NegativeInfinity,
+}
+
+impl<T> NumericValue<T> {
+    pub(super) fn finite_or_out_of_range(self) -> Result<T, ConversionReason> {
+        match self {
+            NumericValue::Finite(finite) => Ok(finite),
+            NumericValue::NaN => Err(ConversionReason::OutOfRange(
+                "NaN cannot be represented in the target type",
+            )),
+            NumericValue::PositiveInfinity => Err(ConversionReason::OutOfRange(
+                "Infinity cannot be represented in the target type",
+            )),
+            NumericValue::NegativeInfinity => Err(ConversionReason::OutOfRange(
+                "-Infinity cannot be represented in the target type",
+            )),
+        }
+    }
+}
+
+pub(super) struct FiniteNumericBinary<'a> {
+    pub(super) negative: bool,
+    weight: i16,
+    pub(super) display_scale: u16,
+    undecoded_digit_groups: &'a [[u8; 2]],
+}
+
+impl FiniteNumericBinary<'_> {
+    pub(super) fn decode_digit_groups(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Result<u16, ConversionReason>> + ExactSizeIterator {
+        self.undecoded_digit_groups
+            .iter()
+            .copied()
+            .map(decode_numeric_digit_group)
+    }
+
+    pub(super) fn decimal_exponent_of_last_digit_group(&self) -> i32 {
+        (i32::from(self.weight) + 1 - self.undecoded_digit_groups.len() as i32)
+            * NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS as i32
+    }
+}
+
+pub(super) fn decode_value_if_numeric_oid<T>(
+    oid: Oid,
+    bytes: &[u8],
+    decode_value: impl FnOnce(&[u8]) -> Result<T, ConversionReason>,
+) -> Result<T, ValueDecodeError> {
+    match oid {
+        oid::NUMERIC => {
+            decode_value(bytes).map_err(|reason| ValueDecodeError::new::<T>(oid, reason))
+        }
+        _ => Err(ValueDecodeError::type_mismatch::<T>(oid)),
+    }
+}
+
+pub(super) fn classify_numeric_text(bytes: &[u8]) -> Result<NumericValue<&str>, ConversionReason> {
+    let text = simdutf8::compat::from_utf8(bytes)
+        .map_err(|_error| ConversionReason::Malformed("invalid UTF-8"))?;
+    Ok(match text {
+        "NaN" => NumericValue::NaN,
+        "Infinity" => NumericValue::PositiveInfinity,
+        "-Infinity" => NumericValue::NegativeInfinity,
+        _ => NumericValue::Finite(text),
+    })
+}
+
+pub(super) fn parse_numeric_binary(
+    bytes: &[u8],
+) -> Result<NumericValue<FiniteNumericBinary<'_>>, ConversionReason> {
+    let invalid_length = || ConversionReason::Malformed("invalid NUMERIC length");
+    let (header, digit_bytes) = bytes.split_first_chunk::<8>().ok_or_else(invalid_length)?;
+
+    let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
+    let weight = i16::from_be_bytes([header[2], header[3]]);
+    let sign = u16::from_be_bytes([header[4], header[5]]);
+    let display_scale = u16::from_be_bytes([header[6], header[7]]);
+
+    match sign {
+        NUMERIC_POS | NUMERIC_NEG => {
+            let (undecoded_digit_groups, _) = digit_bytes
+                .get(..ndigits * 2)
+                .ok_or_else(invalid_length)?
+                .as_chunks::<2>();
+            Ok(NumericValue::Finite(FiniteNumericBinary {
+                negative: sign == NUMERIC_NEG,
+                weight,
+                display_scale,
+                undecoded_digit_groups,
+            }))
+        }
+        NUMERIC_NAN => Ok(NumericValue::NaN),
+        NUMERIC_PINF => Ok(NumericValue::PositiveInfinity),
+        NUMERIC_NINF => Ok(NumericValue::NegativeInfinity),
+        _ => Err(ConversionReason::Malformed("invalid NUMERIC sign")),
+    }
+}
+
+fn decode_numeric_digit_group(bytes: [u8; 2]) -> Result<u16, ConversionReason> {
+    match u16::from_be_bytes(bytes) {
+        digit_group @ 0..NUMERIC_DIGIT_GROUP_BASE => Ok(digit_group),
+        _ => Err(ConversionReason::Malformed("invalid NUMERIC digit")),
+    }
+}
+
+pub(super) fn split_digit_group_into_decimal_digits(
+    digit_group: u16,
+) -> [u8; NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS] {
+    [
+        (digit_group / 1000) as u8,
+        (digit_group / 100 % 10) as u8,
+        (digit_group / 10 % 10) as u8,
+        (digit_group % 10) as u8,
+    ]
+}
 
 /// Converts PostgreSQL NUMERIC binary encoding to String.
 ///
@@ -42,23 +165,16 @@ const NUMERIC_SCIENTIFIC_TEXT_CAPACITY: usize = 1
 /// - 2 bytes: dscale (display scale)
 /// - ndigits * 2 bytes: digits (each 0-9999 in base 10000)
 pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
-    let (header, digit_bytes) = bytes
-        .split_first_chunk::<8>()
-        .ok_or_else(|| ConversionReason::Malformed("invalid NUMERIC length"))?;
-
-    let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
-    let weight = i16::from_be_bytes([header[2], header[3]]) as i32;
-    let sign = u16::from_be_bytes([header[4], header[5]]);
-    let dscale = u16::from_be_bytes([header[6], header[7]]) as i32;
-
-    // Handle special values
-    match sign {
-        NUMERIC_NAN => return Ok("NaN".to_string()),
-        NUMERIC_PINF => return Ok("Infinity".to_string()),
-        NUMERIC_NINF => return Ok("-Infinity".to_string()),
-        NUMERIC_POS | NUMERIC_NEG => {}
-        _ => return Err(ConversionReason::Malformed("invalid NUMERIC sign")),
-    }
+    let finite = match parse_numeric_binary(bytes)? {
+        NumericValue::Finite(finite) => finite,
+        NumericValue::NaN => return Ok("NaN".to_string()),
+        NumericValue::PositiveInfinity => return Ok("Infinity".to_string()),
+        NumericValue::NegativeInfinity => return Ok("-Infinity".to_string()),
+    };
+    let digit_groups = finite.decode_digit_groups();
+    let ndigits = digit_groups.len();
+    let weight = i32::from(finite.weight);
+    let dscale = i32::from(finite.display_scale);
 
     // Zero case
     if ndigits == 0 {
@@ -74,24 +190,16 @@ pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
     }
 
     // Read base-10000 digits
-    let (digit_pairs, _) = digit_bytes
-        .get(..ndigits * 2)
-        .ok_or_else(|| ConversionReason::Malformed("truncated NUMERIC data"))?
-        .as_chunks::<2>();
     let mut digits = Vec::with_capacity(ndigits);
-    for pair in digit_pairs {
-        let digit = i16::from_be_bytes(*pair);
-        if !(0..=9999).contains(&digit) {
-            return Err(ConversionReason::Malformed("invalid NUMERIC digit"));
-        }
-        digits.push(digit);
+    for digit_group in digit_groups {
+        digits.push(digit_group?);
     }
 
     // Build the string representation
     let mut result = String::new();
 
     // Add sign
-    if sign == NUMERIC_NEG {
+    if finite.negative {
         result.push('-');
     }
 
@@ -180,13 +288,11 @@ pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
 }
 
 fn write_numeric_scientific_text(
-    negative: bool,
-    weight: i16,
-    digit_groups: &[[u8; 2]],
+    finite: &FiniteNumericBinary<'_>,
     text: &mut ArrayString<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>,
 ) -> Result<(), ConversionReason> {
-    let mut significant_groups = digit_groups;
-    let mut exponent = (i32::from(weight) + 1) * 4;
+    let mut significant_groups = finite.undecoded_digit_groups;
+    let mut exponent = (i32::from(finite.weight) + 1) * 4;
     while let Some(([0, 0], rest)) = significant_groups.split_first()
         && !rest.is_empty()
     {
@@ -199,16 +305,13 @@ fn write_numeric_scientific_text(
         .unwrap_or((significant_groups, &[]));
     let text_too_long = |_: core::fmt::Error| ConversionReason::Malformed("NUMERIC text too long");
 
-    text.write_str(if negative { "-0." } else { "0." })
+    text.write_str(if finite.negative { "-0." } else { "0." })
         .map_err(text_too_long)?;
 
-    for pair in groups_within_cap {
-        let group = i16::from_be_bytes(*pair);
-        if !(0..=9999).contains(&group) {
-            return Err(ConversionReason::Malformed("invalid NUMERIC digit"));
-        }
-        for divisor in [1000, 100, 10, 1] {
-            text.write_char(char::from(b'0' + (group / divisor % 10) as u8))
+    for &undecoded_digit_group in groups_within_cap {
+        let digit_group = decode_numeric_digit_group(undecoded_digit_group)?;
+        for decimal_digit in split_digit_group_into_decimal_digits(digit_group) {
+            text.write_char(char::from(b'0' + decimal_digit))
                 .map_err(text_too_long)?;
         }
     }
@@ -224,88 +327,63 @@ fn write_numeric_scientific_text(
     write!(text, "e{exponent:+07}").map_err(text_too_long)
 }
 
-/// Decode PostgreSQL NUMERIC binary format to f64.
-pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64, ConversionReason> {
-    let (header, digit_bytes) = bytes
-        .split_first_chunk::<8>()
-        .ok_or_else(|| ConversionReason::Malformed("NUMERIC too short"))?;
-
-    let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
-    let weight = i16::from_be_bytes([header[2], header[3]]);
-    let sign = u16::from_be_bytes([header[4], header[5]]);
-
-    // Handle special values
-    match sign {
-        NUMERIC_NAN => return Ok(f64::NAN),
-        NUMERIC_PINF => return Ok(f64::INFINITY),
-        NUMERIC_NINF => return Ok(f64::NEG_INFINITY),
-        NUMERIC_POS | NUMERIC_NEG => {}
-        _ => return Err(ConversionReason::Malformed("invalid NUMERIC sign")),
+pub(super) fn numeric_text_to_float<F>(
+    bytes: &[u8],
+    overflow_description: &'static str,
+) -> Result<F, ConversionReason>
+where
+    F: FromStr + Into<f64> + Copy,
+{
+    let value = simdutf8::compat::from_utf8(bytes)
+        .map_err(|_error| ConversionReason::Malformed("invalid UTF-8"))?
+        .parse::<F>()
+        .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
+    if value.into().is_infinite() && bytes.iter().any(u8::is_ascii_digit) {
+        return Err(ConversionReason::OutOfRange(overflow_description));
     }
+    Ok(value)
+}
+
+fn numeric_binary_to_float<F>(
+    bytes: &[u8],
+    overflow_description: &'static str,
+) -> Result<F, ConversionReason>
+where
+    F: FromStr + From<f32> + Into<f64> + Copy,
+{
+    let finite = match parse_numeric_binary(bytes)? {
+        NumericValue::Finite(finite) => finite,
+        NumericValue::NaN => return Ok(F::from(f32::NAN)),
+        NumericValue::PositiveInfinity => return Ok(F::from(f32::INFINITY)),
+        NumericValue::NegativeInfinity => return Ok(F::from(f32::NEG_INFINITY)),
+    };
 
     // Zero case
-    if ndigits == 0 {
-        return Ok(0.0);
+    if finite.undecoded_digit_groups.is_empty() {
+        return Ok(F::from(0.0));
     }
 
-    let (digit_groups, _) = digit_bytes
-        .get(..ndigits * 2)
-        .ok_or_else(|| ConversionReason::Malformed("truncated NUMERIC data"))?
-        .as_chunks::<2>();
-
     let mut text = ArrayString::<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>::new();
-    write_numeric_scientific_text(sign == NUMERIC_NEG, weight, digit_groups, &mut text)?;
+    write_numeric_scientific_text(&finite, &mut text)?;
     let value = text
-        .parse::<f64>()
+        .parse::<F>()
         .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
 
-    if value.is_infinite() {
-        return Err(ConversionReason::OutOfRange("NUMERIC value overflows f64"));
+    if value.into().is_infinite() {
+        return Err(ConversionReason::OutOfRange(overflow_description));
     }
 
     Ok(value)
 }
 
+/// Decode PostgreSQL NUMERIC binary format to f64.
+pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64, ConversionReason> {
+    numeric_binary_to_float(bytes, "NUMERIC value overflows f64")
+}
+
 /// Decode PostgreSQL NUMERIC binary format to f32.
 pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32, ConversionReason> {
-    let (header, digit_bytes) = bytes
-        .split_first_chunk::<8>()
-        .ok_or_else(|| ConversionReason::Malformed("NUMERIC too short"))?;
-
-    let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
-    let weight = i16::from_be_bytes([header[2], header[3]]);
-    let sign = u16::from_be_bytes([header[4], header[5]]);
-
-    // Handle special values
-    match sign {
-        NUMERIC_NAN => return Ok(f32::NAN),
-        NUMERIC_PINF => return Ok(f32::INFINITY),
-        NUMERIC_NINF => return Ok(f32::NEG_INFINITY),
-        NUMERIC_POS | NUMERIC_NEG => {}
-        _ => return Err(ConversionReason::Malformed("invalid NUMERIC sign")),
-    }
-
-    // Zero case
-    if ndigits == 0 {
-        return Ok(0.0);
-    }
-
-    let (digit_groups, _) = digit_bytes
-        .get(..ndigits * 2)
-        .ok_or_else(|| ConversionReason::Malformed("truncated NUMERIC data"))?
-        .as_chunks::<2>();
-
-    let mut text = ArrayString::<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>::new();
-    write_numeric_scientific_text(sign == NUMERIC_NEG, weight, digit_groups, &mut text)?;
-    let value = text
-        .parse::<f32>()
-        .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
-
-    if value.is_infinite() {
-        return Err(ConversionReason::OutOfRange("NUMERIC value overflows f32"));
-    }
-
-    Ok(value)
+    numeric_binary_to_float(bytes, "NUMERIC value overflows f32")
 }
 
 fn numeric_header(
@@ -588,7 +666,19 @@ fn ascii_digits_u64(value: u64, decimal_digits: &[u8]) -> u64 {
     })
 }
 
-pub(super) fn encode_numeric_finite_float(value: impl zmij::Float, buf: &mut Vec<u8>) {
+pub(super) fn encode_numeric_float<F>(value: F, buf: &mut Vec<u8>)
+where
+    F: zmij::Float + Into<f64> + Copy,
+{
+    match value.into() {
+        special if special.is_nan() => encode_numeric_special(NUMERIC_NAN, buf),
+        f64::INFINITY => encode_numeric_special(NUMERIC_PINF, buf),
+        f64::NEG_INFINITY => encode_numeric_special(NUMERIC_NINF, buf),
+        _ => encode_numeric_finite_float(value, buf),
+    }
+}
+
+fn encode_numeric_finite_float(value: impl zmij::Float, buf: &mut Vec<u8>) {
     let mut buffer = zmij::Buffer::new();
     let (negative, unsigned) = match buffer.format_finite(value).as_bytes() {
         [b'-', unsigned @ ..] => (true, unsigned),
@@ -1612,7 +1702,13 @@ mod tests {
 
         let mut text = ArrayString::<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>::new();
         let (digit_groups, _) = bytes[8..].as_chunks::<2>();
-        write_numeric_scientific_text(true, i16::MIN, digit_groups, &mut text).unwrap();
+        let finite = FiniteNumericBinary {
+            negative: true,
+            weight: i16::MIN,
+            display_scale: 0,
+            undecoded_digit_groups: digit_groups,
+        };
+        write_numeric_scientific_text(&finite, &mut text).unwrap();
         assert_eq!(text.len(), NUMERIC_SCIENTIFIC_TEXT_CAPACITY);
         assert_eq!(
             text.as_str(),

@@ -4,38 +4,32 @@ mod tests;
 
 use fraction::{BigUint, GenericFraction, Integer, One, Sign, Zero};
 
-use crate::error::{ValueDecodeError, ValueEncodeError};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
-use super::numeric_util::{encode_numeric_decimal_digits, encode_numeric_special};
+use super::numeric_util::{
+    NUMERIC_DIGIT_GROUP_BASE, NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, NumericValue,
+    classify_numeric_text, decode_value_if_numeric_oid, encode_numeric_decimal_digits,
+    encode_numeric_special, parse_numeric_binary,
+};
 use super::{ConnContext, FromWireValue, ToWireValue};
-
-const NUMERIC_POS: u16 = 0x0000;
-const NUMERIC_NEG: u16 = 0x4000;
-const NUMERIC_NAN: u16 = 0xC000;
-const NUMERIC_PINF: u16 = 0xD000;
-const NUMERIC_NINF: u16 = 0xF000;
-const NBASE: u16 = 10000;
-const DEC_DIGITS: i32 = 4;
 
 fn power_of_ten(exponent: u32) -> BigUint {
     BigUint::from(10_u8).pow(exponent)
 }
 
 fn reduced_fraction<T>(
-    oid: Oid,
     sign: Sign,
     numerator: BigUint,
     denominator: BigUint,
-) -> Result<GenericFraction<T>, ValueDecodeError>
+) -> Result<GenericFraction<T>, ConversionReason>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
     let divisor = numerator.gcd(&denominator);
     let narrowed = |value: BigUint| {
         T::try_from(value / &divisor).map_err(|_error| {
-            ValueDecodeError::out_of_range::<GenericFraction<T>>(
-                oid,
+            ConversionReason::OutOfRange(
                 "NUMERIC value does not fit in the integer type of the fraction",
             )
         })
@@ -47,40 +41,70 @@ where
     ))
 }
 
+fn numeric_text_to_fraction<T>(bytes: &[u8]) -> Result<GenericFraction<T>, ConversionReason>
+where
+    T: Clone + Integer + TryFrom<BigUint>,
+{
+    let text = match classify_numeric_text(bytes)? {
+        NumericValue::Finite(text) => text,
+        NumericValue::NaN => return Ok(GenericFraction::NaN),
+        NumericValue::PositiveInfinity => return Ok(GenericFraction::Infinity(Sign::Plus)),
+        NumericValue::NegativeInfinity => return Ok(GenericFraction::Infinity(Sign::Minus)),
+    };
+
+    let (sign, magnitude) = match text.strip_prefix('-') {
+        Some(magnitude) => (Sign::Minus, magnitude),
+        None => (Sign::Plus, text),
+    };
+    let (integer_digits, fraction_digits) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    let digits = [integer_digits, fraction_digits].concat();
+    let invalid = || ConversionReason::Malformed("invalid NUMERIC text");
+
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let numerator = BigUint::parse_bytes(digits.as_bytes(), 10).ok_or_else(invalid)?;
+    let scale = u32::try_from(fraction_digits.len()).map_err(|_error| invalid())?;
+
+    reduced_fraction(sign, numerator, power_of_ten(scale))
+}
+
+fn numeric_binary_to_fraction<T>(bytes: &[u8]) -> Result<GenericFraction<T>, ConversionReason>
+where
+    T: Clone + Integer + TryFrom<BigUint>,
+{
+    let finite = match parse_numeric_binary(bytes)? {
+        NumericValue::Finite(finite) => finite,
+        NumericValue::NaN => return Ok(GenericFraction::NaN),
+        NumericValue::PositiveInfinity => return Ok(GenericFraction::Infinity(Sign::Plus)),
+        NumericValue::NegativeInfinity => return Ok(GenericFraction::Infinity(Sign::Minus)),
+    };
+
+    let mut numerator = BigUint::zero();
+    for digit_group in finite.decode_digit_groups() {
+        numerator = numerator * NUMERIC_DIGIT_GROUP_BASE + digit_group?;
+    }
+
+    let sign = if finite.negative {
+        Sign::Minus
+    } else {
+        Sign::Plus
+    };
+    let exponent = finite.decimal_exponent_of_last_digit_group();
+    let power = power_of_ten(exponent.unsigned_abs());
+    if exponent >= 0 {
+        reduced_fraction(sign, numerator * power, BigUint::one())
+    } else {
+        reduced_fraction(sign, numerator, power)
+    }
+}
+
 impl<T> FromWireValue<'_> for GenericFraction<T>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
-        if oid != oid::NUMERIC {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
-        }
-        let text = simdutf8::compat::from_utf8(bytes)
-            .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))?;
-
-        match text {
-            "NaN" => return Ok(GenericFraction::NaN),
-            "Infinity" => return Ok(GenericFraction::Infinity(Sign::Plus)),
-            "-Infinity" => return Ok(GenericFraction::Infinity(Sign::Minus)),
-            _ => {}
-        }
-
-        let (sign, magnitude) = match text.strip_prefix('-') {
-            Some(magnitude) => (Sign::Minus, magnitude),
-            None => (Sign::Plus, text),
-        };
-        let (integer_digits, fraction_digits) =
-            magnitude.split_once('.').unwrap_or((magnitude, ""));
-        let digits = [integer_digits, fraction_digits].concat();
-        let invalid = || ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC text");
-
-        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(invalid());
-        }
-        let numerator = BigUint::parse_bytes(digits.as_bytes(), 10).ok_or_else(invalid)?;
-        let scale = u32::try_from(fraction_digits.len()).map_err(|_error| invalid())?;
-
-        reduced_fraction(oid, sign, numerator, power_of_ten(scale))
+        decode_value_if_numeric_oid(oid, bytes, numeric_text_to_fraction)
     }
 
     fn from_unescaped_text(
@@ -96,56 +120,7 @@ where
         bytes: &[u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        if oid != oid::NUMERIC {
-            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
-        }
-
-        let (header, digit_bytes) = bytes
-            .split_first_chunk::<8>()
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?;
-
-        let ndigits = u16::from_be_bytes([header[0], header[1]]) as usize;
-        let weight = i16::from_be_bytes([header[2], header[3]]);
-        let sign = u16::from_be_bytes([header[4], header[5]]);
-
-        let sign = match sign {
-            NUMERIC_POS => Sign::Plus,
-            NUMERIC_NEG => Sign::Minus,
-            NUMERIC_NAN => return Ok(GenericFraction::NaN),
-            NUMERIC_PINF => return Ok(GenericFraction::Infinity(Sign::Plus)),
-            NUMERIC_NINF => return Ok(GenericFraction::Infinity(Sign::Minus)),
-            _ => {
-                return Err(ValueDecodeError::malformed::<Self>(
-                    oid,
-                    "invalid NUMERIC sign",
-                ));
-            }
-        };
-
-        let (digits, _) = digit_bytes
-            .get(..ndigits * 2)
-            .ok_or_else(|| ValueDecodeError::malformed::<Self>(oid, "invalid NUMERIC length"))?
-            .as_chunks::<2>();
-
-        let mut numerator = BigUint::zero();
-        for digit in digits {
-            let digit = u16::from_be_bytes(*digit);
-            if digit >= NBASE {
-                return Err(ValueDecodeError::malformed::<Self>(
-                    oid,
-                    "invalid NUMERIC digit",
-                ));
-            }
-            numerator = numerator * NBASE + digit;
-        }
-
-        let exponent = (i32::from(weight) - (ndigits as i32 - 1)) * DEC_DIGITS;
-        let power = power_of_ten(exponent.unsigned_abs());
-        if exponent >= 0 {
-            reduced_fraction(oid, sign, numerator * power, BigUint::one())
-        } else {
-            reduced_fraction(oid, sign, numerator, power)
-        }
+        decode_value_if_numeric_oid(oid, bytes, numeric_binary_to_fraction)
     }
 }
 

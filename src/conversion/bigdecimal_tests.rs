@@ -1,8 +1,10 @@
 use super::*;
-use crate::conversion::numeric_util::{encode_numeric_text, numeric_to_string};
-use crate::error::ConversionReason;
+use crate::conversion::numeric_util::{
+    NUMERIC_NAN, NUMERIC_NEG, NUMERIC_NINF, NUMERIC_PINF, NUMERIC_POS, encode_numeric_text,
+    numeric_to_string,
+};
 
-const INTEGER_DIGITS_MAX: i64 = (i16::MAX as i64 + 1) * DEC_DIGITS;
+const INTEGER_DIGITS_MAX: i64 = (i16::MAX as i64 + 1) * 4;
 const DSCALE_MAX: i64 = 0x3FFF;
 
 fn numeric(weight: i16, sign: u16, dscale: u16, digits: &[u16]) -> Vec<u8> {

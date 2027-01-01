@@ -1,10 +1,11 @@
 use super::*;
-use crate::conversion::numeric_util::{encode_numeric_text, numeric_to_string};
-use crate::error::ConversionReason;
+use crate::conversion::numeric_util::{
+    NUMERIC_NEG, NUMERIC_POS, encode_numeric_text, numeric_to_string,
+};
 
 use fraction::{BigFraction, DynaFraction, Fraction};
 
-const INTEGER_DIGITS_MAX: u32 = (i16::MAX as u32 + 1) * DEC_DIGITS as u32;
+const INTEGER_DIGITS_MAX: u32 = (i16::MAX as u32 + 1) * 4;
 const DSCALE_MAX: u32 = 0x3FFF;
 
 const HUGE: &str = "123456789012345678901234567890123456789012345678901234567890";
