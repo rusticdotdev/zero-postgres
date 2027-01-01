@@ -432,8 +432,6 @@ impl Conn {
     ///     Ok::<_, Error>(())
     /// }).await?;
     /// ```
-    ///
-    /// The closure can return an error to stop iteration early.
     pub async fn query_foreach<T, F, E>(&mut self, sql: &str, f: F) -> std::result::Result<(), E>
     where
         T: for<'a> crate::conversion::FromRow<'a>,
@@ -671,8 +669,6 @@ impl Conn {
     ///     Ok::<_, Error>(())
     /// }).await?;
     /// ```
-    ///
-    /// The closure can return an error to stop iteration early.
     pub async fn exec_foreach<T, S, P, F, E>(
         &mut self,
         statement: S,
@@ -956,7 +952,7 @@ impl Conn {
 
     /// Execute a closure within a transaction.
     ///
-    /// See [`sync::Conn::transaction()`](crate::sync::Conn::transaction).
+    /// See [Transaction](https://rusticdotdev.github.io/zero-postgres/tx.html).
     pub async fn transaction<F, R, E>(&mut self, f: F) -> std::result::Result<R, E>
     where
         F: AsyncFnOnce(&mut Conn, super::transaction::Transaction<'_>) -> std::result::Result<R, E>,

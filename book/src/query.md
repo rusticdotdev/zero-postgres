@@ -173,7 +173,7 @@ struct User {
 }
 
 // Returns Error if query because `email` column is unknown
-let user: Option<User> = conn.exec_first("SELECT id, name, email FROM users");
+let user: Option<User> = conn.exec_first("SELECT id, name, email FROM users", ())?;
 ```
 
 ### Manual Construction with `exec_foreach`

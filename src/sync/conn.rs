@@ -452,7 +452,7 @@ impl Conn {
     /// # Example
     ///
     /// ```ignore
-    /// let rows: Vec<(i32, String)> = conn.query_typed("SELECT id, name FROM users")?;
+    /// let rows: Vec<(i32, String)> = conn.query_collect("SELECT id, name FROM users")?;
     /// for (id, name) in rows {
     ///     println!("{}: {}", id, name);
     /// }
@@ -486,8 +486,6 @@ impl Conn {
     ///     Ok::<_, Error>(())
     /// })?;
     /// ```
-    ///
-    /// The closure can return an error to stop iteration early.
     pub fn query_foreach<T, F, E>(&mut self, sql: &str, f: F) -> std::result::Result<(), E>
     where
         T: for<'a> crate::conversion::FromRow<'a>,
@@ -739,8 +737,6 @@ impl Conn {
     ///     Ok::<_, Error>(())
     /// })?;
     /// ```
-    ///
-    /// The closure can return an error to stop iteration early.
     pub fn exec_foreach<T, S, P, F, E>(
         &mut self,
         statement: S,
@@ -776,7 +772,8 @@ impl Conn {
     /// # Example
     ///
     /// ```ignore
-    /// use zero_postgres::conversion::ref_row::{RefFromRow, LengthPrefixed, I64BE, I32BE};
+    /// use zero_postgres::conversion::ref_row::{LengthPrefixed, I64BE, I32BE};
+    /// use zero_postgres::r#macro::RefFromRow;
     /// use zerocopy::{FromBytes, Immutable, KnownLayout};
     ///
     /// #[derive(FromBytes, KnownLayout, Immutable, RefFromRow)]
@@ -925,52 +922,7 @@ impl Conn {
         self.drive(&mut state_machine)
     }
 
-    /// Transactions ensure a group of operations either all succeed (commit) or all fail (rollback).
-    ///
-    /// # Implicit Commit/Rollback
-    ///
-    /// ```
-    /// use zero_postgres::Error;
-    /// use zero_postgres::sync::Conn;
-    ///
-    /// # fn example(conn: &mut Conn) -> zero_postgres::Result<()> {
-    /// conn.transaction(|conn, _tx| {
-    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",))?;
-    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Bob",))?;
-    ///     Ok::<_, Error>(())
-    /// })?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// If the closure returns `Ok`, the transaction is automatically committed.\
-    /// If the closure returns `Err`, the transaction is automatically rolled back.
-    ///
-    /// # Nested Transactions
-    ///
-    /// Nested transactions are not supported. Calling `transaction` while already in a transaction returns `Error::InvalidUsage`.
-    ///
-    /// # Async Transactions
-    ///
-    /// For async connections, use async closures:
-    ///
-    /// ```ignore
-    /// use zero_postgres::tokio::Conn;
-    ///
-    /// conn.transaction(async |conn, _tx| {
-    ///     conn.exec_drop("INSERT INTO users (name) VALUES ($1)", ("Alice",)).await?;
-    ///     Ok::<_, Error>(())
-    /// }).await?;
-    /// ```
-    ///
-    /// # Return Value
-    ///
-    /// | Case | `transaction` returns |
-    /// |---|---|
-    /// | The closure returns `Ok(r)` and the implicit `COMMIT` succeeds | `Ok(r)` |
-    /// | The closure returns `Ok(r)` and the implicit `COMMIT` fails | The `Err` from the implicit `COMMIT` |
-    /// | The closure returns `Err(e)` | `Err(e)` |
-    /// | The closure ignores the error of a failed query and returns `Ok(r)` | `Error::InvalidUsage`, after rolling the transaction back |
+    /// See [Transaction](https://rusticdotdev.github.io/zero-postgres/tx.html).
     pub fn transaction<F, R, E>(&mut self, f: F) -> std::result::Result<R, E>
     where
         F: FnOnce(&mut Conn, super::transaction::Transaction<'_>) -> std::result::Result<R, E>,

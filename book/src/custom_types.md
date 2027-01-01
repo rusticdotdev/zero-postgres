@@ -143,6 +143,9 @@ enum Mood {
     Happy,
 }
 
+let registry = Arc::new(conn.load_types(&["mood"])?);
+conn.set_type_registry(registry);
+
 let stmt = conn.prepare("SELECT $1::mood")?;
 
 let row: Option<(String,)> = conn.exec_first(&stmt, ("happy",))?;

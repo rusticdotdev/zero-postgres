@@ -228,7 +228,8 @@ pub fn derive_from_row(input: TokenStream) -> TokenStream {
 /// # Example
 ///
 /// ```ignore
-/// use zero_postgres::conversion::ref_row::{RefFromRow, LengthPrefixed, I64BE, I32BE};
+/// use zero_postgres::conversion::ref_row::{LengthPrefixed, I64BE, I32BE};
+/// use zero_postgres::r#macro::RefFromRow;
 /// use zerocopy::{FromBytes, Immutable, KnownLayout};
 ///
 /// #[derive(FromBytes, KnownLayout, Immutable, RefFromRow)]

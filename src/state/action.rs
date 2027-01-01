@@ -10,8 +10,8 @@ use crate::protocol::types::TransactionStatus;
 pub enum Action {
     ReadMessage,
 
-    /// A server error occurred, but the connection is clean (ReadyForQuery received).
-    /// The driver should return this error to the caller.
+    /// A server error that leaves the connection usable.
+    /// The driver keeps running the state machine.
     NonFatalError(Error),
 
     ReadyForQuery(TransactionStatus),
