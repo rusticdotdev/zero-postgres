@@ -168,13 +168,13 @@ pub struct Opts {
     ///     .with_no_client_auth();
     ///
     /// let mut opts = zero_postgres::Opts::default();
+    /// opts.tls_mode = zero_postgres::TlsMode::Pki;
     /// opts.tls_config = Some(Arc::new(config));
     /// # Ok(())
     /// # }
     /// ```
     ///
-    /// `None` uses the platform certificate verifier, built once and shared by
-    /// all connections.
+    /// `None` uses the default config for the current `TlsMode`.
     ///
     /// Default: `None`
     #[cfg(any(feature = "sync-tls", feature = "tokio-tls", feature = "compio-tls"))]
