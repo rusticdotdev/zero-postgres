@@ -1,4 +1,5 @@
 use super::*;
+use crate::conversion::numeric_util::tests::numeric_texts_up_to_40_integer_and_40_fraction_digits;
 use crate::conversion::numeric_util::{
     NUMERIC_NEG, NUMERIC_POS, encode_numeric_text, numeric_to_string,
 };
@@ -454,7 +455,7 @@ fn binary_decode_large_weight() {
             &ConnContext::default(),
         )
         .unwrap(),
-        BigFraction::new_neg(power_of_ten(4000), BigUint::from(1_u8))
+        BigFraction::new_neg(BigUint::from(10_u8).pow(4000), BigUint::from(1_u8))
     );
     assert_eq!(
         BigFraction::from_binary(
@@ -463,7 +464,7 @@ fn binary_decode_large_weight() {
             &ConnContext::default(),
         )
         .unwrap(),
-        BigFraction::new(BigUint::from(1_u8), power_of_ten(4000))
+        BigFraction::new(BigUint::from(1_u8), BigUint::from(10_u8).pow(4000))
     );
 }
 
@@ -743,4 +744,29 @@ fn encode_exact_bytes_and_appends() {
         expected.extend_from_slice(&value);
     }
     assert_eq!(buf, expected);
+}
+
+#[test]
+fn decode_is_reduced_at_every_length() {
+    for text in numeric_texts_up_to_40_integer_and_40_fraction_digits() {
+        let mut binary = Vec::new();
+        encode_numeric_text(text.as_bytes(), &mut binary, None).unwrap();
+        let scale = text
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len()) as u32;
+        let integer = text.replace(['-', '.'], "").parse::<BigUint>().unwrap();
+        let expected = match text.starts_with('-') {
+            true => BigFraction::new_neg(integer, BigUint::from(10_u8).pow(scale)),
+            false => BigFraction::new(integer, BigUint::from(10_u8).pow(scale)),
+        };
+        for decoded in [
+            BigFraction::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()),
+            BigFraction::from_binary(oid::NUMERIC, &binary[4..], &ConnContext::default()),
+        ] {
+            let decoded = decoded.unwrap();
+            assert_eq!(decoded.numer(), expected.numer(), "{text}");
+            assert_eq!(decoded.denom(), expected.denom(), "{text}");
+            assert_eq!(decoded.sign(), expected.sign(), "{text}");
+        }
+    }
 }

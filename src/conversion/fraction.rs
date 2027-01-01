@@ -8,27 +8,48 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::{
-    NUMERIC_DIGIT_GROUP_BASE, NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, NumericValue,
-    classify_numeric_text, decode_value_if_numeric_oid, encode_numeric_decimal_digits,
-    encode_numeric_special, parse_numeric_binary,
+    NUMERIC_NAN, NUMERIC_NINF, NUMERIC_PINF, NumericValue, classify_numeric_text,
+    decode_value_if_numeric_oid, encode_numeric_decimal_digits, encode_numeric_special,
+    parse_numeric_binary,
 };
 use super::{ConnContext, FromWireValue, ToWireValue};
 
-fn power_of_ten(exponent: u32) -> BigUint {
-    BigUint::from(10_u8).pow(exponent)
+// Optimization: divide by a large power of 5 first, so that a long number needs fewer divisions.
+fn divide_out_factors_of_five(mut value: BigUint, max_factors: u64) -> (BigUint, u64) {
+    let mut factors = 0;
+    for factors_per_division in [27, 1] {
+        let divisor = 5_u64.pow(factors_per_division);
+        let factors_per_division = u64::from(factors_per_division);
+        while factors_per_division <= max_factors - factors && (&value % divisor).is_zero() {
+            value /= divisor;
+            factors += factors_per_division;
+        }
+    }
+    (value, factors)
 }
 
-fn reduced_fraction<T>(
+// Optimization: cancel out the prime factors 2 and 5 from the numerator and denominator before
+// passing them to `fraction` crate types.
+fn reduced_fraction_from_integer_and_scale<T>(
     sign: Sign,
-    numerator: BigUint,
-    denominator: BigUint,
+    integer: BigUint,
+    scale: u32,
 ) -> Result<GenericFraction<T>, ConversionReason>
 where
     T: Clone + Integer + TryFrom<BigUint>,
 {
-    let divisor = numerator.gcd(&denominator);
+    let (numerator, denominator) = match integer.trailing_zeros() {
+        None => (integer, BigUint::one()),
+        Some(_) if scale == 0 => (integer, BigUint::one()),
+        Some(trailing_zero_bits) => {
+            let twos = trailing_zero_bits.min(u64::from(scale)) as u32;
+            let (numerator, fives) = divide_out_factors_of_five(integer >> twos, scale.into());
+            let denominator = BigUint::from(5_u8).pow(scale - fives as u32) << (scale - twos);
+            (numerator, denominator)
+        }
+    };
     let narrowed = |value: BigUint| {
-        T::try_from(value / &divisor).map_err(|_error| {
+        T::try_from(value).map_err(|_error| {
             ConversionReason::OutOfRange(
                 "NUMERIC value does not fit in the integer type of the fraction",
             )
@@ -66,9 +87,10 @@ where
     let numerator = BigUint::parse_bytes(digits.as_bytes(), 10).ok_or_else(invalid)?;
     let scale = u32::try_from(fraction_digits.len()).map_err(|_error| invalid())?;
 
-    reduced_fraction(sign, numerator, power_of_ten(scale))
+    reduced_fraction_from_integer_and_scale(sign, numerator, scale)
 }
 
+// Optimization: compute a short number in `u128` instead of a buffer of digits.
 fn numeric_binary_to_fraction<T>(bytes: &[u8]) -> Result<GenericFraction<T>, ConversionReason>
 where
     T: Clone + Integer + TryFrom<BigUint>,
@@ -80,22 +102,25 @@ where
         NumericValue::NegativeInfinity => return Ok(GenericFraction::Infinity(Sign::Minus)),
     };
 
-    let mut numerator = BigUint::zero();
-    for digit_group in finite.decode_digit_groups() {
-        numerator = numerator * NUMERIC_DIGIT_GROUP_BASE + digit_group?;
-    }
-
     let sign = if finite.negative {
         Sign::Minus
     } else {
         Sign::Plus
     };
-    let exponent = finite.decimal_exponent_of_last_digit_group();
-    let power = power_of_ten(exponent.unsigned_abs());
-    if exponent >= 0 {
-        reduced_fraction(sign, numerator * power, BigUint::one())
-    } else {
-        reduced_fraction(sign, numerator, power)
+    let (integer, scale) = match finite.to_u128_integer_and_scale(0)? {
+        Some((integer, scale)) => (BigUint::from(integer), scale),
+        None => (
+            BigUint::from_radix_be(&finite.to_decimal_digits()?, 10)
+                .ok_or(ConversionReason::Malformed("invalid NUMERIC digits"))?,
+            -finite.decimal_exponent_of_last_digit_group(),
+        ),
+    };
+    match u32::try_from(scale) {
+        Ok(scale) => reduced_fraction_from_integer_and_scale(sign, integer, scale),
+        Err(_) => {
+            let omitted_zeros = BigUint::from(10_u8).pow(scale.unsigned_abs());
+            reduced_fraction_from_integer_and_scale(sign, integer * omitted_zeros, 0)
+        }
     }
 }
 
@@ -151,17 +176,7 @@ where
                 let denominator: BigUint = ratio.denom().clone().into();
 
                 let twos = denominator.trailing_zeros().unwrap_or(0);
-                let mut odd_factor = denominator >> twos;
-                let mut fives = 0_u64;
-                let five = BigUint::from(5_u8);
-                loop {
-                    let (quotient, remainder) = odd_factor.div_rem(&five);
-                    if !remainder.is_zero() {
-                        break;
-                    }
-                    odd_factor = quotient;
-                    fives += 1;
-                }
+                let (odd_factor, fives) = divide_out_factors_of_five(denominator >> twos, u64::MAX);
                 if !odd_factor.is_one() {
                     return Err(ValueEncodeError::precision_loss::<Self>(
                         target_oid,
@@ -178,7 +193,7 @@ where
                 };
                 let unscaled = numerator
                     * BigUint::from(2_u8).pow(u32::try_from(scale - twos).map_err(too_large)?)
-                    * five.pow(u32::try_from(scale - fives).map_err(too_large)?);
+                    * BigUint::from(5_u8).pow(u32::try_from(scale - fives).map_err(too_large)?);
                 let scale = i64::try_from(scale).map_err(too_large)?;
 
                 let decimal_digits = unscaled.to_radix_le(10);

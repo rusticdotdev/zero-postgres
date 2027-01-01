@@ -1,4 +1,5 @@
 use super::*;
+use crate::conversion::numeric_util::tests::numeric_texts_up_to_40_integer_and_40_fraction_digits;
 use crate::conversion::numeric_util::{
     NUMERIC_NAN, NUMERIC_NEG, NUMERIC_NINF, NUMERIC_PINF, NUMERIC_POS, encode_numeric_text,
     numeric_to_string,
@@ -567,4 +568,22 @@ fn encode_overflow_leaves_buffer_untouched() {
         encoded(&BigDecimal::new(BigInt::from(0), -INTEGER_DIGITS_MAX)),
         numeric(0, NUMERIC_POS, 0, &[])
     );
+}
+
+#[test]
+fn binary_decode_and_encode_match_text_at_every_length() {
+    for text in numeric_texts_up_to_40_integer_and_40_fraction_digits() {
+        let mut binary = Vec::new();
+        encode_numeric_text(text.as_bytes(), &mut binary, None).unwrap();
+        let from_text =
+            BigDecimal::from_text(oid::NUMERIC, text.as_bytes(), &ConnContext::default()).unwrap();
+        let from_binary =
+            BigDecimal::from_binary(oid::NUMERIC, &binary[4..], &ConnContext::default()).unwrap();
+        assert_eq!(
+            unscaled_and_scale(&from_binary),
+            unscaled_and_scale(&from_text),
+            "{text}"
+        );
+        assert_eq!(encoded(&from_text), binary[4..], "{text}");
+    }
 }

@@ -6,8 +6,8 @@ use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 
 use super::numeric_util::{
-    NUMERIC_DIGIT_GROUP_BASE, classify_numeric_text, decode_value_if_numeric_oid,
-    encode_numeric_unscaled, parse_numeric_binary,
+    classify_numeric_text, decode_value_if_numeric_oid, encode_numeric_unscaled,
+    parse_numeric_binary,
 };
 use super::{ConnContext, FromWireValue, ToWireValue};
 
@@ -17,6 +17,7 @@ const PRECISION_LOSS: ConversionReason = ConversionReason::PrecisionLoss(
     "NUMERIC value cannot be represented as Decimal without precision loss",
 );
 
+#[inline]
 fn numeric_text_to_decimal(bytes: &[u8]) -> Result<Decimal, ConversionReason> {
     let text = classify_numeric_text(bytes)?.finite_or_out_of_range()?;
     Decimal::from_str_exact(text).map_err(|error| {
@@ -33,63 +34,23 @@ fn numeric_text_to_decimal(bytes: &[u8]) -> Result<Decimal, ConversionReason> {
     })
 }
 
+// Optimization: reject a number too long for `Decimal` before computing it.
+#[inline]
 fn numeric_binary_to_decimal(bytes: &[u8]) -> Result<Decimal, ConversionReason> {
     let finite = parse_numeric_binary(bytes)?.finite_or_out_of_range()?;
 
-    let display_scale = u32::from(finite.display_scale);
-    if display_scale > Decimal::MAX_SCALE {
-        return Err(PRECISION_LOSS);
+    match finite.to_u128_integer_padded_to_display_scale()? {
+        Some((integer, scale @ 0..=Decimal::MAX_SCALE)) if integer >> 96 == 0 => {
+            Ok(Decimal::from_parts(
+                integer as u32,
+                (integer >> 32) as u32,
+                (integer >> 64) as u32,
+                finite.negative,
+                scale,
+            ))
+        }
+        _ => Err(PRECISION_LOSS),
     }
-    let mut leading_digit_groups = finite.decode_digit_groups();
-    let Some(last_digit_group) = leading_digit_groups.next_back() else {
-        return Ok(Decimal::new(0, display_scale));
-    };
-
-    let mut value: i128 = 0;
-    for digit_group in leading_digit_groups {
-        let digit_group = i128::from(digit_group?);
-        value = value
-            .checked_mul(i128::from(NUMERIC_DIGIT_GROUP_BASE))
-            .and_then(|value| value.checked_add(digit_group))
-            .ok_or(PRECISION_LOSS)?;
-    }
-
-    let exponent = finite.decimal_exponent_of_last_digit_group();
-    let mut scale = exponent.min(0).unsigned_abs();
-    let mut last_digit_group = i128::from(last_digit_group?);
-    let mut last_digit_group_base = i128::from(NUMERIC_DIGIT_GROUP_BASE);
-
-    let trailing_zeros = match scale.saturating_sub(display_scale) {
-        0 => 1,
-        1 => 10,
-        2 => 100,
-        _ => 1000,
-    };
-    if last_digit_group % trailing_zeros == 0 {
-        last_digit_group /= trailing_zeros;
-        last_digit_group_base /= trailing_zeros;
-        scale -= trailing_zeros.ilog10();
-    }
-
-    value = value
-        .checked_mul(last_digit_group_base)
-        .and_then(|value| value.checked_add(last_digit_group))
-        .ok_or(PRECISION_LOSS)?;
-
-    let omitted_zeros = exponent.max(0).unsigned_abs() + display_scale.saturating_sub(scale);
-    if omitted_zeros > 0 {
-        value = 10_i128
-            .checked_pow(omitted_zeros)
-            .and_then(|power| value.checked_mul(power))
-            .ok_or(PRECISION_LOSS)?;
-    }
-
-    if finite.negative {
-        value = -value;
-    }
-
-    Decimal::try_from_i128_with_scale(value, scale.max(display_scale))
-        .map_err(|_error| PRECISION_LOSS)
 }
 
 impl FromWireValue<'_> for Decimal {

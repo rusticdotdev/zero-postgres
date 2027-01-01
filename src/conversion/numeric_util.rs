@@ -14,14 +14,14 @@ pub(super) const NUMERIC_NAN: u16 = 0xC000;
 pub(super) const NUMERIC_PINF: u16 = 0xD000;
 pub(super) const NUMERIC_NINF: u16 = 0xF000;
 
-const NUMERIC_DSCALE_MAX: u16 = 0x3FFF;
+pub(super) const NUMERIC_DSCALE_MAX: u16 = 0x3FFF;
 const NUMERIC_HEADER_SIZE: usize = 12;
 const NUMERIC_INVALID_SYNTAX: &str = "invalid input syntax for type numeric";
 const NUMERIC_VALUE_OVERFLOW: &str = "value overflows numeric format";
 
 const F64_MIDPOINT_MAX_SIGNIFICANT_DIGITS: usize = 768;
 const NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS: usize = 4;
-pub(super) const NUMERIC_DIGIT_GROUP_BASE: u16 = 10000;
+const NUMERIC_DIGIT_GROUP_BASE: u16 = 10000;
 const NUMERIC_SCIENTIFIC_TEXT_DIGIT_GROUPS: usize =
     (F64_MIDPOINT_MAX_SIGNIFICANT_DIGITS + NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS - 1)
         .div_ceil(NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS);
@@ -32,6 +32,21 @@ const NUMERIC_SCIENTIFIC_TEXT_CAPACITY: usize = 1
     + 1
     + 1
     + 6;
+
+const POWERS_OF_TEN_U128: [u128; 39] = {
+    let mut powers = [1; 39];
+    let mut exponent = 1;
+    while exponent < powers.len() {
+        powers[exponent] = powers[exponent - 1] * 10;
+        exponent += 1;
+    }
+    powers
+};
+const POWERS_OF_TEN_F64: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+const F64_MAX_EXACT_INTEGER: u128 = 1 << f64::MANTISSA_DIGITS;
 
 pub(super) enum NumericValue<T> {
     Finite(T),
@@ -65,13 +80,91 @@ pub(super) struct FiniteNumericBinary<'a> {
 }
 
 impl FiniteNumericBinary<'_> {
-    pub(super) fn decode_digit_groups(
-        &self,
-    ) -> impl DoubleEndedIterator<Item = Result<u16, ConversionReason>> + ExactSizeIterator {
+    fn decode_digit_groups(&self) -> impl Iterator<Item = Result<u16, ConversionReason>> {
         self.undecoded_digit_groups
             .iter()
             .copied()
             .map(decode_numeric_digit_group)
+    }
+
+    pub(super) fn to_decimal_digits(&self) -> Result<Vec<u8>, ConversionReason> {
+        let mut decimal_digits = Vec::with_capacity(
+            self.undecoded_digit_groups.len() * NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS,
+        );
+        for digit_group in self.decode_digit_groups() {
+            decimal_digits.extend_from_slice(&split_digit_group_into_decimal_digits(digit_group?));
+        }
+        Ok(decimal_digits)
+    }
+
+    #[inline]
+    pub(super) fn to_u128_integer_and_scale(
+        &self,
+        minimum_scale: i32,
+    ) -> Result<Option<(u128, i32)>, ConversionReason> {
+        const U64_DIGIT_GROUPS: usize = 4;
+        let digit_groups = self.undecoded_digit_groups;
+        if digit_groups.is_empty() {
+            return Ok(Some((0, minimum_scale)));
+        }
+        if digit_groups.len() > 2 * U64_DIGIT_GROUPS {
+            return Ok(None);
+        }
+
+        let (high_groups, low_groups) =
+            digit_groups.split_at(digit_groups.len().saturating_sub(U64_DIGIT_GROUPS));
+        let high = join_digit_groups_into_u64(high_groups)?;
+        let mut low = join_digit_groups_into_u64(low_groups)?;
+        let mut low_decimal_digits = low_groups.len() * NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS;
+        let mut scale = -self.decimal_exponent_of_last_digit_group();
+        while scale > minimum_scale && low_decimal_digits > 0 && low.is_multiple_of(10) {
+            low /= 10;
+            low_decimal_digits -= 1;
+            scale -= 1;
+        }
+
+        let integer = match high {
+            0 => u128::from(low),
+            _ => u128::from(high) * POWERS_OF_TEN_U128[low_decimal_digits] + u128::from(low),
+        };
+        Ok(Some((integer, scale)))
+    }
+
+    #[inline]
+    pub(super) fn to_u128_integer_padded_to_display_scale(
+        &self,
+    ) -> Result<Option<(u128, u32)>, ConversionReason> {
+        let display_scale = i32::from(self.display_scale);
+        let Some((integer, scale)) = self.to_u128_integer_and_scale(display_scale)? else {
+            return Ok(None);
+        };
+        let padded_scale = scale.max(display_scale);
+        let padded = match padded_scale - scale {
+            0 => Some(integer),
+            omitted_zeros => POWERS_OF_TEN_U128
+                .get(omitted_zeros as usize)
+                .and_then(|&power| integer.checked_mul(power)),
+        };
+        Ok(padded.map(|padded_integer| (padded_integer, padded_scale as u32)))
+    }
+
+    #[inline]
+    fn to_correctly_rounded_f64_if_short(&self) -> Result<Option<f64>, ConversionReason> {
+        let Some((integer @ 0..=F64_MAX_EXACT_INTEGER, scale)) =
+            self.to_u128_integer_and_scale(i32::from(self.display_scale))?
+        else {
+            return Ok(None);
+        };
+        let Some(&power) = POWERS_OF_TEN_F64.get(scale.unsigned_abs() as usize) else {
+            return Ok(None);
+        };
+        let integer = integer as u64 as f64;
+        let magnitude = if scale >= 0 {
+            integer / power
+        } else {
+            integer * power
+        };
+        Ok(Some(if self.negative { -magnitude } else { magnitude }))
     }
 
     pub(super) fn decimal_exponent_of_last_digit_group(&self) -> i32 {
@@ -80,6 +173,7 @@ impl FiniteNumericBinary<'_> {
     }
 }
 
+#[inline]
 pub(super) fn decode_value_if_numeric_oid<T>(
     oid: Oid,
     bytes: &[u8],
@@ -93,6 +187,7 @@ pub(super) fn decode_value_if_numeric_oid<T>(
     }
 }
 
+#[inline]
 pub(super) fn classify_numeric_text(bytes: &[u8]) -> Result<NumericValue<&str>, ConversionReason> {
     let text = simdutf8::compat::from_utf8(bytes)
         .map_err(|_error| ConversionReason::Malformed("invalid UTF-8"))?;
@@ -104,6 +199,7 @@ pub(super) fn classify_numeric_text(bytes: &[u8]) -> Result<NumericValue<&str>, 
     })
 }
 
+#[inline]
 pub(super) fn parse_numeric_binary(
     bytes: &[u8],
 ) -> Result<NumericValue<FiniteNumericBinary<'_>>, ConversionReason> {
@@ -135,6 +231,15 @@ pub(super) fn parse_numeric_binary(
     }
 }
 
+#[inline]
+fn join_digit_groups_into_u64(digit_groups: &[[u8; 2]]) -> Result<u64, ConversionReason> {
+    digit_groups.iter().try_fold(0, |value, &digit_group| {
+        Ok(value * u64::from(NUMERIC_DIGIT_GROUP_BASE)
+            + u64::from(decode_numeric_digit_group(digit_group)?))
+    })
+}
+
+#[inline]
 fn decode_numeric_digit_group(bytes: [u8; 2]) -> Result<u16, ConversionReason> {
     match u16::from_be_bytes(bytes) {
         digit_group @ 0..NUMERIC_DIGIT_GROUP_BASE => Ok(digit_group),
@@ -142,7 +247,7 @@ fn decode_numeric_digit_group(bytes: [u8; 2]) -> Result<u16, ConversionReason> {
     }
 }
 
-pub(super) fn split_digit_group_into_decimal_digits(
+fn split_digit_group_into_decimal_digits(
     digit_group: u16,
 ) -> [u8; NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS] {
     [
@@ -171,117 +276,52 @@ pub fn numeric_to_string(bytes: &[u8]) -> Result<String, ConversionReason> {
         NumericValue::PositiveInfinity => return Ok("Infinity".to_string()),
         NumericValue::NegativeInfinity => return Ok("-Infinity".to_string()),
     };
-    let digit_groups = finite.decode_digit_groups();
-    let ndigits = digit_groups.len();
+    for digit_group in finite.decode_digit_groups() {
+        digit_group?;
+    }
+
     let weight = i32::from(finite.weight);
-    let dscale = i32::from(finite.display_scale);
+    let dscale = usize::from(finite.display_scale);
+    let integer_groups = (weight + 1).max(0) as usize;
+    let decimal_digits_of_group = |index: i32| {
+        let digit_group = usize::try_from(index)
+            .ok()
+            .and_then(|index| finite.undecoded_digit_groups.get(index))
+            .map_or(0, |&digit_group| u16::from_be_bytes(digit_group));
+        split_digit_group_into_decimal_digits(digit_group).map(|digit| char::from(b'0' + digit))
+    };
 
-    // Zero case
-    if ndigits == 0 {
-        return if dscale > 0 {
-            let mut s = "0.".to_string();
-            for _ in 0..dscale {
-                s.push('0');
-            }
-            Ok(s)
-        } else {
-            Ok("0".to_string())
-        };
-    }
-
-    // Read base-10000 digits
-    let mut digits = Vec::with_capacity(ndigits);
-    for digit_group in digit_groups {
-        digits.push(digit_group?);
-    }
-
-    // Build the string representation
-    let mut result = String::new();
-
-    // Add sign
-    if finite.negative {
+    let mut result = String::with_capacity(
+        "-0.".len() + (integer_groups + 1) * NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS + dscale,
+    );
+    if finite.negative && !finite.undecoded_digit_groups.is_empty() {
         result.push('-');
     }
 
-    // Number of decimal digits before the decimal point
-    // Each base-10000 digit represents 4 decimal digits
-    let int_digits = (weight + 1) * 4;
-
-    if int_digits <= 0 {
-        // All digits are after decimal point
-        result.push_str("0.");
-        // Add leading zeros after decimal point
-        for _ in 0..(-int_digits) {
-            result.push('0');
-        }
-        // Add all digit groups (each group is 4 decimal digits)
-        let mut frac_digits_written = -int_digits;
-        for (i, &d) in digits.iter().enumerate() {
-            let s = format!("{:04}", d);
-            if i == ndigits - 1 && dscale > 0 {
-                // Last group: only output up to dscale
-                for c in s.chars() {
-                    if frac_digits_written < dscale {
-                        result.push(c);
-                        frac_digits_written += 1;
-                    }
-                }
-            } else {
-                result.push_str(&s);
-                frac_digits_written += 4;
+    match integer_groups {
+        0 => result.push('0'),
+        _ if finite.undecoded_digit_groups.is_empty() => result.push('0'),
+        _ => {
+            let first_group = decimal_digits_of_group(0);
+            let leading_zeros = first_group
+                .iter()
+                .take(NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS - 1)
+                .take_while(|&&digit| digit == '0')
+                .count();
+            result.extend(&first_group[leading_zeros..]);
+            for index in 1..=weight {
+                result.extend(decimal_digits_of_group(index));
             }
         }
-        // Pad with trailing zeros if needed
-        while frac_digits_written < dscale {
-            result.push('0');
-            frac_digits_written += 1;
+    }
+
+    if dscale > 0 {
+        result.push('.');
+        let length = result.len() + dscale;
+        for offset in 1..=dscale.div_ceil(NUMERIC_DIGIT_GROUP_DECIMAL_DIGITS) as i32 {
+            result.extend(decimal_digits_of_group(weight + offset));
         }
-    } else {
-        // Some digits before decimal point
-        let mut d_idx = 0;
-
-        // First digit group (may have fewer than 4 digits displayed)
-        if d_idx < ndigits {
-            let d = digits[d_idx];
-            result.push_str(&d.to_string());
-            d_idx += 1;
-        }
-
-        // Remaining integer part digits
-        let full_int_groups = weight as usize;
-        while d_idx <= full_int_groups && d_idx < ndigits {
-            result.push_str(&format!("{:04}", digits[d_idx]));
-            d_idx += 1;
-        }
-
-        // Pad with zeros if we have fewer digits than weight suggests
-        while d_idx <= full_int_groups {
-            result.push_str("0000");
-            d_idx += 1;
-        }
-
-        // Decimal point and fractional part
-        if dscale > 0 {
-            result.push('.');
-
-            let mut frac_digits_written = 0;
-            while d_idx < ndigits && frac_digits_written < dscale {
-                let s = format!("{:04}", digits[d_idx]);
-                for c in s.chars() {
-                    if frac_digits_written < dscale {
-                        result.push(c);
-                        frac_digits_written += 1;
-                    }
-                }
-                d_idx += 1;
-            }
-
-            // Pad with trailing zeros if needed
-            while frac_digits_written < dscale {
-                result.push('0');
-                frac_digits_written += 1;
-            }
-        }
+        result.truncate(length);
     }
 
     Ok(result)
@@ -303,7 +343,7 @@ fn write_numeric_scientific_text(
     let (groups_within_cap, groups_beyond_cap) = significant_groups
         .split_at_checked(NUMERIC_SCIENTIFIC_TEXT_DIGIT_GROUPS)
         .unwrap_or((significant_groups, &[]));
-    let text_too_long = |_: core::fmt::Error| ConversionReason::Malformed("NUMERIC text too long");
+    let text_too_long = |_| ConversionReason::Malformed("NUMERIC text too long");
 
     text.write_str(if finite.negative { "-0." } else { "0." })
         .map_err(text_too_long)?;
@@ -334,56 +374,72 @@ pub(super) fn numeric_text_to_float<F>(
 where
     F: FromStr + Into<f64> + Copy,
 {
-    let value = simdutf8::compat::from_utf8(bytes)
-        .map_err(|_error| ConversionReason::Malformed("invalid UTF-8"))?
-        .parse::<F>()
-        .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
-    if value.into().is_infinite() && bytes.iter().any(u8::is_ascii_digit) {
-        return Err(ConversionReason::OutOfRange(overflow_description));
-    }
-    Ok(value)
+    let text = simdutf8::compat::from_utf8(bytes)
+        .map_err(|_error| ConversionReason::Malformed("invalid UTF-8"))?;
+    parse_float_rejecting_overflow(text, overflow_description)
 }
 
-fn numeric_binary_to_float<F>(
-    bytes: &[u8],
+fn finite_numeric_to_float_through_text<F>(
+    finite: &FiniteNumericBinary<'_>,
     overflow_description: &'static str,
 ) -> Result<F, ConversionReason>
 where
-    F: FromStr + From<f32> + Into<f64> + Copy,
+    F: FromStr + Into<f64> + Copy,
 {
-    let finite = match parse_numeric_binary(bytes)? {
-        NumericValue::Finite(finite) => finite,
-        NumericValue::NaN => return Ok(F::from(f32::NAN)),
-        NumericValue::PositiveInfinity => return Ok(F::from(f32::INFINITY)),
-        NumericValue::NegativeInfinity => return Ok(F::from(f32::NEG_INFINITY)),
-    };
-
-    // Zero case
-    if finite.undecoded_digit_groups.is_empty() {
-        return Ok(F::from(0.0));
-    }
-
     let mut text = ArrayString::<NUMERIC_SCIENTIFIC_TEXT_CAPACITY>::new();
-    write_numeric_scientific_text(&finite, &mut text)?;
+    write_numeric_scientific_text(finite, &mut text)?;
+    parse_float_rejecting_overflow(&text, overflow_description)
+}
+
+fn parse_float_rejecting_overflow<F>(
+    text: &str,
+    overflow_description: &'static str,
+) -> Result<F, ConversionReason>
+where
+    F: FromStr + Into<f64> + Copy,
+{
     let value = text
         .parse::<F>()
         .map_err(|_error| ConversionReason::Malformed("invalid NUMERIC text"))?;
-
-    if value.into().is_infinite() {
+    if value.into().is_infinite() && text.bytes().any(|byte| byte.is_ascii_digit()) {
         return Err(ConversionReason::OutOfRange(overflow_description));
     }
-
     Ok(value)
 }
 
 /// Decode PostgreSQL NUMERIC binary format to f64.
+// Optimization: compute a short number as integer / 10^scale, instead of through text.
 pub fn numeric_to_f64(bytes: &[u8]) -> Result<f64, ConversionReason> {
-    numeric_binary_to_float(bytes, "NUMERIC value overflows f64")
+    match parse_numeric_binary(bytes)? {
+        NumericValue::Finite(finite) if finite.undecoded_digit_groups.is_empty() => Ok(0.0),
+        NumericValue::Finite(finite) => match finite.to_correctly_rounded_f64_if_short()? {
+            Some(value) => Ok(value),
+            _ => finite_numeric_to_float_through_text(&finite, "NUMERIC value overflows f64"),
+        },
+        NumericValue::NaN => Ok(f64::NAN),
+        NumericValue::PositiveInfinity => Ok(f64::INFINITY),
+        NumericValue::NegativeInfinity => Ok(f64::NEG_INFINITY),
+    }
+}
+
+fn is_halfway_between_adjacent_f32(value: f64) -> bool {
+    const DISCARDED_BITS: u32 = f64::MANTISSA_DIGITS - f32::MANTISSA_DIGITS;
+    value.to_bits() % (1 << DISCARDED_BITS) == 1 << (DISCARDED_BITS - 1)
 }
 
 /// Decode PostgreSQL NUMERIC binary format to f32.
+// Optimization: compute a short number as `f64` and cast to `f32`, instead of through text.
 pub fn numeric_to_f32(bytes: &[u8]) -> Result<f32, ConversionReason> {
-    numeric_binary_to_float(bytes, "NUMERIC value overflows f32")
+    match parse_numeric_binary(bytes)? {
+        NumericValue::Finite(finite) if finite.undecoded_digit_groups.is_empty() => Ok(0.0),
+        NumericValue::Finite(finite) => match finite.to_correctly_rounded_f64_if_short()? {
+            Some(value) if !is_halfway_between_adjacent_f32(value) => Ok(value as f32),
+            _ => finite_numeric_to_float_through_text(&finite, "NUMERIC value overflows f32"),
+        },
+        NumericValue::NaN => Ok(f32::NAN),
+        NumericValue::PositiveInfinity => Ok(f32::INFINITY),
+        NumericValue::NegativeInfinity => Ok(f32::NEG_INFINITY),
+    }
 }
 
 fn numeric_header(
@@ -586,6 +642,8 @@ fn encode_numeric_ascii_digits(
     }
     Ok(())
 }
+
+pub(super) const ENCODE_NUMERIC_UNSCALED_LIMIT: u128 = 10_u128.pow(29);
 
 pub(super) fn encode_numeric_unscaled(
     negative: bool,
@@ -1054,7 +1112,7 @@ pub(super) fn encode_numeric_text(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     // Helper to build NUMERIC binary representation
@@ -1474,6 +1532,74 @@ mod tests {
                     text.parse::<f32>().unwrap()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn numeric_to_float_matches_text_around_exact_integer_and_power_limits() {
+        let significands = [
+            1,
+            (1 << 24) - 1,
+            (1 << 24) + 1,
+            83_886_085,
+            (1 << 53) - 1,
+            1 << 53,
+            (1 << 53) + 1,
+            10_u128.pow(16) - 1,
+            10_u128.pow(32) - 1,
+            10_u128.pow(32) + 1,
+        ];
+        for significand in significands {
+            for exponent in -30..=30 {
+                for sign in ["", "-"] {
+                    let text = format!("{sign}{significand}e{exponent}");
+                    let bytes = &encoded_text_ok(&text);
+                    assert_eq!(
+                        numeric_to_f64(bytes).unwrap().to_bits(),
+                        text.parse::<f64>().unwrap().to_bits(),
+                        "{text}"
+                    );
+                    let expected = text.parse::<f32>().unwrap();
+                    match numeric_to_f32(bytes) {
+                        Ok(value) => assert_eq!(value.to_bits(), expected.to_bits(), "{text}"),
+                        Err(error) => assert!(
+                            matches!(error, ConversionReason::OutOfRange(_))
+                                && expected.is_infinite(),
+                            "{text}: {error}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    pub(in crate::conversion) fn numeric_texts_up_to_40_integer_and_40_fraction_digits()
+    -> impl Iterator<Item = String> {
+        let lengths = (1..=40).flat_map(|integer| (0..=40).map(move |scale| (integer, scale)));
+        lengths.flat_map(|(integer, scale)| {
+            let length = integer + scale;
+            [
+                "1234567890".repeat(8)[..length].to_string(),
+                "9".repeat(length),
+                format!("5{}", "0".repeat(length - 1)),
+            ]
+            .into_iter()
+            .flat_map(move |digits| {
+                let (integer_digits, fraction_digits) = digits.split_at(integer);
+                let magnitude = match scale {
+                    0 => integer_digits.to_string(),
+                    _ => format!("{integer_digits}.{fraction_digits}"),
+                };
+                let below_one = format!("0.{digits}");
+                [format!("-{magnitude}"), magnitude, below_one]
+            })
+        })
+    }
+
+    #[test]
+    fn numeric_to_string_matches_encoded_text_at_every_length() {
+        for text in numeric_texts_up_to_40_integer_and_40_fraction_digits() {
+            assert_eq!(numeric_to_string(&encoded_text_ok(&text)).unwrap(), text);
         }
     }
 
