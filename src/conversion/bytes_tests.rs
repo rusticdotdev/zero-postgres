@@ -10,7 +10,7 @@ fn bytea_hex() {
 
 #[test]
 fn bytea_hex_as_slice() {
-    let decoded = <&[u8]>::from_text(oid::BYTEA, b"\\xDEADBEEF", &ConnContext::default());
+    let decoded = <&[u8]>::from_borrowed_text(oid::BYTEA, b"\\xDEADBEEF", &ConnContext::default());
     assert!(
         matches!(decoded, Err(_) | Ok([0xDE, 0xAD, 0xBE, 0xEF])),
         "{decoded:?}"
@@ -20,7 +20,7 @@ fn bytea_hex_as_slice() {
 #[test]
 fn bytea_empty_hex_as_slice() {
     assert_eq!(
-        <&[u8]>::from_text(oid::BYTEA, b"\\x", &ConnContext::default()).unwrap(),
+        <&[u8]>::from_borrowed_text(oid::BYTEA, b"\\x", &ConnContext::default()).unwrap(),
         b""
     );
 }
@@ -28,15 +28,15 @@ fn bytea_empty_hex_as_slice() {
 #[test]
 fn bytea_escape_as_slice() {
     assert_eq!(
-        <&[u8]>::from_text(oid::BYTEA, b"", &ConnContext::default()).unwrap(),
+        <&[u8]>::from_borrowed_text(oid::BYTEA, b"", &ConnContext::default()).unwrap(),
         b""
     );
     assert_eq!(
-        <&[u8]>::from_text(oid::BYTEA, b"abc 123", &ConnContext::default()).unwrap(),
+        <&[u8]>::from_borrowed_text(oid::BYTEA, b"abc 123", &ConnContext::default()).unwrap(),
         b"abc 123"
     );
-    <&[u8]>::from_text(oid::BYTEA, b"abc\\000def", &ConnContext::default()).unwrap_err();
-    <&[u8]>::from_text(oid::BYTEA, b"a\\\\b", &ConnContext::default()).unwrap_err();
+    <&[u8]>::from_borrowed_text(oid::BYTEA, b"abc\\000def", &ConnContext::default()).unwrap_err();
+    <&[u8]>::from_borrowed_text(oid::BYTEA, b"a\\\\b", &ConnContext::default()).unwrap_err();
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn bytea_hex_malformed() {
         b"\\x\xff\xff",
     ] {
         Vec::<u8>::from_text(oid::BYTEA, text, &ConnContext::default()).unwrap_err();
-        <&[u8]>::from_text(oid::BYTEA, text, &ConnContext::default()).unwrap_err();
+        <&[u8]>::from_borrowed_text(oid::BYTEA, text, &ConnContext::default()).unwrap_err();
     }
 }
 
@@ -151,7 +151,7 @@ fn bytea_decode_wrong_oid() {
     for oid in [oid::TEXT, oid::VARCHAR, oid::INT4, oid::UUID, Oid::new(0)] {
         Vec::<u8>::from_text(oid, b"\\x00", &ConnContext::default()).unwrap_err();
         Vec::<u8>::from_binary(oid, b"\0", &ConnContext::default()).unwrap_err();
-        <&[u8]>::from_text(oid, b"abc", &ConnContext::default()).unwrap_err();
+        <&[u8]>::from_borrowed_text(oid, b"abc", &ConnContext::default()).unwrap_err();
         <&[u8]>::from_binary(oid, b"\0", &ConnContext::default()).unwrap_err();
     }
 }

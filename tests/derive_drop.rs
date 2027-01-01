@@ -46,11 +46,7 @@ impl<const ID: usize> Drop for Tracked<ID> {
 }
 
 impl<'a, const ID: usize> FromWireValue<'a> for Tracked<ID> {
-    fn from_text(
-        oid: Oid,
-        bytes: &'a [u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
         String::from_text(oid, bytes, context).map(Self::new)
     }
 

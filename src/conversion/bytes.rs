@@ -9,8 +9,25 @@ use crate::protocol::types::{Oid, oid};
 
 use super::{ConnContext, FromWireValue, ToWireValue};
 
+const BORROWED_TEXT_UNSUPPORTED: &str =
+    "cannot borrow bytea in text format as bytes; decode as Vec<u8>";
+
 impl<'a> FromWireValue<'a> for &'a [u8] {
     fn from_text(
+        oid: Oid,
+        _bytes: &[u8],
+        _context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        if oid != oid::BYTEA {
+            return Err(ValueDecodeError::type_mismatch::<Self>(oid));
+        }
+        Err(ValueDecodeError::new::<Self>(
+            oid,
+            ConversionReason::TypeMismatch(BORROWED_TEXT_UNSUPPORTED),
+        ))
+    }
+
+    fn from_borrowed_text(
         oid: Oid,
         bytes: &'a [u8],
         _context: &ConnContext,
@@ -23,9 +40,7 @@ impl<'a> FromWireValue<'a> for &'a [u8] {
             Some(0) if bytes == b"\\x" => Ok(&bytes[2..]),
             Some(_) => Err(ValueDecodeError::new::<Self>(
                 oid,
-                ConversionReason::TypeMismatch(
-                    "cannot borrow bytea in text format as bytes; decode as Vec<u8>",
-                ),
+                ConversionReason::TypeMismatch(BORROWED_TEXT_UNSUPPORTED),
             )),
         }
     }
@@ -53,14 +68,6 @@ impl FromWireValue<'_> for Vec<u8> {
             decode_escape(bytes)
         }
         .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

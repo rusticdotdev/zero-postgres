@@ -247,14 +247,6 @@ macro_rules! impl_integer {
                 })
             }
 
-            fn from_unescaped_text(
-                oid: Oid,
-                bytes: &[u8],
-                context: &ConnContext,
-            ) -> Result<Self, ValueDecodeError> {
-                Self::from_text(oid, bytes, context)
-            }
-
             fn from_binary(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
                 match oid {
                     $(oid::$smaller_types => Ok(Self::from(read_wire!($smaller_types, oid, bytes))),)*
@@ -425,14 +417,6 @@ impl FromWireValue<'_> for f32 {
         }
     }
 
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
-    }
-
     fn from_binary(
         oid: Oid,
         bytes: &[u8],
@@ -500,14 +484,6 @@ impl FromWireValue<'_> for f64 {
                 .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason)),
             _ => Err(ValueDecodeError::type_mismatch::<Self>(oid)),
         }
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

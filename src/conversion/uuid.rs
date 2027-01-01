@@ -16,14 +16,6 @@ impl FromWireValue<'_> for uuid::Uuid {
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UUID"))
     }
 
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
-    }
-
     fn from_binary(
         oid: Oid,
         bytes: &[u8],

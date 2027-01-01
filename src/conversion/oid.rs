@@ -8,14 +8,6 @@ impl FromWireValue<'_> for Oid {
         u32::from_text(oid, bytes, context).map(Self::new)
     }
 
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        u32::from_unescaped_text(oid, bytes, context).map(Self::new)
-    }
-
     fn from_binary(
         oid: Oid,
         bytes: &[u8],

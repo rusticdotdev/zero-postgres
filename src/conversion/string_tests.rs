@@ -40,7 +40,7 @@ fn encode_json_has_no_version() {
 fn json_decode() {
     let json = br#"{"a": [1, 2], "b": "\u00e9"}"#;
     assert_eq!(
-        <&str>::from_text(oid::JSON, json, &ConnContext::default())
+        <&str>::from_borrowed_text(oid::JSON, json, &ConnContext::default())
             .unwrap()
             .as_bytes(),
         json
@@ -74,7 +74,7 @@ fn json_decode_invalid_utf8() {
 #[test]
 fn jsonb_decode() {
     assert_eq!(
-        <&str>::from_text(oid::JSONB, b"{}", &ConnContext::default()).unwrap(),
+        <&str>::from_borrowed_text(oid::JSONB, b"{}", &ConnContext::default()).unwrap(),
         "{}"
     );
     assert_eq!(
@@ -119,7 +119,7 @@ fn jsonb_round_trip() {
 #[test]
 fn jsonpath_decode() {
     assert_eq!(
-        <&str>::from_text(oid::JSONPATH, b"$.a[*]", &ConnContext::default()).unwrap(),
+        <&str>::from_borrowed_text(oid::JSONPATH, b"$.a[*]", &ConnContext::default()).unwrap(),
         "$.a[*]"
     );
     assert_eq!(
@@ -221,7 +221,7 @@ fn numeric_binary_decode() {
 fn xml_decode() {
     let xml = "<a>\u{e9}</a>".as_bytes();
     assert_eq!(
-        <&str>::from_text(oid::XML, xml, &ConnContext::default())
+        <&str>::from_borrowed_text(oid::XML, xml, &ConnContext::default())
             .unwrap()
             .as_bytes(),
         xml
@@ -376,9 +376,12 @@ fn text_format_decodes_any_oid() {
             Oid::new(u32::MAX),
         ] {
             assert_eq!(String::from_text(oid, b"{1,2}", context).unwrap(), "{1,2}");
-            assert_eq!(<&str>::from_text(oid, b"{1,2}", context).unwrap(), "{1,2}");
+            assert_eq!(
+                <&str>::from_borrowed_text(oid, b"{1,2}", context).unwrap(),
+                "{1,2}"
+            );
             assert_eq!(String::from_text(oid, b"", context).unwrap(), "");
-            <&str>::from_text(oid, &[b'a', 0xff], context).unwrap_err();
+            <&str>::from_borrowed_text(oid, &[b'a', 0xff], context).unwrap_err();
             String::from_text(oid, &[0xc3], context).unwrap_err();
         }
     }

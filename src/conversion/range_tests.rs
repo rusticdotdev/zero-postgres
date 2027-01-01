@@ -712,8 +712,9 @@ fn text_range_context() -> ConnContext {
 #[test]
 fn registered_range_over_text_subtype() {
     let context = text_range_context();
-    let decode =
-        |text: &'static [u8]| PgRange::<&str>::from_text(TEXT_RANGE, text, &context).unwrap();
+    let decode = |text: &'static [u8]| {
+        PgRange::<&str>::from_borrowed_text(TEXT_RANGE, text, &context).unwrap()
+    };
     assert_eq!(
         decode(br#"["a,b","")"#),
         non_empty(Bound::Included("a,b"), Bound::Excluded(""))

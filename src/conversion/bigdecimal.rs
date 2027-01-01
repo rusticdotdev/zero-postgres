@@ -61,14 +61,6 @@ impl FromWireValue<'_> for BigDecimal {
         decode_value_if_numeric_oid(oid, bytes, numeric_text_to_big_decimal)
     }
 
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
-    }
-
     fn from_binary(
         oid: Oid,
         bytes: &[u8],

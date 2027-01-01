@@ -25,14 +25,6 @@ macro_rules! impl_temporal_wire_value {
                     .map_err(|reason| $crate::error::ValueDecodeError::new::<Self>(oid, reason))
             }
 
-            fn from_unescaped_text(
-                oid: $crate::protocol::types::Oid,
-                bytes: &[u8],
-                context: &$crate::conversion::ConnContext,
-            ) -> Result<Self, $crate::error::ValueDecodeError> {
-                Self::from_text(oid, bytes, context)
-            }
-
             fn from_binary(
                 oid: $crate::protocol::types::Oid,
                 bytes: &[u8],

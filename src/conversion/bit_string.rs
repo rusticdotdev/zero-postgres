@@ -124,7 +124,7 @@ pub(super) fn bit_string_from_text(text: &[u8]) -> Result<(Vec<u8>, u32), Conver
 impl<'a> FromWireValue<'a> for (&'a [u8], u32) {
     fn from_text(
         oid: Oid,
-        _bytes: &'a [u8],
+        _bytes: &[u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
@@ -150,14 +150,6 @@ impl FromWireValue<'_> for (Vec<u8>, u32) {
     fn from_text(oid: Oid, bytes: &[u8], _context: &ConnContext) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
         bit_string_from_text(bytes).map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

@@ -367,7 +367,7 @@ fn take_escaped_element_from_text<'a, 'text, T: FromWireValue<'a>>(
 ) -> Result<T, ValueDecodeError> {
     *unread = unescape_quoted_element(quoted, first_backslash, unescaped)
         .map_err(|reason| ValueDecodeError::new::<PgArray<T>>(oid, reason))?;
-    T::from_unescaped_text(element_oid, unescaped, context)
+    T::from_text(element_oid, unescaped, context)
 }
 
 fn take_element_from_text<'a, 'text, T: FromWireValue<'a>>(
@@ -545,20 +545,16 @@ fn array_from_text<'a, 'text, T: FromWireValue<'a>>(
 }
 
 impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgArray<T> {
-    fn from_text(
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        array_from_text(oid, bytes, context, T::from_text)
+    }
+
+    fn from_borrowed_text(
         oid: Oid,
         bytes: &'a [u8],
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        array_from_text(oid, bytes, context, T::from_text)
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        array_from_text(oid, bytes, context, T::from_unescaped_text)
+        array_from_text(oid, bytes, context, T::from_borrowed_text)
     }
 
     fn from_binary(

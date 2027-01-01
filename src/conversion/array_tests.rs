@@ -2,8 +2,7 @@ use super::*;
 use crate::conversion::PgRange;
 use crate::reported_parameters::ReportedParameters;
 use crate::type_registry::TypeRegistry;
-use core::ops::{Bound, Range, RangeFrom, RangeInclusive, RangeTo, RangeToInclusive};
-use std::net::IpAddr;
+use core::ops::{Bound, Range, RangeFrom};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -240,7 +239,7 @@ fn from_text_decodes_null_and_quoted_elements() {
     assert_eq!(array.elements(), &[Some(1), None, Some(3)]);
     PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}", &ConnContext::default()).unwrap_err();
 
-    let text = PgArray::<Option<&str>>::from_text(
+    let text = PgArray::<Option<&str>>::from_borrowed_text(
         oid::TEXT_ARRAY,
         br#"{"a,b",NULL,"NULL","","{x}",c}"#,
         &ConnContext::default(),
@@ -258,7 +257,7 @@ fn from_text_decodes_null_and_quoted_elements() {
         ]
     );
 
-    PgArray::<&str>::from_text(oid::TEXT_ARRAY, br#"{"x\"y"}"#, &ConnContext::default())
+    PgArray::<&str>::from_borrowed_text(oid::TEXT_ARRAY, br#"{"x\"y"}"#, &ConnContext::default())
         .unwrap_err();
 }
 
@@ -358,7 +357,7 @@ fn registered_array_of_enum_encodes() {
 fn unregistered_array_oid_is_rejected() {
     let bytes = mood_array_bytes();
     PgArray::<&str>::from_binary(MOOD_ARRAY, &bytes, &ConnContext::default()).unwrap_err();
-    PgArray::<&str>::from_text(MOOD_ARRAY, b"{sad}", &ConnContext::default()).unwrap_err();
+    PgArray::<&str>::from_borrowed_text(MOOD_ARRAY, b"{sad}", &ConnContext::default()).unwrap_err();
     PgArray::<&str>::from_binary(MOOD, &bytes, &mood_context()).unwrap_err();
 
     let array = PgArray::new(&[1], &[1], vec!["sad"]).unwrap();
@@ -389,7 +388,7 @@ fn registry_entry_that_is_not_an_array_is_rejected() {
     let mut buf = Vec::new();
     array.encode(MOOD, &mut buf, &context).unwrap_err();
     assert!(buf.is_empty());
-    PgArray::<&str>::from_text(MOOD, b"{sad}", &context).unwrap_err();
+    PgArray::<&str>::from_borrowed_text(MOOD, b"{sad}", &context).unwrap_err();
 }
 
 const EMAIL: Oid = Oid::new(20090);
@@ -506,12 +505,10 @@ fn from_text_rejects_malformed_bounds() {
     }
 }
 
-const TEXT_WITH_ESCAPES_UNSUPPORTED: &str =
-    "array element with an escaped character is not supported";
 const NO_CLOSING_QUOTE: &str = "array element has no closing quote";
 
 fn text_array<'a, T: FromWireValue<'a>>(text: &'a [u8]) -> PgArray<T> {
-    PgArray::from_text(oid::TEXT_ARRAY, text, &ConnContext::default()).unwrap()
+    PgArray::from_borrowed_text(oid::TEXT_ARRAY, text, &ConnContext::default()).unwrap()
 }
 
 fn assert_malformed<T: core::fmt::Debug>(result: Result<T, ValueDecodeError>, message: &str) {
@@ -694,31 +691,6 @@ fn from_text_unescapes_bytea_elements() {
     );
 }
 
-#[test]
-fn from_text_borrows_elements_without_escapes_only() {
-    let text = br#"{"a b",c}"#;
-    let array = text_array::<&str>(text);
-    assert_eq!(array.elements(), &["a b", "c"]);
-    assert_eq!(array.elements()[0].as_ptr(), text[2..].as_ptr());
-
-    assert_malformed(
-        PgArray::<&str>::from_text(oid::TEXT_ARRAY, br#"{"a\"b"}"#, &ConnContext::default()),
-        TEXT_WITH_ESCAPES_UNSUPPORTED,
-    );
-    assert_malformed(
-        PgArray::<Option<&str>>::from_text(
-            oid::TEXT_ARRAY,
-            br#"{a,"a\\b"}"#,
-            &ConnContext::default(),
-        ),
-        TEXT_WITH_ESCAPES_UNSUPPORTED,
-    );
-    assert_malformed(
-        PgArray::<&[u8]>::from_text(oid::BYTEA_ARRAY, br#"{"\\x00"}"#, &ConnContext::default()),
-        TEXT_WITH_ESCAPES_UNSUPPORTED,
-    );
-}
-
 fn unix_time(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
 }
@@ -814,140 +786,63 @@ fn from_text_unescapes_ranges_of_arrays() {
     );
 }
 
-fn assert_unescaped_text_decodes_like_text<T>(oid: Oid, text: &[u8])
-where
-    T: core::fmt::Debug + PartialEq + for<'a> FromWireValue<'a>,
-{
-    let context = ConnContext::default();
+#[test]
+fn from_text_borrows_elements_without_escapes_only() {
+    let text = br#"{"a b",c}"#;
+    let array = text_array::<&str>(text);
+    assert_eq!(array.elements(), &["a b", "c"]);
+    assert_eq!(array.elements()[0].as_ptr(), text[2..].as_ptr());
+
+    for result in [
+        PgArray::<&str>::from_borrowed_text(
+            oid::TEXT_ARRAY,
+            br#"{"a\"b"}"#,
+            &ConnContext::default(),
+        )
+        .map(|_array| ()),
+        PgArray::<&[u8]>::from_borrowed_text(
+            oid::BYTEA_ARRAY,
+            br#"{"\\x00"}"#,
+            &ConnContext::default(),
+        )
+        .map(|_array| ()),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(ValueDecodeError {
+                    reason: ConversionReason::TypeMismatch(_),
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Label(String);
+
+impl FromWireValue<'_> for Label {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        String::from_text(oid, bytes, context).map(Self)
+    }
+
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        String::from_binary(oid, bytes, context).map(Self)
+    }
+}
+
+#[test]
+fn from_text_reads_escaped_elements_as_a_type_with_only_the_required_methods() {
     assert_eq!(
-        T::from_unescaped_text(oid, text, &context).unwrap(),
-        T::from_text(oid, text, &context).unwrap(),
-    );
-}
-
-fn assert_unescaped_interval_text_is_unsupported<T>()
-where
-    T: core::fmt::Debug + for<'a> FromWireValue<'a>,
-{
-    let err = T::from_unescaped_text(oid::INTERVAL, b"1 day", &ConnContext::default()).unwrap_err();
-    assert!(
-        matches!(err.reason, ConversionReason::TypeMismatch(_)),
-        "{err}"
-    );
-}
-
-#[test]
-fn interval_types_reject_unescaped_text() {
-    assert_unescaped_interval_text_is_unsupported::<crate::conversion::Interval>();
-    assert_unescaped_interval_text_is_unsupported::<Duration>();
-    #[cfg(feature = "with-jiff")]
-    assert_unescaped_interval_text_is_unsupported::<jiff::Span>();
-    #[cfg(feature = "with-jiff")]
-    assert_unescaped_interval_text_is_unsupported::<jiff::SignedDuration>();
-    #[cfg(feature = "with-time")]
-    assert_unescaped_interval_text_is_unsupported::<time::SignedDuration>();
-}
-
-#[test]
-fn types_that_do_not_borrow_decode_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<bool>(oid::BOOL, b"t");
-    assert_unescaped_text_decodes_like_text::<i8>(oid::CHAR, b"a");
-    assert_unescaped_text_decodes_like_text::<i16>(oid::INT2, b"1");
-    assert_unescaped_text_decodes_like_text::<i32>(oid::INT4, b"1");
-    assert_unescaped_text_decodes_like_text::<i64>(oid::INT8, b"1");
-    assert_unescaped_text_decodes_like_text::<u8>(oid::CHAR, b"\\");
-    assert_unescaped_text_decodes_like_text::<u16>(oid::INT4, b"1");
-    assert_unescaped_text_decodes_like_text::<u32>(oid::OID, b"1");
-    assert_unescaped_text_decodes_like_text::<u64>(oid::INT8, b"1");
-    assert_unescaped_text_decodes_like_text::<f32>(oid::FLOAT4, b"1.5");
-    assert_unescaped_text_decodes_like_text::<f64>(oid::FLOAT8, b"1.5");
-    assert_unescaped_text_decodes_like_text::<String>(oid::TEXT, b"a");
-    assert_unescaped_text_decodes_like_text::<Vec<u8>>(oid::BYTEA, b"\\x00");
-    assert_unescaped_text_decodes_like_text::<(Vec<u8>, u32)>(oid::BIT, b"101");
-    assert_unescaped_text_decodes_like_text::<[u8; 6]>(oid::MACADDR, b"08:00:2b:01:02:03");
-    assert_unescaped_text_decodes_like_text::<[u8; 8]>(oid::MACADDR8, b"08:00:2b:01:02:03:04:05");
-    assert_unescaped_text_decodes_like_text::<(IpAddr, u8)>(oid::INET, b"10.0.0.1/8");
-    assert_unescaped_text_decodes_like_text::<SystemTime>(
-        oid::TIMESTAMPTZ,
-        b"2024-01-01 00:00:00+00",
-    );
-    assert_unescaped_text_decodes_like_text::<()>(oid::VOID, b"");
-    assert_unescaped_text_decodes_like_text::<Option<i32>>(oid::INT4, b"1");
-    assert_unescaped_text_decodes_like_text::<PgArray<i32>>(oid::INT4_ARRAY, b"{1,2}");
-    assert_unescaped_text_decodes_like_text::<PgRange<i32>>(oid::INT4RANGE, b"[1,2)");
-    assert_unescaped_text_decodes_like_text::<Range<i32>>(oid::INT4RANGE, b"[1,2)");
-    assert_unescaped_text_decodes_like_text::<RangeInclusive<i32>>(oid::INT4RANGE, b"[1,2]");
-    assert_unescaped_text_decodes_like_text::<RangeFrom<i32>>(oid::INT4RANGE, b"[1,)");
-    assert_unescaped_text_decodes_like_text::<RangeTo<i32>>(oid::INT4RANGE, b"(,2)");
-    assert_unescaped_text_decodes_like_text::<RangeToInclusive<i32>>(oid::INT4RANGE, b"(,2]");
-}
-
-#[cfg(feature = "with-jiff")]
-#[test]
-fn jiff_types_decode_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<jiff::civil::Date>(oid::DATE, b"2024-01-01");
-    assert_unescaped_text_decodes_like_text::<jiff::civil::Time>(oid::TIME, b"01:02:03");
-    assert_unescaped_text_decodes_like_text::<jiff::civil::DateTime>(
-        oid::TIMESTAMP,
-        b"2024-01-01 01:02:03",
-    );
-    assert_unescaped_text_decodes_like_text::<jiff::Timestamp>(
-        oid::TIMESTAMPTZ,
-        b"2024-01-01 01:02:03+00",
-    );
-    assert_unescaped_text_decodes_like_text::<jiff::ZonedDateTime>(
-        oid::TIMESTAMPTZ,
-        b"2024-01-01 01:02:03+00",
-    );
-}
-
-#[cfg(feature = "with-time")]
-#[test]
-fn time_types_decode_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<time::Date>(oid::DATE, b"2024-01-01");
-    assert_unescaped_text_decodes_like_text::<time::Time>(oid::TIME, b"01:02:03");
-    assert_unescaped_text_decodes_like_text::<time::PrimitiveDateTime>(
-        oid::TIMESTAMP,
-        b"2024-01-01 01:02:03",
-    );
-    assert_unescaped_text_decodes_like_text::<time::OffsetDateTime>(
-        oid::TIMESTAMPTZ,
-        b"2024-01-01 01:02:03+00",
-    );
-}
-
-#[cfg(feature = "with-uuid")]
-#[test]
-fn uuid_decodes_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<uuid::Uuid>(
-        oid::UUID,
-        b"67e55044-10b1-426f-9247-bb680e5fe0c8",
-    );
-}
-
-#[cfg(feature = "with-rust-decimal")]
-#[test]
-fn rust_decimal_decodes_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<rust_decimal::Decimal>(oid::NUMERIC, b"1.50");
-}
-
-#[cfg(feature = "with-bigdecimal")]
-#[test]
-fn bigdecimal_decodes_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<bigdecimal::BigDecimal>(oid::NUMERIC, b"1.50");
-}
-
-#[cfg(feature = "with-fraction")]
-#[test]
-fn fraction_decodes_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<fraction::Fraction>(oid::NUMERIC, b"1.50");
-}
-
-#[cfg(feature = "with-bitvec")]
-#[test]
-fn bitvec_decodes_unescaped_text() {
-    assert_unescaped_text_decodes_like_text::<bitvec::vec::BitVec<u8, bitvec::order::Msb0>>(
-        oid::BIT,
-        b"101",
+        PgArray::<Label>::from_text(oid::TEXT_ARRAY, br#"{"a\"b",c}"#, &ConnContext::default())
+            .unwrap()
+            .into_elements(),
+        [Label("a\"b".to_owned()), Label("c".to_owned())]
     );
 }

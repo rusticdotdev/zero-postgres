@@ -74,21 +74,14 @@ pub trait FromWireValue<'a>: Sized {
     ///
     /// Text format is the default for simple queries. Values are UTF-8 encoded
     /// string representations.
-    fn from_text(
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError>;
+
+    fn from_borrowed_text(
         oid: Oid,
         bytes: &'a [u8],
         context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError>;
-
-    fn from_unescaped_text(
-        oid: Oid,
-        _bytes: &[u8],
-        _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        Err(ValueDecodeError::malformed::<Self>(
-            oid,
-            "array element with an escaped character is not supported",
-        ))
+        Self::from_text(oid, bytes, context)
     }
 
     /// Decode from binary format bytes.
@@ -165,20 +158,16 @@ impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for Option<T> {
         Ok(None)
     }
 
-    fn from_text(
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        T::from_text(oid, bytes, context).map(Some)
+    }
+
+    fn from_borrowed_text(
         oid: Oid,
         bytes: &'a [u8],
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        T::from_text(oid, bytes, context).map(Some)
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        T::from_unescaped_text(oid, bytes, context).map(Some)
+        T::from_borrowed_text(oid, bytes, context).map(Some)
     }
 
     fn from_binary(

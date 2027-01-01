@@ -456,20 +456,16 @@ fn range_from_text<'text, Target: ?Sized, T>(
 }
 
 impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for PgRange<T> {
-    fn from_text(
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        range_from_text::<Self, T>(oid, bytes, context, T::from_text)
+    }
+
+    fn from_borrowed_text(
         oid: Oid,
         bytes: &'a [u8],
         context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
-        range_from_text::<Self, T>(oid, bytes, context, T::from_text)
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        range_from_text::<Self, T>(oid, bytes, context, T::from_unescaped_text)
+        range_from_text::<Self, T>(oid, bytes, context, T::from_borrowed_text)
     }
 
     fn from_binary(
@@ -486,7 +482,7 @@ macro_rules! impl_range_decode {
         impl<'a, T: FromWireValue<'a>> FromWireValue<'a> for $range<T> {
             fn from_text(
                 oid: Oid,
-                bytes: &'a [u8],
+                bytes: &[u8],
                 context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
                 Self::try_from(range_from_text::<Self, T>(
@@ -498,16 +494,16 @@ macro_rules! impl_range_decode {
                 .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }
 
-            fn from_unescaped_text(
+            fn from_borrowed_text(
                 oid: Oid,
-                bytes: &[u8],
+                bytes: &'a [u8],
                 context: &ConnContext,
             ) -> Result<Self, ValueDecodeError> {
                 Self::try_from(range_from_text::<Self, T>(
                     oid,
                     bytes,
                     context,
-                    T::from_unescaped_text,
+                    T::from_borrowed_text,
                 )?)
                 .map_err(|reason| ValueDecodeError::new::<Self>(oid, reason))
             }

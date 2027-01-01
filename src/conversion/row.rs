@@ -30,7 +30,7 @@ fn decode_column_text<'a, T: FromWireValue<'a>>(
 ) -> Result<T, RowDecodeError> {
     match reader.read_value() {
         Ok(None) => T::from_null(field.type_oid()),
-        Ok(Some(bytes)) => T::from_text(field.type_oid(), bytes, context),
+        Ok(Some(bytes)) => T::from_borrowed_text(field.type_oid(), bytes, context),
         Err(reason) => Err(ValueDecodeError::new::<T>(field.type_oid(), reason)),
     }
     .map_err(|source| RowDecodeError::Column { index, source })

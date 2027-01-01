@@ -167,15 +167,13 @@ pub(in crate::conversion) fn assert_converts_server_values<T: WireValue + Partia
     for (text, pg_value) in server_values(oid) {
         let binary = binary(oid, pg_value);
         let from_text = T::from_text(oid, text.as_bytes(), &context);
-        let from_unescaped_text = T::from_unescaped_text(oid, text.as_bytes(), &context);
         let from_binary = T::from_binary(oid, &binary, &context);
         if representable.contains(&pg_value) {
             let value = from_binary.unwrap();
             assert_eq!(from_text.unwrap(), value, "{text}");
-            assert_eq!(from_unescaped_text.unwrap(), value, "{text}");
             assert_eq!(encoded(&value, oid), length_prefixed(&binary), "{text}");
         } else {
-            for result in [from_text, from_unescaped_text, from_binary] {
+            for result in [from_text, from_binary] {
                 assert_out_of_range(result, &text);
             }
         }
@@ -314,7 +312,6 @@ pub(in crate::conversion) fn assert_rejects_other_types_and_lengths<T: WireValue
         ] {
             for result in [
                 T::from_text(other_oid, input, &context),
-                T::from_unescaped_text(other_oid, input, &context),
                 T::from_binary(other_oid, input, &context),
             ] {
                 let error = result.unwrap_err();
@@ -429,21 +426,17 @@ pub(in crate::conversion) fn assert_converts_intervals<T: WireValue, Key: Partia
         }
     }
     for text in ["00:00:00", "1 year 2 mons 3 days 04:05:06.789", "infinity"] {
-        for result in [
-            T::from_text(oid::INTERVAL, text.as_bytes(), &context),
-            T::from_unescaped_text(oid::INTERVAL, text.as_bytes(), &context),
-        ] {
-            assert!(
-                matches!(
-                    &result,
-                    Err(ValueDecodeError {
-                        reason: ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
-                        ..
-                    })
-                ),
-                "{text}: {result:?}"
-            );
-        }
+        let result = T::from_text(oid::INTERVAL, text.as_bytes(), &context);
+        assert!(
+            matches!(
+                &result,
+                Err(ValueDecodeError {
+                    reason: ConversionReason::TypeMismatch(INTERVAL_TEXT_UNSUPPORTED),
+                    ..
+                })
+            ),
+            "{text}: {result:?}"
+        );
     }
 }
 

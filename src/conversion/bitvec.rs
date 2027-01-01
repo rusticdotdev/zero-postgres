@@ -70,7 +70,7 @@ impl ToWireValue for BitVec<u8, Msb0> {
 impl<'a> FromWireValue<'a> for &'a BitSlice<u8, Msb0> {
     fn from_text(
         oid: Oid,
-        _bytes: &'a [u8],
+        _bytes: &[u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
         check_bit_string_oid::<Self>(oid)?;
@@ -109,14 +109,6 @@ impl FromWireValue<'_> for BitVec<u8, Msb0> {
         })?;
         bits.truncate(bit_length as usize);
         Ok(bits)
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(

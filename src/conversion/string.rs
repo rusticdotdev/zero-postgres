@@ -4,7 +4,7 @@
 #[path = "string_tests.rs"]
 mod tests;
 
-use crate::error::{ValueDecodeError, ValueEncodeError};
+use crate::error::{ConversionReason, ValueDecodeError, ValueEncodeError};
 use crate::protocol::types::{Oid, oid};
 use crate::type_registry::{PgTypeKind, TypeRegistry};
 
@@ -53,6 +53,19 @@ fn encode_for_non_builtin_oid(
 impl<'a> FromWireValue<'a> for &'a str {
     fn from_text(
         oid: Oid,
+        _bytes: &[u8],
+        _context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        Err(ValueDecodeError::new::<Self>(
+            oid,
+            ConversionReason::TypeMismatch(
+                "cannot borrow text with escaped characters as &str; decode as String",
+            ),
+        ))
+    }
+
+    fn from_borrowed_text(
+        oid: Oid,
         bytes: &'a [u8],
         _context: &ConnContext,
     ) -> Result<Self, ValueDecodeError> {
@@ -95,14 +108,6 @@ impl FromWireValue<'_> for String {
         simdutf8::compat::from_utf8(bytes)
             .map(|s| s.to_owned())
             .map_err(|_error| ValueDecodeError::malformed::<Self>(oid, "invalid UTF-8"))
-    }
-
-    fn from_unescaped_text(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        Self::from_text(oid, bytes, context)
     }
 
     fn from_binary(
