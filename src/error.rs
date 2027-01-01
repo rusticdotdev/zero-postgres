@@ -65,11 +65,14 @@ impl Severity {
 }
 
 /// PostgreSQL server error/notice message.
-#[derive(Debug, Clone)]
+#[derive(derive_more::Debug, Clone)]
 pub struct ServerError {
     severity: Severity,
+    #[debug("{:?}", self.sqlstate_code())]
     sqlstate_code: [u8; 5],
+    #[debug("{:?}", self.severity_localized())]
     severity_localized: Range<u32>,
+    #[debug("{:?}", self.message())]
     message: Range<u32>,
     payload: Box<str>,
 }

@@ -104,6 +104,22 @@ fn full_payload_accessors() {
 }
 
 #[test]
+fn debug_shows_field_values() {
+    let error = parse(&[
+        (b'S', KOREAN_ERROR),
+        (b'V', "ERROR"),
+        (b'C', "42P01"),
+        (b'M', "relation \"t\"\ndoes not exist"),
+    ]);
+    assert_eq!(
+        format!("{error:?}"),
+        format!(
+            r#"ServerError {{ severity: Error, sqlstate_code: "42P01", severity_localized: "{KOREAN_ERROR}", message: "relation \"t\"\ndoes not exist", payload: "S{KOREAN_ERROR}\0VERROR\0C42P01\0Mrelation \"t\"\ndoes not exist\0\0" }}"#
+        )
+    );
+}
+
+#[test]
 fn full_payload_get() {
     let error = full_payload_error();
     assert_eq!(error.get(field_code::SEVERITY), Some("ERROR"));
