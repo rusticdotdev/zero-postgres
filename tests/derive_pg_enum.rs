@@ -206,7 +206,10 @@ fn mood_context() -> ConnContext {
             oid: MOOD_ARRAY_OID,
             schema: "public".into(),
             name: "_mood".into(),
-            kind: PgTypeKind::Array { element: MOOD_OID },
+            kind: PgTypeKind::Array {
+                element: MOOD_OID,
+                delimiter: b',',
+            },
             same_wire_format_as: None,
         },
         enum_type(OTHER_ENUM_OID, "public", "weather"),
@@ -748,6 +751,7 @@ fn array_of_enum_round_trip() -> TestResult {
             name: "_weather".into(),
             kind: PgTypeKind::Array {
                 element: OTHER_ENUM_OID,
+                delimiter: b',',
             },
             same_wire_format_as: None,
         },
@@ -773,13 +777,10 @@ fn array_of_enum_round_trip() -> TestResult {
 }
 
 #[test]
-fn array_of_enum_decodes_escaped_text() -> TestResult {
+fn array_of_enum_decodes_text() -> TestResult {
     let context = mood_context();
-    let array = <PgArray<Option<Mood>>>::from_text(
-        MOOD_ARRAY_OID,
-        br#"{"\Happy",Sad,NULL,"O\k"}"#,
-        &context,
-    )?;
+    let array =
+        <PgArray<Option<Mood>>>::from_text(MOOD_ARRAY_OID, b"{Happy,Sad,NULL,Ok}", &context)?;
     assert_eq!(
         array.elements(),
         &[Some(Mood::Happy), Some(Mood::Sad), None, Some(Mood::Ok)]

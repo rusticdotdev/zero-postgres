@@ -53,7 +53,10 @@ async fn load_all_types_and_load_types() -> Result<(), Error> {
     assert_eq!(all.get(mood_oid).map(|t| &t.kind), Some(&PgTypeKind::Enum));
     assert_eq!(
         all.get(mood_array_oid).map(|t| &t.kind),
-        Some(&PgTypeKind::Array { element: mood_oid })
+        Some(&PgTypeKind::Array {
+            element: mood_oid,
+            delimiter: b','
+        })
     );
     assert_eq!(
         all.get(best_mood_oid).map(|t| &t.kind),

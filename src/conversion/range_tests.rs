@@ -779,7 +779,10 @@ fn registered_range_allows_the_largest_integer() {
 fn registry_entry_that_is_not_a_range_is_rejected() {
     for kind in [
         PgTypeKind::Enum,
-        PgTypeKind::Array { element: oid::INT4 },
+        PgTypeKind::Array {
+            element: oid::INT4,
+            delimiter: b',',
+        },
         PgTypeKind::Multirange {
             range: oid::INT4RANGE,
         },

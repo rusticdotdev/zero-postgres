@@ -106,7 +106,10 @@ fn load_maps_each_kind() -> Result<(), Error> {
     let mood_array_oid = oid_of(&mut conn, "mood[]")?;
     assert_eq!(
         type_in_schema(&registry, schema, "_mood", mood_array_oid)?.kind,
-        PgTypeKind::Array { element: mood_oid }
+        PgTypeKind::Array {
+            element: mood_oid,
+            delimiter: b','
+        }
     );
     assert_eq!(registry.root_oid(mood_array_oid), mood_array_oid);
 
@@ -154,7 +157,8 @@ fn load_maps_each_kind() -> Result<(), Error> {
     assert_eq!(
         type_in_schema(&registry, schema, "_floatrange", floatrange_array_oid)?.kind,
         PgTypeKind::Array {
-            element: floatrange_oid
+            element: floatrange_oid,
+            delimiter: b','
         }
     );
 
@@ -172,7 +176,10 @@ fn load_maps_each_kind() -> Result<(), Error> {
     let item_array_oid = oid_of(&mut conn, "item[]")?;
     assert_eq!(
         type_in_schema(&registry, schema, "_item", item_array_oid)?.kind,
-        PgTypeKind::Array { element: item_oid }
+        PgTypeKind::Array {
+            element: item_oid,
+            delimiter: b','
+        }
     );
     let nothing_oid = oid_of(&mut conn, "nothing")?;
     assert_eq!(

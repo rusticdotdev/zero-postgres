@@ -185,128 +185,20 @@ fn from_binary_rejects_malformed_arrays() {
     }
 }
 
-#[test]
-fn from_text_decodes_dimensions_and_bounds() {
-    let one_dimension =
-        PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,2,3}", &ConnContext::default()).unwrap();
-    assert_eq!(
-        one_dimension,
-        PgArray::new(&[3], &[1], vec![1, 2, 3]).unwrap()
-    );
-
-    let two_dimensions = PgArray::<i32>::from_text(
-        oid::INT4_ARRAY,
-        b"{{1,2,3},{4,5,6}}",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        two_dimensions,
-        PgArray::new(&[2, 3], &[1, 1], vec![1, 2, 3, 4, 5, 6]).unwrap()
-    );
-
-    let with_bounds = PgArray::<i32>::from_text(
-        oid::INT4_ARRAY,
-        b"[1:2][-1:1]={{1,2,3},{4,5,6}}",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        with_bounds,
-        PgArray::new(&[2, 3], &[1, -1], vec![1, 2, 3, 4, 5, 6]).unwrap()
-    );
-
-    let three_dimensions = PgArray::<i32>::from_text(
-        oid::INT4_ARRAY,
-        b"{{{1},{2}},{{3},{4}}}",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        three_dimensions,
-        PgArray::new(&[2, 2, 1], &[1, 1, 1], vec![1, 2, 3, 4]).unwrap()
-    );
-
-    let empty = PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{}", &ConnContext::default()).unwrap();
-    assert_eq!(empty, PgArray::new(&[], &[], Vec::new()).unwrap());
-}
-
-#[test]
-fn from_text_decodes_null_and_quoted_elements() {
-    let array =
-        PgArray::<Option<i32>>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}", &ConnContext::default())
-            .unwrap();
-    assert_eq!(array.elements(), &[Some(1), None, Some(3)]);
-    PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,NULL,3}", &ConnContext::default()).unwrap_err();
-
-    let text = PgArray::<Option<&str>>::from_borrowed_text(
-        oid::TEXT_ARRAY,
-        br#"{"a,b",NULL,"NULL","","{x}",c}"#,
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        text.elements(),
-        &[
-            Some("a,b"),
-            None,
-            Some("NULL"),
-            Some(""),
-            Some("{x}"),
-            Some("c")
-        ]
-    );
-
-    PgArray::<&str>::from_borrowed_text(oid::TEXT_ARRAY, br#"{"x\"y"}"#, &ConnContext::default())
-        .unwrap_err();
-}
-
-#[test]
-fn from_text_rejects_malformed_arrays() {
-    for malformed in [
-        &b""[..],
-        b"1,2",
-        b"{1,2",
-        b"{1,2}}",
-        b"{1,2}x",
-        b"{{1,2},{3}}",
-        b"{{1,2},3}",
-        b"{{1},2}",
-        b"{1,{2,3}}",
-        b"{1,{2}}",
-        b"{1,{}}",
-        b"{{},1}",
-        b"{",
-        b"{1",
-        b"{1,",
-        b"{1,}",
-        b"{,1}",
-        b"{,}",
-        b"{1,,2}",
-        b"{{1}{2}}",
-        b"{{1},}",
-        b"{,{1}}",
-        b"{{1},,{2}}",
-        b"{{},{{}}}",
-        b"{{{1}},{2}}",
-        b"[1:2]{1,2}",
-        b"[1:2][1:1]={1,2}",
-        b"[a:2]={1,2}",
-        b"{\"1}",
-        b"{{{{{{{1}}}}}}}",
-    ] {
-        PgArray::<i32>::from_text(oid::INT4_ARRAY, malformed, &ConnContext::default()).unwrap_err();
-    }
-    PgArray::<i32>::from_text(oid::INT4, b"{1}", &ConnContext::default()).unwrap_err();
-}
-
 const MOOD: Oid = Oid::new(20084);
 const MOOD_ARRAY: Oid = Oid::new(20085);
 
 fn mood_context() -> ConnContext {
     let registry: TypeRegistry = [
         (MOOD, "mood", PgTypeKind::Enum),
-        (MOOD_ARRAY, "_mood", PgTypeKind::Array { element: MOOD }),
+        (
+            MOOD_ARRAY,
+            "_mood",
+            PgTypeKind::Array {
+                element: MOOD,
+                delimiter: b',',
+            },
+        ),
     ]
     .into_iter()
     .map(|(oid, name, kind)| crate::type_registry::PgType {
@@ -357,7 +249,7 @@ fn registered_array_of_enum_encodes() {
 fn unregistered_array_oid_is_rejected() {
     let bytes = mood_array_bytes();
     PgArray::<&str>::from_binary(MOOD_ARRAY, &bytes, &ConnContext::default()).unwrap_err();
-    PgArray::<&str>::from_borrowed_text(MOOD_ARRAY, b"{sad}", &ConnContext::default()).unwrap_err();
+    PgArray::<&str>::from_text(MOOD_ARRAY, b"{sad}", &ConnContext::default()).unwrap_err();
     PgArray::<&str>::from_binary(MOOD, &bytes, &mood_context()).unwrap_err();
 
     let array = PgArray::new(&[1], &[1], vec!["sad"]).unwrap();
@@ -388,7 +280,7 @@ fn registry_entry_that_is_not_an_array_is_rejected() {
     let mut buf = Vec::new();
     array.encode(MOOD, &mut buf, &context).unwrap_err();
     assert!(buf.is_empty());
-    PgArray::<&str>::from_borrowed_text(MOOD, b"{sad}", &context).unwrap_err();
+    PgArray::<&str>::from_text(MOOD, b"{sad}", &context).unwrap_err();
 }
 
 const EMAIL: Oid = Oid::new(20090);
@@ -397,7 +289,14 @@ const EMAIL_ARRAY: Oid = Oid::new(20091);
 fn email_context() -> ConnContext {
     let registry: TypeRegistry = [
         (EMAIL, "email", PgTypeKind::Domain { base: oid::TEXT }),
-        (EMAIL_ARRAY, "_email", PgTypeKind::Array { element: EMAIL }),
+        (
+            EMAIL_ARRAY,
+            "_email",
+            PgTypeKind::Array {
+                element: EMAIL,
+                delimiter: b',',
+            },
+        ),
     ]
     .into_iter()
     .map(|(oid, name, kind)| crate::type_registry::PgType {
@@ -463,231 +362,412 @@ fn from_binary_accepts_six_dimensions_and_zero_length_axes() {
     .unwrap_err();
 }
 
-#[test]
-fn from_text_accepts_six_dimensions_and_any_case_null() {
-    let array = PgArray::<i32>::from_text(
-        oid::INT4_ARRAY,
-        b"[0:0][0:0][0:0][0:0][0:0][0:0]={{{{{{7}}}}}}",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(array, PgArray::new(&[1; 6], &[0; 6], vec![7]).unwrap());
+// ─── Text Grammar ────────────────────────────────────────────────────────────
 
-    let nulls = PgArray::<Option<i32>>::from_text(
-        oid::INT4_ARRAY,
-        b"{null,NuLl,1}",
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(nulls.elements(), &[None, None, Some(1)]);
+const TEXT_ARRAY_WITH_DELIMITER: Oid = Oid::new(20100);
+const DELIMITERS: [u8; 3] = *b",;:";
+const WHITESPACE: [char; 6] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r'];
+
+type Elements = Vec<Option<String>>;
+
+fn delimiter_context(delimiter: u8) -> ConnContext {
+    let registry: TypeRegistry = [crate::type_registry::PgType {
+        oid: TEXT_ARRAY_WITH_DELIMITER,
+        schema: "public".into(),
+        name: "_text_with_delimiter".into(),
+        kind: PgTypeKind::Array {
+            element: oid::TEXT,
+            delimiter,
+        },
+        same_wire_format_as: None,
+    }]
+    .into_iter()
+    .collect();
+    ConnContext::new(Arc::new(registry), ReportedParameters::default())
 }
 
-#[test]
-fn from_text_rejects_malformed_bounds() {
-    for malformed in [
-        &b"[1:1][1:1][1:1][1:1][1:1][1:1][1:1]={{{{{{{1}}}}}}}"[..],
-        b"[1:2={1,2}",
-        b"[1]={1}",
-        b"[99999999999:99999999999]={1}",
-        b"[1:1]",
-        b"[1:1]=",
-        b"[1:1]x{1}",
-        b"[1:3]={1,2}",
-        b"[1:2]={}",
-        b"[1:0]={}",
-        b"[2:1:2]={1}",
-        b"[1:]={1}",
-        b"[2:0]={1}",
-        b"[-2147483648:2147483647]={1}",
-        b"[1:2][1:1]={{1,2}}",
+fn decode<'a, T: FromWireValue<'a>>(
+    text: &'a str,
+    context: &ConnContext,
+) -> Result<PgArray<T>, ValueDecodeError> {
+    PgArray::from_borrowed_text(TEXT_ARRAY_WITH_DELIMITER, text.as_bytes(), context)
+}
+
+fn server_element_text(element: &Option<String>, delimiter: char) -> String {
+    let Some(element) = element else {
+        return "NULL".to_owned();
+    };
+    let needs_quotes = element.is_empty()
+        || element.eq_ignore_ascii_case("null")
+        || element.contains(['{', '}', '"', '\\', delimiter])
+        || element.contains(WHITESPACE);
+    if needs_quotes {
+        format!("\"{}\"", element.replace('\\', r"\\").replace('"', "\\\""))
+    } else {
+        element.clone()
+    }
+}
+
+fn server_sub_array_text(shape: &[usize], elements: &[String], delimiter: &str) -> String {
+    match shape {
+        [] => elements.concat(),
+        [axis_length, inner_shape @ ..] => {
+            let items: Vec<String> = elements
+                .chunks(elements.len() / axis_length)
+                .map(|chunk| server_sub_array_text(inner_shape, chunk, delimiter))
+                .collect();
+            format!("{{{}}}", items.join(delimiter))
+        }
+    }
+}
+
+fn server_text(array: &PgArray<Option<String>>, delimiter: u8) -> String {
+    if array.elements().is_empty() {
+        return "{}".to_owned();
+    }
+    let delimiter = char::from(delimiter);
+    let elements: Vec<String> = array
+        .elements()
+        .iter()
+        .map(|element| server_element_text(element, delimiter))
+        .collect();
+    let items = server_sub_array_text(array.shape(), &elements, &delimiter.to_string());
+    if array.start_indices().iter().all(|&start| start == 1) {
+        return items;
+    }
+    let bounds: String = array
+        .start_indices()
+        .iter()
+        .zip(array.shape())
+        .map(|(&start, &axis_length)| {
+            format!("[{start}:{}]", i64::from(start) + axis_length as i64 - 1)
+        })
+        .collect();
+    format!("{bounds}={items}")
+}
+
+fn elements_of_every_form() -> Elements {
+    let alphabet = [
+        ",", ";", ":", "{", "}", "\"", "\\", " ", "a", "[", "\u{d55c}",
+    ];
+    let mut elements: Elements = vec![None, Some(String::new())];
+    let mut shorter = vec![String::new()];
+    for _ in 0..3 {
+        shorter = shorter
+            .iter()
+            .flat_map(|prefix| alphabet.map(|last| format!("{prefix}{last}")))
+            .collect();
+        elements.extend(shorter.iter().cloned().map(Some));
+    }
+    for ascii in '\u{1}'..='\u{7f}' {
+        elements.extend([
+            Some(ascii.to_string()),
+            Some(format!("a{ascii}")),
+            Some(format!("{ascii}a")),
+        ]);
+    }
+    for length in 0..70 {
+        let run = "x".repeat(length);
+        elements.extend([
+            Some(run.clone()),
+            Some(format!("{run} {run}")),
+            Some(format!("{run}\"{run}\\{run}")),
+            Some("\\".repeat(length)),
+        ]);
+    }
+    for near_null in [
+        "NULL", "null", "nULL", "NULl", "nul", "nulls", "xNULL", " NULL", "NULL ", "\"NULL\"",
+        "\u{85}", "\u{a0}", "\u{3000}",
     ] {
-        PgArray::<i32>::from_text(oid::INT4_ARRAY, malformed, &ConnContext::default()).unwrap_err();
+        elements.push(Some(near_null.to_owned()));
+    }
+    elements
+}
+
+fn shapes(ndim: usize, longest_axis: usize) -> Vec<Vec<usize>> {
+    (0..ndim).fold(vec![Vec::new()], |outer_shapes, _| {
+        outer_shapes
+            .iter()
+            .flat_map(|outer| {
+                (1..=longest_axis).map(|axis_length| [&outer[..], &[axis_length]].concat())
+            })
+            .collect()
+    })
+}
+
+fn array_of_shape(shape: &[usize], start_indices: &[i32]) -> PgArray<Option<String>> {
+    let elements = [
+        Some("a"),
+        None,
+        Some("}"),
+        Some("b"),
+        Some("\""),
+        Some(""),
+        Some(","),
+    ];
+    let elements = elements
+        .iter()
+        .cycle()
+        .take(shape.iter().product())
+        .map(|element| element.map(str::to_owned))
+        .collect();
+    PgArray::new(shape, start_indices, elements).unwrap()
+}
+
+fn assert_accepts_only_server_text(text: &str, delimiter: u8, context: &ConnContext) {
+    match decode::<Option<String>>(text, context) {
+        Ok(array) => assert_eq!(server_text(&array, delimiter), text),
+        Err(error) => assert!(
+            matches!(error.reason, ConversionReason::Malformed(_)),
+            "{text}: {error}"
+        ),
     }
 }
 
-const NO_CLOSING_QUOTE: &str = "array element has no closing quote";
-
-fn text_array<'a, T: FromWireValue<'a>>(text: &'a [u8]) -> PgArray<T> {
-    PgArray::from_borrowed_text(oid::TEXT_ARRAY, text, &ConnContext::default()).unwrap()
-}
-
-fn assert_malformed<T: core::fmt::Debug>(result: Result<T, ValueDecodeError>, message: &str) {
-    assert!(
-        matches!(
-            &result,
-            Err(ValueDecodeError { reason: ConversionReason::Malformed(reason), .. }) if *reason == message
-        ),
-        "{result:?}"
-    );
+fn for_each_token_sequence(
+    text: &mut String,
+    tokens: &[&str],
+    longest: usize,
+    visit: &mut impl FnMut(&str),
+) {
+    visit(text);
+    if longest == 0 {
+        return;
+    }
+    let length = text.len();
+    for token in tokens {
+        text.push_str(token);
+        for_each_token_sequence(text, tokens, longest - 1, visit);
+        text.truncate(length);
+    }
 }
 
 #[test]
-fn from_text_unescapes_quoted_elements() {
-    for (text, expected) in [
-        (&br#"{"a\"b"}"#[..], r#"a"b"#),
-        (br#"{"a\\b"}"#, r"a\b"),
-        (br#"{"\""}"#, "\""),
-        (br#"{"\\"}"#, r"\"),
-        (br#"{"\\\\"}"#, r"\\"),
-        (br#"{"\\\\\\"}"#, r"\\\"),
-        (br#"{"\\\""}"#, r#"\""#),
-        (br#"{"\"\\"}"#, r#""\"#),
-        (br#"{"\"ab"}"#, r#""ab"#),
-        (br#"{"ab\""}"#, r#"ab""#),
-        (br#"{"\"ab\""}"#, r#""ab""#),
-        (br#"{"ab\\"}"#, r"ab\"),
-        (br#"{"\\ab"}"#, r"\ab"),
-        (br#"{"a\"b\\c\"d"}"#, r#"a"b\c"d"#),
-        (
-            br#"{"{\"a\": [1, 2], \"b\": {}}"}"#,
-            r#"{"a": [1, 2], "b": {}}"#,
-        ),
-        (br#"{"\",{},\\"}"#, r#"",{},\"#),
-        (br#"{"NULL\""}"#, r#"NULL""#),
+fn from_text_reads_every_element_form() {
+    let elements = elements_of_every_form();
+    for delimiter in DELIMITERS {
+        let context = delimiter_context(delimiter);
+        let all = PgArray::new(&[elements.len()], &[1], elements.clone()).unwrap();
+        assert_eq!(
+            decode(&server_text(&all, delimiter), &context).unwrap(),
+            all
+        );
+
+        for element in &elements {
+            let array = PgArray::new(&[1], &[1], vec![element.clone()]).unwrap();
+            let text = server_text(&array, delimiter);
+            assert_eq!(decode(&text, &context).unwrap(), array, "{text}");
+
+            let borrowed = decode::<Option<&str>>(&text, &context);
+            if text.contains('\\') {
+                assert!(
+                    matches!(
+                        borrowed.as_ref().unwrap_err().reason,
+                        ConversionReason::TypeMismatch(_)
+                    ),
+                    "{text}: {borrowed:?}"
+                );
+            } else {
+                let borrowed = borrowed.unwrap().into_elements();
+                assert_eq!(borrowed, [element.as_deref()], "{text}");
+                if let [Some(value)] = borrowed[..] {
+                    assert!(text.as_bytes().as_ptr_range().contains(&value.as_ptr()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn from_text_reads_every_shape_and_bound() {
+    for delimiter in DELIMITERS {
+        let context = delimiter_context(delimiter);
+        let assert_reads = |array: &PgArray<Option<String>>| {
+            let text = server_text(array, delimiter);
+            assert_eq!(&decode(&text, &context).unwrap(), array, "{text}");
+        };
+        assert_reads(&PgArray::new(&[], &[], Vec::new()).unwrap());
+        for ndim in 1..=MAX_DIMENSIONS {
+            for shape in shapes(ndim, 3) {
+                assert_reads(&array_of_shape(&shape, &vec![1; ndim]));
+            }
+            for shape in shapes(ndim, 2) {
+                for axis in 0..ndim {
+                    for start_index in [i32::MIN, -10, -1, 0, 2, 19, i32::MAX - 1] {
+                        let mut start_indices = vec![1; ndim];
+                        start_indices[axis] = start_index;
+                        assert_reads(&array_of_shape(&shape, &start_indices));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn from_text_rejects_text_the_server_never_sends() {
+    for delimiter in *b",;" {
+        let context = delimiter_context(delimiter);
+        let element_tokens = ["{", "}", ",", ";", "\"", "\\", " ", "a", "NULL", "null"];
+        for_each_token_sequence(
+            &mut "{".to_owned(),
+            &element_tokens,
+            5,
+            &mut |text: &str| assert_accepts_only_server_text(text, delimiter, &context),
+        );
+    }
+
+    let context = delimiter_context(b',');
+    let bound_tokens = ["0", "1", "2", "-", "+", ":", "]", "[", "=", " "];
+    for_each_token_sequence(
+        &mut "[".to_owned(),
+        &bound_tokens,
+        5,
+        &mut |bounds: &str| {
+            for items in ["]={a}", "]={a,a}", "]={{a,a}}", "{a}"] {
+                assert_accepts_only_server_text(&format!("{bounds}{items}"), b',', &context);
+            }
+        },
+    );
+
+    let single_token_edits = element_tokens_and_bound_tokens();
+    for text in [
+        "",
+        "{}",
+        r#"{{a,"b c"},{NULL,"\""}}"#,
+        r#"{{{a},{"{"}},{{c},{d}}}"#,
+        "{{{{{{a}}}}}}",
+        "{{{{{{a,b},{c,d}}}}}}",
+        r#"[0:1][-3:-2]={{a,b},{"\\","}"}}"#,
+        "[-2147483648:-2147483647]={a,b}",
+        "[2147483646:2147483647]={a,b}",
+        "[2:2][1:1][1:1][1:1][1:1][1:1]={{{{{{a}}}}}}",
     ] {
-        assert_eq!(
-            text_array::<String>(text),
-            PgArray::new(&[1], &[1], vec![expected.to_owned()]).unwrap()
-        );
+        assert_accepts_only_server_text(text, b',', &context);
+        for position in (0..=text.len()).filter(|&position| text.is_char_boundary(position)) {
+            let (before, after) = text.split_at(position);
+            assert_accepts_only_server_text(before, b',', &context);
+            for token in &single_token_edits {
+                assert_accepts_only_server_text(&format!("{before}{token}{after}"), b',', &context);
+                if !after.is_empty() {
+                    assert_accepts_only_server_text(
+                        &format!("{before}{token}{}", &after[1..]),
+                        b',',
+                        &context,
+                    );
+                }
+            }
+            if !after.is_empty() {
+                assert_accepts_only_server_text(
+                    &format!("{before}{}", &after[1..]),
+                    b',',
+                    &context,
+                );
+            }
+        }
+    }
+    for text in [
+        "{{{{{{{a}}}}}}}",
+        "[2:2][1:1][1:1][1:1][1:1][1:1][1:1]={{{{{{{a}}}}}}}",
+        "[-2147483648:2147483647]={a}",
+        "[2:99999999999]={a}",
+    ] {
+        decode::<String>(text, &context).unwrap_err();
     }
 }
 
-#[test]
-fn from_text_unescapes_runs_of_any_length() {
-    for run_length in 0..100 {
-        let run = "x".repeat(run_length);
-        let text = format!(r#"{{"{run}\"{run}\\{run}"}}"#);
-        assert_eq!(
-            text_array::<String>(text.as_bytes()).elements(),
-            &[format!(r#"{run}"{run}\{run}"#)]
-        );
-
-        let backslashes = format!(r#"{{"{}"}}"#, r"\\".repeat(run_length));
-        assert_eq!(
-            text_array::<String>(backslashes.as_bytes()).elements(),
-            &[r"\".repeat(run_length)]
-        );
-    }
+fn element_tokens_and_bound_tokens() -> Vec<String> {
+    [
+        "{", "}", "\"", "\\", ",", "a", "NULL", "[", "]", ":", "=", "-", "+", "0", "1", "{a}",
+        "{},", "\"\"",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(WHITESPACE.map(String::from))
+    .collect()
 }
 
 #[test]
-fn from_text_unescapes_multi_byte_characters() {
-    let text = "{\"\u{d55c}\\\"\u{ae00}\",\"\\\\\u{1f600}\\\\\",\"\u{e9}\\\"\",\u{e9}}";
+fn from_text_reads_arrays_nested_in_elements() {
+    let context = ConnContext::new(
+        Arc::new(
+            [crate::type_registry::PgType {
+                oid: TEXT_ARRAY_WITH_DELIMITER,
+                schema: "public".into(),
+                name: "_text_array_domain".into(),
+                kind: PgTypeKind::Array {
+                    element: oid::TEXT_ARRAY,
+                    delimiter: b',',
+                },
+                same_wire_format_as: None,
+            }]
+            .into_iter()
+            .collect::<TypeRegistry>(),
+        ),
+        ReportedParameters::default(),
+    );
+    let inner_arrays: Vec<PgArray<Option<String>>> = elements_of_every_form()
+        .chunks(7)
+        .map(|elements| PgArray::new(&[elements.len()], &[1], elements.to_vec()).unwrap())
+        .collect();
+    let inner_texts = inner_arrays
+        .iter()
+        .map(|inner| Some(server_text(inner, b',')))
+        .collect();
+    let outer = PgArray::new(&[inner_arrays.len()], &[1], inner_texts).unwrap();
     assert_eq!(
-        text_array::<String>(text.as_bytes()).elements(),
-        &["\u{d55c}\"\u{ae00}", "\\\u{1f600}\\", "\u{e9}\"", "\u{e9}"]
+        decode::<PgArray<Option<String>>>(&server_text(&outer, b','), &context)
+            .unwrap()
+            .into_elements(),
+        inner_arrays
     );
 }
 
 #[test]
-fn from_text_decodes_escaped_elements_among_plain_elements() {
+fn from_text_rejects_null_for_elements_without_null() {
+    let error = PgArray::<i32>::from_text(oid::INT4_ARRAY, b"{1,NULL}", &ConnContext::default())
+        .unwrap_err();
+    assert!(matches!(error.reason, ConversionReason::UnexpectedNull));
+}
+
+#[derive(Debug, PartialEq)]
+struct Label(String);
+
+impl FromWireValue<'_> for Label {
+    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
+        String::from_text(oid, bytes, context).map(Self)
+    }
+
+    fn from_binary(
+        oid: Oid,
+        bytes: &[u8],
+        context: &ConnContext,
+    ) -> Result<Self, ValueDecodeError> {
+        String::from_binary(oid, bytes, context).map(Self)
+    }
+}
+
+#[test]
+fn from_text_reads_escaped_elements_as_a_type_with_only_the_required_methods() {
     assert_eq!(
-        text_array::<Option<String>>(
-            br#"{"a long element with \" in it",plain,"\"","quoted, plain","\\x",NULL,"NULL","","y\\"}"#
-        )
-        .elements(),
-        &[
-            Some(r#"a long element with " in it"#.to_owned()),
-            Some("plain".to_owned()),
-            Some("\"".to_owned()),
-            Some("quoted, plain".to_owned()),
-            Some(r"\x".to_owned()),
-            None,
-            Some("NULL".to_owned()),
-            Some(String::new()),
-            Some(r"y\".to_owned()),
-        ]
+        PgArray::<Label>::from_text(oid::TEXT_ARRAY, br#"{"a\"b",c}"#, &ConnContext::default())
+            .unwrap()
+            .into_elements(),
+        [Label("a\"b".to_owned()), Label("c".to_owned())]
     );
 }
 
 #[test]
-fn from_text_unescapes_elements_of_any_dimensions() {
+fn from_text_reads_escaped_bytea_elements() {
     assert_eq!(
-        text_array::<String>(br#"{{"\"",b},{"c,\\","{d}"}}"#),
-        PgArray::new(
-            &[2, 2],
-            &[1, 1],
-            vec![
-                "\"".to_owned(),
-                "b".to_owned(),
-                r"c,\".to_owned(),
-                "{d}".to_owned()
-            ]
+        PgArray::<Vec<u8>>::from_text(
+            oid::BYTEA_ARRAY,
+            br#"{"\\x00ff","\\x","a\"b\\\\c\\001"}"#,
+            &ConnContext::default(),
         )
         .unwrap()
-    );
-    assert_eq!(
-        text_array::<String>(br#"[0:1][-2:-2]={{"}\""},{"\\{"}}"#),
-        PgArray::new(
-            &[2, 1],
-            &[0, -2],
-            vec![r#"}""#.to_owned(), r"\{".to_owned()]
-        )
-        .unwrap()
-    );
-}
-
-#[test]
-fn from_text_rejects_unterminated_quoted_elements() {
-    for text in [
-        &br#"{""#[..],
-        br#"{"a"#,
-        br#"{"a}"#,
-        br#"{"\"#,
-        br#"{"a\"#,
-        br#"{"\\"#,
-        br#"{"\\\"#,
-        br#"{"\""#,
-        br#"{"a\"}"#,
-        br#"{"a\"b"#,
-        br#"{"a\"b\"#,
-        br#"{"a\\b\"}"#,
-        br#"{"a\"b","c"#,
-        br#"{"a\"b","c\"#,
-    ] {
-        assert_malformed(
-            PgArray::<String>::from_text(oid::TEXT_ARRAY, text, &ConnContext::default()),
-            NO_CLOSING_QUOTE,
-        );
-    }
-    assert_malformed(
-        PgArray::<String>::from_text(oid::TEXT_ARRAY, br#"{"a\"b""#, &ConnContext::default()),
-        "array has no closing }",
-    );
-}
-
-#[test]
-fn from_text_rejects_malformed_text_elements() {
-    for text in [
-        &b"{a,,b}"[..],
-        b"{a,}",
-        b"{,a}",
-        br#"{"a"b}"#,
-        br#"{"a""b"}"#,
-        br#"{"a"{b}}"#,
-        br#"{a"b"}"#,
-        br"{a\b}",
-        b"{a{b}",
-        b"{a,{b}",
-        br#"{{"a"},"b"}"#,
-        br#"{"a",{"b"}}"#,
-        br#"{{"a"}{"b"}}"#,
-    ] {
-        PgArray::<String>::from_text(oid::TEXT_ARRAY, text, &ConnContext::default()).unwrap_err();
-    }
-}
-
-#[test]
-fn from_text_unescapes_bytea_elements() {
-    let array = PgArray::<Vec<u8>>::from_text(
-        oid::BYTEA_ARRAY,
-        br#"{"\\x00ff","\\x","a\"b\\\\c\\001"}"#,
-        &ConnContext::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        array.elements(),
-        &[vec![0x00, 0xff], vec![], b"a\"b\\c\x01".to_vec()]
+        .into_elements(),
+        [vec![0x00, 0xff], vec![], b"a\"b\\c\x01".to_vec()]
     );
 }
 
@@ -758,6 +838,7 @@ fn from_text_unescapes_ranges_of_arrays() {
             "_int4arrayrange",
             PgTypeKind::Array {
                 element: INT4_ARRAY_RANGE,
+                delimiter: b',',
             },
         ),
     ]
@@ -783,66 +864,5 @@ fn from_text_unescapes_ranges_of_arrays() {
             lower: Bound::Included(PgArray::new(&[2], &[1], vec![1, 2]).unwrap()),
             upper: Bound::Excluded(PgArray::new(&[2], &[1], vec![3, 4]).unwrap()),
         }]
-    );
-}
-
-#[test]
-fn from_text_borrows_elements_without_escapes_only() {
-    let text = br#"{"a b",c}"#;
-    let array = text_array::<&str>(text);
-    assert_eq!(array.elements(), &["a b", "c"]);
-    assert_eq!(array.elements()[0].as_ptr(), text[2..].as_ptr());
-
-    for result in [
-        PgArray::<&str>::from_borrowed_text(
-            oid::TEXT_ARRAY,
-            br#"{"a\"b"}"#,
-            &ConnContext::default(),
-        )
-        .map(|_array| ()),
-        PgArray::<&[u8]>::from_borrowed_text(
-            oid::BYTEA_ARRAY,
-            br#"{"\\x00"}"#,
-            &ConnContext::default(),
-        )
-        .map(|_array| ()),
-    ] {
-        assert!(
-            matches!(
-                &result,
-                Err(ValueDecodeError {
-                    reason: ConversionReason::TypeMismatch(_),
-                    ..
-                })
-            ),
-            "{result:?}"
-        );
-    }
-}
-
-#[derive(Debug, PartialEq)]
-struct Label(String);
-
-impl FromWireValue<'_> for Label {
-    fn from_text(oid: Oid, bytes: &[u8], context: &ConnContext) -> Result<Self, ValueDecodeError> {
-        String::from_text(oid, bytes, context).map(Self)
-    }
-
-    fn from_binary(
-        oid: Oid,
-        bytes: &[u8],
-        context: &ConnContext,
-    ) -> Result<Self, ValueDecodeError> {
-        String::from_binary(oid, bytes, context).map(Self)
-    }
-}
-
-#[test]
-fn from_text_reads_escaped_elements_as_a_type_with_only_the_required_methods() {
-    assert_eq!(
-        PgArray::<Label>::from_text(oid::TEXT_ARRAY, br#"{"a\"b",c}"#, &ConnContext::default())
-            .unwrap()
-            .into_elements(),
-        [Label("a\"b".to_owned()), Label("c".to_owned())]
     );
 }

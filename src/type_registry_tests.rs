@@ -17,6 +17,7 @@ fn catalog_row(oid: Oid, name: &str, typtype: u8, typcategory: u8) -> CatalogRow
         name: name.into(),
         typtype: i32::from(typtype),
         typcategory: i32::from(typcategory),
+        typdelim: i32::from(b','),
         typelem: Oid::new(0),
         typbasetype: Oid::new(0),
         range_subtype: None,
@@ -141,6 +142,7 @@ fn from_catalog_rows_maps_kinds() {
     domain.typbasetype = oid::TEXT;
     let mut array = catalog_row(Oid::new(20086), "_mood", b'b', b'A');
     array.typelem = Oid::new(20084);
+    array.typdelim = i32::from(b';');
     let mut range = catalog_row(Oid::new(20087), "floatrange", b'r', b'R');
     range.range_subtype = Some(oid::FLOAT8);
     let mut multirange = catalog_row(Oid::new(20088), "floatmultirange", b'm', b'R');
@@ -183,7 +185,8 @@ fn from_catalog_rows_maps_kinds() {
     assert_eq!(
         types.get(Oid::new(20086)).unwrap().kind,
         PgTypeKind::Array {
-            element: Oid::new(20084)
+            element: Oid::new(20084),
+            delimiter: b';'
         }
     );
     assert_eq!(
@@ -363,6 +366,7 @@ fn oid_by_name_matches_the_whole_name_with_case() {
             "_mood",
             PgTypeKind::Array {
                 element: Oid::new(20084),
+                delimiter: b',',
             },
             None,
         ),
@@ -416,6 +420,7 @@ fn root_oid_of_other_kinds_is_unchanged() {
             "_mood",
             PgTypeKind::Array {
                 element: Oid::new(20090),
+                delimiter: b',',
             },
             None,
         ),
@@ -882,10 +887,11 @@ fn from_catalog_sorts_and_resolves_root_oids() {
     );
 }
 
-const CATALOG_COLUMN_OIDS: [Oid; 12] = [
+const CATALOG_COLUMN_OIDS: [Oid; 13] = [
     oid::INT8,
     oid::TEXT,
     oid::TEXT,
+    oid::INT4,
     oid::INT4,
     oid::INT4,
     oid::INT8,
@@ -975,6 +981,7 @@ fn catalog_type_from_binary_row_decodes_each_column() {
         binary_value("item", oid::TEXT),
         binary_value(i32::from(b'c'), oid::INT4),
         binary_value(i32::from(b'C'), oid::INT4),
+        binary_value(i32::from(b','), oid::INT4),
         binary_value(0_i64, oid::INT8),
         binary_value(0_i64, oid::INT8),
         None,
@@ -1012,6 +1019,7 @@ fn catalog_type_from_binary_row_decodes_each_column() {
         binary_value("floatrange", oid::TEXT),
         binary_value(i32::from(b'r'), oid::INT4),
         binary_value(i32::from(b'R'), oid::INT4),
+        binary_value(i32::from(b','), oid::INT4),
         binary_value(0_i64, oid::INT8),
         binary_value(0_i64, oid::INT8),
         binary_value(i64::from(oid::FLOAT8.get()), oid::INT8),
@@ -1034,6 +1042,7 @@ fn catalog_type_from_binary_row_decodes_each_column() {
         binary_value("citext", oid::TEXT),
         binary_value(i32::from(b'b'), oid::INT4),
         binary_value(i32::from(b'S'), oid::INT4),
+        binary_value(i32::from(b','), oid::INT4),
         binary_value(0_i64, oid::INT8),
         binary_value(0_i64, oid::INT8),
         None,
@@ -1055,6 +1064,7 @@ fn catalog_type_from_text_row_decodes_each_column() {
         text_value("item"),
         text_value("99"),
         text_value("67"),
+        text_value("44"),
         text_value("0"),
         text_value("0"),
         None,
@@ -1086,6 +1096,7 @@ fn catalog_type_from_text_row_decodes_each_column() {
         text_value("floatmultirange"),
         text_value("109"),
         text_value("82"),
+        text_value("44"),
         text_value("0"),
         text_value("0"),
         None,
@@ -1108,6 +1119,7 @@ fn catalog_type_from_text_row_decodes_each_column() {
         text_value("email"),
         text_value("100"),
         text_value("83"),
+        text_value("44"),
         text_value("0"),
         text_value("25"),
         None,
@@ -1130,6 +1142,7 @@ fn catalog_type_from_row_rejects_invalid_columns() {
             binary_value("mood", oid::TEXT),
             binary_value(i32::from(b'e'), oid::INT4),
             binary_value(i32::from(b'E'), oid::INT4),
+            binary_value(i32::from(b','), oid::INT4),
             binary_value(0_i64, oid::INT8),
             binary_value(0_i64, oid::INT8),
             None,
@@ -1161,7 +1174,7 @@ fn catalog_type_from_row_rejects_invalid_columns() {
     catalog_type_from_binary_row(&null_name).unwrap_err();
 
     let mut null_typsend = enum_row();
-    null_typsend[9] = None;
+    null_typsend[10] = None;
     catalog_type_from_binary_row(&null_typsend).unwrap_err();
 
     let mut range_without_subtype = enum_row();

@@ -29,7 +29,7 @@ pub enum PgTypeKind {
     Base,
     Enum,
     Domain { base: Oid },
-    Array { element: Oid },
+    Array { element: Oid, delimiter: u8 },
     Range { subtype: Oid },
     Multirange { range: Oid },
     Composite { fields: Vec<(String, Oid)> },
@@ -97,6 +97,7 @@ SELECT
     t.typname::text,
     ascii(t.typtype::text),
     ascii(t.typcategory::text),
+    ascii(t.typdelim::text),
     t.typelem::int8,
     t.typbasetype::int8,
     r.rngsubtype::int8,
@@ -252,6 +253,7 @@ pub(crate) struct CatalogRow {
     pub(crate) name: String,
     pub(crate) typtype: i32,
     pub(crate) typcategory: i32,
+    pub(crate) typdelim: i32,
     pub(crate) typelem: Oid,
     pub(crate) typbasetype: Oid,
     pub(crate) range_subtype: Option<Oid>,
@@ -267,6 +269,7 @@ impl TryFrom<CatalogRow> for PgType {
     fn try_from(row: CatalogRow) -> Result<Self, Error> {
         let typtype = u8::try_from(row.typtype).unwrap_or(0);
         let typcategory = u8::try_from(row.typcategory).unwrap_or(0);
+        let typdelim = u8::try_from(row.typdelim).unwrap_or(0);
         let kind = match (typtype, typcategory) {
             (b'e', _) => PgTypeKind::Enum,
             (b'd', _) => PgTypeKind::Domain {
@@ -298,6 +301,7 @@ impl TryFrom<CatalogRow> for PgType {
             }
             (b'b', b'A') => PgTypeKind::Array {
                 element: row.typelem,
+                delimiter: typdelim,
             },
             _ => PgTypeKind::Base,
         };
@@ -319,6 +323,7 @@ type CatalogColumns = (
     String,
     i32,
     i32,
+    i32,
     Oid,
     Oid,
     Option<Oid>,
@@ -336,6 +341,7 @@ impl From<CatalogColumns> for CatalogRow {
             name,
             typtype,
             typcategory,
+            typdelim,
             typelem,
             typbasetype,
             range_subtype,
@@ -350,6 +356,7 @@ impl From<CatalogColumns> for CatalogRow {
             name,
             typtype,
             typcategory,
+            typdelim,
             typelem,
             typbasetype,
             range_subtype,

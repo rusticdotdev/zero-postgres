@@ -599,7 +599,14 @@ fn nested_context() -> ConnContext {
         ),
         (PRICE, "price", PgTypeKind::Domain { base: oid::NUMERIC }),
         (OWN_BASE, "own_base", PgTypeKind::Domain { base: OWN_BASE }),
-        (MOODS, "_mood", PgTypeKind::Array { element: MOOD }),
+        (
+            MOODS,
+            "_mood",
+            PgTypeKind::Array {
+                element: MOOD,
+                delimiter: b',',
+            },
+        ),
         (BEST_MOOD, "best_mood", PgTypeKind::Domain { base: MOOD }),
         (HSTORE, "hstore", PgTypeKind::Base),
         (TAGS, "tags", PgTypeKind::Domain { base: HSTORE }),

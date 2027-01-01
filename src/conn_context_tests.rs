@@ -24,6 +24,7 @@ fn mood_registry() -> TypeRegistry {
         name: "mood".into(),
         typtype: i32::from(b'e'),
         typcategory: i32::from(b'E'),
+        typdelim: i32::from(b','),
         typelem: Oid::new(0),
         typbasetype: Oid::new(0),
         range_subtype: None,
