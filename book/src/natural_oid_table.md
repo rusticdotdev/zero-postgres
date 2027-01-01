@@ -39,7 +39,7 @@ Read [Data Types](data_types.md) to understand what a natural OID is.
 | `date` | `daterange` | `3912` |
 | `timestamp` | `tsrange` | `3908` |
 | `timestamptz` | `tstzrange` | `3910` |
-| other | compile error | |
+| other | `ParamsEncodeError::NoNaturalOid` | |
 
 ## Array
 
@@ -68,7 +68,7 @@ Read [Data Types](data_types.md) to understand what a natural OID is.
 | `daterange` | `_daterange` | `3913` |
 | `tsrange` | `_tsrange` | `3909` |
 | `tstzrange` | `_tstzrange` | `3911` |
-| other | compile error | |
+| other | `ParamsEncodeError::NoNaturalOid` | |
 
 ## `with-jiff` (`jiff` crate)
 
