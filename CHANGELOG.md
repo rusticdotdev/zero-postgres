@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.15.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.14.0...v0.15.0) - 2027-01-02
+
+v0.15.0 fixes many bugs in encoding/decoding functions and `Conn::transaction` and `Conn::pipeline` cleanup behavior
+
+### <!-- 0 -->New features
+- [**breaking**] return the number of fetched rows from `UnnamedPortal::exec` and `UnnamedPortal::exec_foreach` instead of whether more rows are left, so that `while portal.exec(100, &mut handler)? > 0` also processes the last rows
+- support reading a `NUMERIC` value as `String` in `exec`
+- add `Conn::exec_batch_drop`
+- add pool_max_lifetime
+- [**breaking**] add TCP connect, socket read and write timeouts and rename other timeouts
+
+### <!-- 1 -->Bug fixes
+- `Conn::close` now gracefully closes.
+- [**breaking**] When the closure of `Conn::pipeline` returns `Err`, roll back the statements queued after the last `Pipeline::sync` instead of committing them
+- The library does not check the bound for domain types because it depends on the collation.
+- Read ranges whose bounds contain quotes or backslashes
+- Reject range text that PostgreSQL never sends, such as `[,5)`
+- Correctly parse array text with delimiters
+- The SQLSTATE code (`[u8;5]`), severity (`Vec<u8>`), message are now printed as readable strings instead of byte array in `Debug`
+- Reset the async message handler and the type registry when a connection returns to the pool
+- Send `time::OffsetDateTime` values whose UTC date is outside years -9999 to 9999
+- Correctly handle/reject infinity temporal types or numeric type
+- Correctly check the supported precision and range of temporal types and numeric types
+- Use the platform-specific SystemTime bounds, for example Windows rejects a year befor 1600
+- [**breaking**] Reject unknown options in a connection URL. Server parameters should be prefixed with `server_params.`
+- Fix a bug where a named portal could be used on a wrong session with the accidentally same server process ID
+- Return an error from `Conn::pipeline` when a statement whose result was not read, the commit, or the connection fails after the closure returns `Ok`
+- Parse server errors and notices as lossy UTF8 instead of ProtocolBug
+- Return an error from `Conn::transaction` when the closure returns `Ok` after a failed query
+- Make `Error::is_connection_broken` return true for the errors of `COPY`, `COMMIT`, and `ROLLBACK` queries that break the connection
+- Keep `Conn::transaction` from leaving the transaction open when `COMMIT` or `ROLLBACK` is canceled, and return the error when `ROLLBACK` breaks the connection
+- [**breaking**] Remove `Transaction::commit` and `Transaction::rollback` in favor of returning `Ok` or `Err` from the closure
+- Return an error instead of panicking inside rustls when TLS server verification fails
+- Fix that decoding 4 bytes REAL column to f64 gives a different result in query() and exec()
+- Prevent the sync Conn from hanging on large requests on macOS
+- Strip brackets from IPv6 hosts in URLs (url uses [:::1], but ipv6 accepts no bracket)
+- Reject a repeated SCRAM server-first-message during authentication
+- Resolve domain OIDs to their root type before every conversion
+- Keep Transaction and named portals from outliving the server transaction
+- Apply client_timeout.pool_get while the sync Pool::get waits for a permit
+- Validate the TCP keepalive options before connecting
+- Apply the async query timeout to pipeline cleanup
+
+### <!-- 2 -->Performance
+- `NUMERIC` parsing functions handle the large input and small in put separately.
+- Increase `ReadBuffer` capacity from 8KiB to 64KiB to reduce the number of syscalls
+
+### <!-- 3 -->Documentation
+- Correct the documented behavior of `opts.tls_config=None`
+- Fix the broken examples of `query_collect`, `exec_foreach_ref`, `derive(RefFromRow)`, `#[from_row(strict)]`, and `PgEnum` 
+- List every connection URL option in `Opts::try_from`, including `client_timeout.*` and `server_params.<name>`
+- Fix the broken User Guide link on the docs.rs front page
+
 ## [v0.14.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.13.0...v0.14.0) - 2026-12-24
 
 This release fixes two notable bugs.
