@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use crate::pipeline::Expectation;
 
 use crate::buffer_set::BufferSet;
+use crate::consts::RAISE_ERROR_BEFORE_SYNC_SQL;
 use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
@@ -65,6 +66,16 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     #[cfg(not(feature = "lowlevel"))]
     pub(crate) async fn cleanup(&mut self) -> Result<()> {
         self.cleanup_inner().await
+    }
+
+    pub(crate) fn raise_error_before_sync(&mut self) -> Result<()> {
+        match self.sync_needed {
+            true => self
+                .conn
+                .buffer_set
+                .write_messages(|buf| write_parse(buf, "", RAISE_ERROR_BEFORE_SYNC_SQL, &[])),
+            false => Ok(()),
+        }
     }
 
     async fn cleanup_inner(&mut self) -> Result<()> {

@@ -34,6 +34,7 @@ use std::collections::VecDeque;
 use crate::pipeline::Expectation;
 
 use crate::buffer_set::BufferSet;
+use crate::consts::RAISE_ERROR_BEFORE_SYNC_SQL;
 use crate::conversion::{FromRow, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
@@ -99,6 +100,16 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
         self.cleanup_inner()
     }
 
+    pub(crate) fn raise_error_before_sync(&mut self) -> Result<()> {
+        match self.sync_needed {
+            true => self
+                .conn
+                .buffer_set
+                .write_messages(|buf| write_parse(buf, "", RAISE_ERROR_BEFORE_SYNC_SQL, &[])),
+            false => Ok(()),
+        }
+    }
+
     fn cleanup_inner(&mut self) -> Result<()> {
         if self.conn.is_broken {
             return Err(Error::ConnectionBroken);
@@ -135,7 +146,7 @@ impl<'conn, 'stmt> Pipeline<'conn, 'stmt> {
     /// - A raw SQL `&str` for one-shot execution
     ///
     /// This method only buffers the command locally - no network I/O occurs until
-    /// a read method is called.
+    /// a read method is called or the closure returns.
     ///
     /// # Example
     ///

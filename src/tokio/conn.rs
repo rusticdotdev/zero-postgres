@@ -949,6 +949,9 @@ impl Conn {
             },
         );
         let result = f(&mut pipeline).await;
+        if result.is_err() {
+            pipeline.raise_error_before_sync()?;
+        }
         let cleanup_result = pipeline.cleanup().await;
         drop(std::mem::DropGuard::dismiss(pipeline));
         merge_closure_result(result, cleanup_result)
