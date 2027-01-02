@@ -206,11 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn canceled_batch_requires_error_response() {
+    fn batch_requires_raised_error_before_ready_for_query() {
         let mut buffer_set = BufferSet::new();
         let mut handler = DropHandler::new();
         let mut machine = batch_machine(&mut handler, &mut buffer_set);
-        machine.cancel(&mut buffer_set).unwrap();
+        machine.raise_error_before_sync(&mut buffer_set).unwrap();
         for type_byte in [msg_type::PARSE_COMPLETE, msg_type::DATA_ROW] {
             let result = step_message(&mut machine, type_byte);
             assert!(matches!(result, Ok(Action::ReadMessage)), "{result:?}");

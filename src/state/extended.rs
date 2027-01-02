@@ -4,7 +4,7 @@ use std::fmt::NumBuffer;
 
 use arrayvec::ArrayString;
 
-use crate::consts::WRITE_BUFFER_FLUSH_THRESHOLD;
+use crate::consts::{RAISE_ERROR_BEFORE_SYNC_SQL, WRITE_BUFFER_FLUSH_THRESHOLD};
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
@@ -567,7 +567,7 @@ enum BatchState {
     WaitingRowDescription,
     ProcessingRows,
     WaitingCommandComplete,
-    Canceled,
+    WaitingRaisedError,
     WaitingReadyForQuery,
     Finished,
 }
@@ -643,12 +643,12 @@ impl<'a, H: ExtendedHandler> BatchStateMachine<'a, H> {
         buffer_set.write_buffer.bytes.len() >= WRITE_BUFFER_FLUSH_THRESHOLD
     }
 
-    pub fn cancel(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+    pub fn raise_error_before_sync(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         buffer_set
             .write_buffer
-            .write_messages(|buf| write_parse(buf, "", "_zero_cancel_before_sync", &[]))?;
+            .write_messages(|buf| write_parse(buf, "", RAISE_ERROR_BEFORE_SYNC_SQL, &[]))?;
         self.sync(buffer_set);
-        self.state = BatchState::Canceled;
+        self.state = BatchState::WaitingRaisedError;
         Ok(())
     }
 
@@ -753,7 +753,9 @@ impl<H: ExtendedHandler> StateMachine for BatchStateMachine<'_, H> {
                 self.state = BatchState::Finished;
                 Ok(Action::ReadyForQuery(transaction_status))
             }
-            (BatchState::Canceled, type_byte) if type_byte != msg_type::READY_FOR_QUERY => {
+            (BatchState::WaitingRaisedError, type_byte)
+                if type_byte != msg_type::READY_FOR_QUERY =>
+            {
                 Ok(Action::ReadMessage)
             }
             (state, _) => Err(Error::ProtocolBug(format!(

@@ -741,7 +741,7 @@ impl Conn {
                 conn.buffer_set.write_buffer.clear();
                 let result = match rows_sent {
                     true => {
-                        state_machine.cancel(&mut conn.buffer_set)?;
+                        state_machine.raise_error_before_sync(&mut conn.buffer_set)?;
                         conn.drive(state_machine).await
                     }
                     false => Ok(()),
@@ -749,7 +749,7 @@ impl Conn {
                 std::mem::DropGuard::dismiss(guard);
                 return match result {
                     Ok(()) => Err(error),
-                    Err(cancel_error) => Err(merge_error(error, cancel_error)),
+                    Err(raised_error) => Err(merge_error(error, raised_error)),
                 };
             }
         }
