@@ -539,7 +539,8 @@ impl Conn {
             return Ok(());
         }
         write_terminate(&mut self.buffer_set.write_buffer.bytes);
-        self.stream.flush(&mut self.buffer_set)?;
+        self.stream
+            .flush_writes_discarding_reads(&mut self.buffer_set)?;
         self.is_broken = true;
         Ok(())
     }
@@ -1086,6 +1087,8 @@ impl Drop for Conn {
         }
         // Try to send Terminate message, ignore errors
         write_terminate(&mut self.buffer_set.write_buffer.bytes);
-        let _ = self.stream.flush(&mut self.buffer_set);
+        let _ = self
+            .stream
+            .flush_writes_discarding_reads(&mut self.buffer_set);
     }
 }

@@ -1,5 +1,9 @@
 //! Async stream abstraction for tokio.
 
+#[cfg(all(test, unix))]
+#[path = "stream_tests.rs"]
+mod tests;
+
 use std::io::ErrorKind;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -115,9 +119,13 @@ impl Stream {
         }
     }
 
-    pub async fn flush(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+    pub async fn flush_writes_discarding_reads(
+        &mut self,
+        buffer_set: &mut BufferSet,
+    ) -> Result<()> {
         while buffer_set.has_unsent() {
             self.write_or_read(buffer_set).await?;
+            buffer_set.read_buffer.clear();
         }
         Ok(())
     }

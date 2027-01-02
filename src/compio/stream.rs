@@ -20,7 +20,7 @@ use compio::runtime::{Submit, submit};
 
 use crate::buffer_pool::{BufferPool, PooledBuffer};
 use crate::buffer_set::{BufferSet, ReadBuffer, WriteBuffer};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::opts::ClientTimeout;
 #[cfg(feature = "compio-tls")]
 use crate::tls::TlsStream;
@@ -148,9 +148,13 @@ impl Stream {
         }
     }
 
-    pub async fn flush(&mut self, buffer_set: &mut PooledBuffer<BufferSet>) -> Result<()> {
+    pub async fn flush_writes_discarding_reads(
+        &mut self,
+        buffer_set: &mut PooledBuffer<BufferSet>,
+    ) -> Result<()> {
         while buffer_set.has_unsent() || self.pending_ops.send.is_some() {
             self.write_or_read(buffer_set).await?;
+            buffer_set.read_buffer.clear();
         }
         Ok(())
     }
@@ -209,10 +213,11 @@ impl PendingOps {
         };
         let write_or_read = poll_fn(|cx| {
             let sent = self.poll_send(cx, stream, pool, write_buffer, spare_buffer)?;
-            let received = self.poll_recv(cx, stream, pool, read_buffer)?;
-            match (sent, received) {
-                (Poll::Pending, Poll::Pending) => Poll::Pending,
-                (Poll::Ready(()), _) | (_, Poll::Ready(())) => Poll::Ready(Ok(())),
+            match sent {
+                Poll::Ready(()) => Poll::Ready(Ok(())),
+                Poll::Pending => self
+                    .poll_recv(cx, stream, pool, read_buffer)
+                    .map_err(Error::from),
             }
         });
         socket_timeout(socket_timeout_ms, write_or_read).await

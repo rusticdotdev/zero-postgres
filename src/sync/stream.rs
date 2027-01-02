@@ -1,3 +1,7 @@
+#[cfg(all(test, unix))]
+#[path = "stream_tests.rs"]
+mod tests;
+
 use std::io::ErrorKind;
 use std::net::TcpStream;
 #[cfg(unix)]
@@ -110,9 +114,10 @@ impl Stream {
         }
     }
 
-    pub fn flush(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
+    pub fn flush_writes_discarding_reads(&mut self, buffer_set: &mut BufferSet) -> Result<()> {
         while buffer_set.has_unsent() {
             self.write_or_read(buffer_set)?;
+            buffer_set.read_buffer.clear();
         }
         Ok(())
     }

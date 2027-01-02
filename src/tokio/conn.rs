@@ -483,7 +483,9 @@ impl Conn {
         }
         timeout(self.query_timeout, async {
             write_terminate(&mut self.buffer_set.write_buffer.bytes);
-            self.stream.flush(&mut self.buffer_set).await
+            self.stream
+                .flush_writes_discarding_reads(&mut self.buffer_set)
+                .await
         })
         .await
     }
