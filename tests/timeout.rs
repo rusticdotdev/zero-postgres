@@ -8,6 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use zero_postgres::handler::DropHandler;
 use zero_postgres::{ClientTimeout, Error, Opts};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -49,6 +50,19 @@ impl FakeServer {
         Self::spawn(|mut stream| {
             read_startup(&mut stream)?;
             write_ready(&mut stream)?;
+            drain(stream)
+        })
+    }
+
+    fn silent_after_responses(responses: &'static [&'static [u8]]) -> std::io::Result<Self> {
+        Self::spawn(move |mut stream| {
+            read_startup(&mut stream)?;
+            write_ready(&mut stream)?;
+            for response in responses {
+                read_request(&mut stream)?;
+                stream.write_all(response)?;
+            }
+            read_request(&mut stream)?;
             drain(stream)
         })
     }
@@ -134,6 +148,17 @@ fn read_startup(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     Ok(packet)
 }
 
+fn read_request(stream: &mut TcpStream) -> std::io::Result<()> {
+    loop {
+        let mut tag = [0];
+        stream.read_exact(&mut tag)?;
+        read_untyped_packet(stream)?;
+        if matches!(&tag, b"Q" | b"S" | b"H" | b"c") {
+            return Ok(());
+        }
+    }
+}
+
 fn write_ready(stream: &mut TcpStream) -> std::io::Result<()> {
     stream.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0])?;
     write_ready_for_query(stream)
@@ -211,7 +236,7 @@ async fn tokio_async_query_timeout_breaks_connection() -> TestResult {
     tokio::time::sleep(PAST_STARTUP_DEADLINE).await;
 
     let started = Instant::now();
-    let result = conn.query_drop("SELECT 1").await;
+    let result = tokio::time::timeout(UPPER_BOUND, conn.query_drop("SELECT 1")).await?;
     assert_timed_out(result, started.elapsed(), TIMEOUT);
     assert!(conn.is_broken());
 
@@ -236,7 +261,7 @@ async fn compio_async_query_timeout_breaks_connection() -> TestResult {
     compio::time::sleep(PAST_STARTUP_DEADLINE).await;
 
     let started = Instant::now();
-    let result = conn.query_drop("SELECT 1").await;
+    let result = compio::time::timeout(UPPER_BOUND, conn.query_drop("SELECT 1")).await?;
     assert_timed_out(result, started.elapsed(), TIMEOUT);
     assert!(conn.is_broken());
 
@@ -285,35 +310,174 @@ async fn compio_async_query_timeout_is_per_request() -> TestResult {
     server.join_on_compio().await
 }
 
+const PREPARE_RESPONSE: &[u8] = b"1\0\0\0\x04t\0\0\0\x06\0\0n\0\0\0\x04Z\0\0\0\x05I";
+const BIND_RESPONSE: &[u8] = b"1\0\0\0\x042\0\0\0\x04";
+const BEGIN_RESPONSE: &[u8] = b"C\0\0\0\x0aBEGIN\0Z\0\0\0\x05T";
+const BIND_IN_TRANSACTION_RESPONSE: &[u8] = b"1\0\0\0\x042\0\0\0\x04Z\0\0\0\x05T";
+const COPY_IN_RESPONSE: &[u8] = b"G\0\0\0\x07\0\0\0";
+
+fn check_operation_timed_out(
+    result: Result<(), Error>,
+    elapsed: Duration,
+    is_broken: bool,
+) -> TestResult {
+    match (result, is_broken) {
+        (Err(Error::Timeout), true) if elapsed >= TIMEOUT.saturating_sub(TIMEOUT_TOLERANCE) => {
+            Ok(())
+        }
+        (result, is_broken) => {
+            Err(format!("{result:?} after {elapsed:?}, is_broken: {is_broken}").into())
+        }
+    }
+}
+
+macro_rules! assert_operations_time_out {
+    ($runtime:ident; $($name:literal, $responses:expr, |$conn:ident| $operation:expr;)+) => {{
+        let failures = std::cell::RefCell::new(Vec::new());
+        tokio::join!($(async {
+            let outcome = $runtime::time::timeout(UPPER_BOUND, async {
+                let server = FakeServer::silent_after_responses(&$responses)?;
+                let mut opts = server.opts();
+                opts.client_timeout.async_query = Some(TIMEOUT);
+                let mut connected = zero_postgres::$runtime::Conn::new(opts).await?;
+                let started = Instant::now();
+                let result = {
+                    let $conn = &mut connected;
+                    async { $operation }.await
+                };
+                check_operation_timed_out(result, started.elapsed(), connected.is_broken())?;
+                drop(connected);
+                while !server.handle.is_finished() {
+                    $runtime::time::sleep(Duration::from_millis(10)).await;
+                }
+                server.join()
+            })
+            .await;
+            let failure = match outcome {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error.to_string(),
+                Err(_elapsed) => format!("still waiting after {UPPER_BOUND:?}"),
+            };
+            failures.borrow_mut().push(format!("{}: {failure}", $name));
+        }),+);
+        let failures = failures.into_inner();
+        assert!(failures.is_empty(), "{failures:#?}");
+    }};
+}
+
+macro_rules! assert_every_operation_times_out {
+    ($runtime:ident; $($runtime_specific:tt)*) => {
+        assert_operations_time_out! {
+            $runtime;
+            "query", [], |conn| conn.query_drop("SELECT 1").await.map(drop);
+            "prepare", [], |conn| conn.prepare("SELECT 1").await.map(drop);
+            "prepare_batch", [], |conn| conn.prepare_batch(&["SELECT 1"]).await.map(drop);
+            "exec", [], |conn| conn.exec_drop("SELECT 1", ()).await.map(drop);
+            "exec_batch", [], |conn| conn.exec_batch_drop("SELECT 1", &[(), ()]).await;
+            "close_statement", [PREPARE_RESPONSE], |conn| {
+                let statement = conn.prepare("SELECT 1").await?;
+                conn.close_statement(&statement).await
+            };
+            "exec_portal bind", [], |conn| {
+                conn.exec_portal("SELECT 1", (), async |_portal| Ok(())).await
+            };
+            "exec_portal sync", [BIND_RESPONSE], |conn| {
+                conn.exec_portal("SELECT 1", (), async |_portal| Ok(())).await
+            };
+            "UnnamedPortal::exec", [BIND_RESPONSE], |conn| {
+                conn.exec_portal("SELECT 1", (), async |portal| {
+                    portal.exec(1, &mut DropHandler::new()).await.map(drop)
+                })
+                .await
+            };
+            "exec_portal_named", [BEGIN_RESPONSE], |conn| {
+                conn.transaction(async |conn, tx| {
+                    tx.exec_portal_named(conn, "SELECT 1", ()).await.map(drop)
+                })
+                .await
+            };
+            "NamedPortal::exec", [BEGIN_RESPONSE, BIND_IN_TRANSACTION_RESPONSE], |conn| {
+                conn.transaction(async |conn, tx| {
+                    let mut portal = tx.exec_portal_named(conn, "SELECT 1", ()).await?;
+                    portal.exec(conn, 1, &mut DropHandler::new()).await
+                })
+                .await
+            };
+            "NamedPortal::close", [BEGIN_RESPONSE, BIND_IN_TRANSACTION_RESPONSE], |conn| {
+                conn.transaction(async |conn, tx| {
+                    let portal = tx.exec_portal_named(conn, "SELECT 1", ()).await?;
+                    portal.close(conn).await
+                })
+                .await
+            };
+            "pipeline read", [], |conn| {
+                conn.pipeline(async |pipeline| {
+                    pipeline.exec("SELECT 1", ())?;
+                    pipeline.read_drop().await
+                })
+                .await
+            };
+            "pipeline cleanup", [], |conn| {
+                conn.pipeline(async |pipeline| pipeline.exec("SELECT 1", ())).await
+            };
+            $($runtime_specific)*
+        }
+    };
+}
+
 #[tokio::test]
-async fn tokio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult {
-    let server = FakeServer::unresponsive_after_startup()?;
-    let mut opts = server.opts();
-    opts.client_timeout.async_query = Some(TIMEOUT);
-    let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
-    let started = Instant::now();
-    let result = conn
-        .pipeline(async |pipeline| pipeline.exec("SELECT 1", ()))
-        .await;
-    assert_timed_out(result, started.elapsed(), TIMEOUT);
-    assert!(conn.is_broken());
-    drop(conn);
-    server.join()
+async fn tokio_async_query_timeout_applies_to_every_operation() {
+    assert_every_operation_times_out! {
+        tokio;
+        "copy_in start", [], |conn| {
+            conn.copy_in("COPY t FROM STDIN", async |_copy| Ok(())).await.map(drop)
+        };
+        "copy_in finish", [COPY_IN_RESPONSE], |conn| {
+            conn.copy_in("COPY t FROM STDIN", async |_copy| Ok(())).await.map(drop)
+        };
+        "CopyOut::read_row_bytes", [], |conn| {
+            conn.copy_out("COPY t TO STDOUT", async |copy| copy.read_row_bytes().await.map(drop))
+                .await
+                .map(drop)
+        };
+        "copy_out finish", [], |conn| {
+            conn.copy_out("COPY t TO STDOUT", async |_copy| Ok(())).await.map(drop)
+        };
+    }
 }
 
 #[compio::test]
-async fn compio_async_query_timeout_applies_to_pipeline_cleanup() -> TestResult {
-    let server = FakeServer::unresponsive_after_startup()?;
+async fn compio_async_query_timeout_applies_to_every_operation() {
+    assert_every_operation_times_out! { compio; }
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn tokio_async_query_timeout_applies_to_close() -> TestResult {
+    let (server, release) = stop_reading_after_responding_to_partial_query()?;
+    let mut opts = server.opts();
+    opts.client_timeout.async_query = Some(TIMEOUT);
+    let mut conn = zero_postgres::tokio::Conn::new(opts).await?;
+    conn.query_drop(&" ".repeat(UNSENDABLE_SQL_LENGTH)).await?;
+    let started = Instant::now();
+    let result = tokio::time::timeout(UPPER_BOUND, conn.close()).await?;
+    assert_timed_out(result, started.elapsed(), TIMEOUT);
+    drop(release);
+    server.join()
+}
+
+#[cfg(not(windows))]
+#[compio::test]
+async fn compio_async_query_timeout_applies_to_close() -> TestResult {
+    let (server, release) = stop_reading_after_responding_to_partial_query()?;
     let mut opts = server.opts();
     opts.client_timeout.async_query = Some(TIMEOUT);
     let mut conn = zero_postgres::compio::Conn::new(opts).await?;
+    conn.query_drop(&" ".repeat(UNSENDABLE_SQL_LENGTH)).await?;
     let started = Instant::now();
-    let result = conn
-        .pipeline(async |pipeline| pipeline.exec("SELECT 1", ()))
-        .await;
+    let result = compio::time::timeout(UPPER_BOUND, conn.close()).await?;
     assert_timed_out(result, started.elapsed(), TIMEOUT);
-    assert!(conn.is_broken());
-    drop(conn);
+    drop(release);
     server.join_on_compio().await
 }
 
@@ -333,6 +497,22 @@ fn stop_reading_after_startup() -> std::io::Result<(FakeServer, mpsc::Sender<()>
     let server = FakeServer::spawn(move |mut stream| {
         read_startup(&mut stream)?;
         write_ready(&mut stream)?;
+        let _ = released.recv();
+        Ok(())
+    })?;
+    Ok((server, release))
+}
+
+#[cfg(not(windows))]
+fn stop_reading_after_responding_to_partial_query()
+-> std::io::Result<(FakeServer, mpsc::Sender<()>)> {
+    let (release, released) = mpsc::channel::<()>();
+    let server = FakeServer::spawn(move |mut stream| {
+        read_startup(&mut stream)?;
+        write_ready(&mut stream)?;
+        stream.read_exact(&mut [0])?;
+        write_command_complete(&mut stream, "SELECT 1")?;
+        write_ready_for_query(&mut stream)?;
         let _ = released.recv();
         Ok(())
     })?;
