@@ -4,17 +4,16 @@ use crate::error::Result;
 use crate::protocol::codec::{read_u8, read_u16};
 use crate::protocol::types::FormatCode;
 
-/// CopyInResponse message - server is ready to receive COPY data.
+/// CopyInResponse, CopyOutResponse, or CopyBothResponse message - formats of the COPY data.
 #[derive(Debug, Clone)]
-pub struct CopyInResponse {
+pub struct CopyResponse {
     /// Overall format (0=text, 1=binary)
     pub format: FormatCode,
     /// Per-column format codes
     pub column_formats: Vec<FormatCode>,
 }
 
-impl CopyInResponse {
-    /// Parse a CopyInResponse message from payload bytes.
+impl CopyResponse {
     pub fn parse(payload: &[u8]) -> Result<Self> {
         let (format_byte, rest) = read_u8(payload)?;
         let format = FormatCode::from_u16(format_byte as u16);
@@ -40,69 +39,6 @@ impl CopyInResponse {
     }
 }
 
-/// CopyOutResponse message - server is about to send COPY data.
-#[derive(Debug, Clone)]
-pub struct CopyOutResponse {
-    /// Overall format (0=text, 1=binary)
-    pub format: FormatCode,
-    /// Per-column format codes
-    pub column_formats: Vec<FormatCode>,
-}
-
-impl CopyOutResponse {
-    /// Parse a CopyOutResponse message from payload bytes.
-    pub fn parse(payload: &[u8]) -> Result<Self> {
-        let (format_byte, rest) = read_u8(payload)?;
-        let format = FormatCode::from_u16(format_byte as u16);
-
-        let (num_columns, mut rest) = read_u16(rest)?;
-        let mut column_formats = Vec::with_capacity(num_columns as usize);
-
-        for _ in 0..num_columns {
-            let (fmt, remaining) = read_u16(rest)?;
-            column_formats.push(FormatCode::from_u16(fmt));
-            rest = remaining;
-        }
-
-        Ok(Self {
-            format,
-            column_formats,
-        })
-    }
-
-    /// Check if binary format is used.
-    pub fn is_binary(&self) -> bool {
-        matches!(self.format, FormatCode::Binary)
-    }
-}
-
-/// CopyBothResponse message - server is ready for bidirectional COPY (replication).
-#[derive(Debug, Clone)]
-pub struct CopyBothResponse {
-    /// Overall format (0=text, 1=binary)
-    pub format: FormatCode,
-    /// Per-column format codes
-    pub column_formats: Vec<FormatCode>,
-}
-
-impl CopyBothResponse {
-    /// Parse a CopyBothResponse message from payload bytes.
-    pub fn parse(payload: &[u8]) -> Result<Self> {
-        let (format_byte, rest) = read_u8(payload)?;
-        let format = FormatCode::from_u16(format_byte as u16);
-
-        let (num_columns, mut rest) = read_u16(rest)?;
-        let mut column_formats = Vec::with_capacity(num_columns as usize);
-
-        for _ in 0..num_columns {
-            let (fmt, remaining) = read_u16(rest)?;
-            column_formats.push(FormatCode::from_u16(fmt));
-            rest = remaining;
-        }
-
-        Ok(Self {
-            format,
-            column_formats,
-        })
-    }
-}
+#[cfg(test)]
+#[path = "copy_tests.rs"]
+mod tests;

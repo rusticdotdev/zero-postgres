@@ -8,7 +8,7 @@ use crate::buffer_set::BufferSet;
 use crate::consts::{LARGE_MESSAGE_LIMIT_FROM_CLIENT, WRITE_BUFFER_FLUSH_THRESHOLD};
 use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
-use crate::protocol::backend::{CommandComplete, CopyDone, ErrorResponse, ReadyForQuery, msg_type};
+use crate::protocol::backend::{CommandComplete, ErrorResponse, ReadyForQuery, msg_type};
 use crate::protocol::codec::{
     read_u8, write_bytes, write_i16, write_i32, write_u8, write_u16, write_u32,
 };
@@ -236,7 +236,6 @@ impl StateMachine for CopyOutStateMachine {
                 false => Ok(Action::Finished),
             },
             (CopyOutState::CopyOutMode, msg_type::COPY_DONE) => {
-                CopyDone::parse(buffer_set.payload())?;
                 self.state = CopyOutState::WaitingCommandComplete;
                 Ok(Action::ReadMessage)
             }

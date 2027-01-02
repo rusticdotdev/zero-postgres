@@ -268,17 +268,6 @@ impl<'a> CommandComplete<'a> {
     }
 }
 
-/// EmptyQueryResponse message - response to an empty query string.
-#[derive(Debug, Clone, Copy)]
-pub struct EmptyQueryResponse;
-
-impl EmptyQueryResponse {
-    /// Parse an EmptyQueryResponse message from payload bytes.
-    pub fn parse(_payload: &[u8]) -> Result<Self> {
-        Ok(Self)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

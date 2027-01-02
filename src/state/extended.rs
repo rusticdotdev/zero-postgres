@@ -9,8 +9,7 @@ use crate::conversion::{ConnContext, ToParams};
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
 use crate::protocol::backend::{
-    BindComplete, CloseComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse,
-    NoData, ParameterDescription, ParseComplete, PortalSuspended, ReadyForQuery, RowDescription,
+    CommandComplete, DataRow, ErrorResponse, ParameterDescription, ReadyForQuery, RowDescription,
     msg_type,
 };
 use crate::protocol::frontend::{
@@ -228,7 +227,6 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
             )));
         }
 
-        ParseComplete::parse(buffer_set.payload())?;
         // For SQL execute, next we get BindComplete
         // For prepare, go to WaitingDescribe to get ParameterDescription
         self.state = match self.operation {
@@ -273,8 +271,6 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::NO_DATA => {
-                let payload = buffer_set.payload();
-                NoData::parse(payload)?;
                 // Statement doesn't return rows
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
@@ -291,7 +287,6 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
 
         match type_byte {
             msg_type::BIND_COMPLETE => {
-                BindComplete::parse(buffer_set.payload())?;
                 self.state = State::ProcessingRows;
                 Ok(Action::ReadMessage)
             }
@@ -328,7 +323,6 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
         match type_byte {
             msg_type::NO_DATA => {
                 // Statement doesn't return rows (e.g., INSERT without RETURNING)
-                NoData::parse(payload)?;
                 Ok(Action::ReadMessage)
             }
             msg_type::DATA_ROW => {
@@ -348,13 +342,11 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
-                EmptyQueryResponse::parse(payload)?;
                 // Portal was created from an empty query string
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
             }
             msg_type::PORTAL_SUSPENDED => {
-                PortalSuspended::parse(payload)?;
                 // Row limit reached, need to Execute again to get more
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)
@@ -384,7 +376,6 @@ impl<'a, H: ExtendedHandler> ExtendedQueryStateMachine<'a, H> {
                 Ok(Action::ReadyForQuery(transaction_status))
             }
             msg_type::CLOSE_COMPLETE => {
-                CloseComplete::parse(payload)?;
                 // Continue waiting for ReadyForQuery
                 Ok(Action::ReadMessage)
             }
@@ -526,7 +517,6 @@ impl StateMachine for BindStateMachine {
                         type_byte as char
                     )));
                 }
-                ParseComplete::parse(buffer_set.payload())?;
                 self.state = BindState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
@@ -537,7 +527,6 @@ impl StateMachine for BindStateMachine {
                         type_byte as char
                     )));
                 }
-                BindComplete::parse(buffer_set.payload())?;
                 match self.sync_follows {
                     true => {
                         self.state = BindState::WaitingReadyForQuery;
@@ -707,12 +696,10 @@ impl<H: ExtendedHandler> StateMachine for BatchStateMachine<'_, H> {
 
         match (self.state, type_byte) {
             (BatchState::WaitingParse, msg_type::PARSE_COMPLETE) => {
-                ParseComplete::parse(buffer_set.payload())?;
                 self.state = BatchState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
             (BatchState::WaitingBind, msg_type::BIND_COMPLETE) => {
-                BindComplete::parse(buffer_set.payload())?;
                 match self.returns_rows {
                     None => self.state = BatchState::WaitingRowDescription,
                     Some(true) => self.start_result(buffer_set),
@@ -727,7 +714,6 @@ impl<H: ExtendedHandler> StateMachine for BatchStateMachine<'_, H> {
                 Ok(Action::ReadMessage)
             }
             (BatchState::WaitingRowDescription, msg_type::NO_DATA) => {
-                NoData::parse(buffer_set.payload())?;
                 self.returns_rows = Some(false);
                 self.state = BatchState::WaitingCommandComplete;
                 Ok(Action::ReadMessage)
@@ -755,7 +741,6 @@ impl<H: ExtendedHandler> StateMachine for BatchStateMachine<'_, H> {
                 BatchState::ProcessingRows | BatchState::WaitingCommandComplete,
                 msg_type::EMPTY_QUERY_RESPONSE,
             ) => {
-                EmptyQueryResponse::parse(buffer_set.payload())?;
                 self.state = BatchState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
@@ -917,10 +902,7 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 });
                 Ok(Action::ReadMessage)
             }
-            msg_type::NO_DATA => {
-                NoData::parse(buffer_set.payload())?;
-                Ok(Action::ReadMessage)
-            }
+            msg_type::NO_DATA => Ok(Action::ReadMessage),
             msg_type::DATA_ROW => {
                 let row_description = buffer_set.row_description_buffer.row_description();
                 let row = DataRow::parse(buffer_set.payload())?;
@@ -936,14 +918,8 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
                 });
                 Ok(self.finish_execute(false))
             }
-            msg_type::EMPTY_QUERY_RESPONSE => {
-                EmptyQueryResponse::parse(buffer_set.payload())?;
-                Ok(self.finish_execute(false))
-            }
-            msg_type::PORTAL_SUSPENDED => {
-                PortalSuspended::parse(buffer_set.payload())?;
-                Ok(self.finish_execute(true))
-            }
+            msg_type::EMPTY_QUERY_RESPONSE => Ok(self.finish_execute(false)),
+            msg_type::PORTAL_SUSPENDED => Ok(self.finish_execute(true)),
             _ => Err(Error::ProtocolBug(format!(
                 "Unexpected message in execute: '{}'",
                 type_byte as char
@@ -991,7 +967,6 @@ impl StateMachine for ClosePortalStateMachine {
                 }
             }
             (ClosePortalState::WaitingCloseComplete, msg_type::CLOSE_COMPLETE) => {
-                CloseComplete::parse(buffer_set.payload())?;
                 self.state = ClosePortalState::WaitingReadyForQuery;
                 Ok(Action::ReadMessage)
             }

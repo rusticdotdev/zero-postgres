@@ -4,9 +4,7 @@ use crate::buffer_set::BufferSet;
 use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::handler::SimpleHandler;
-use crate::protocol::backend::{
-    CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, ReadyForQuery, msg_type,
-};
+use crate::protocol::backend::{CommandComplete, DataRow, ErrorResponse, ReadyForQuery, msg_type};
 use crate::protocol::frontend::write_query;
 
 use super::StateMachine;
@@ -70,7 +68,6 @@ impl<'a, H: SimpleHandler> SimpleQueryStateMachine<'a, H> {
                 Ok(Action::ReadMessage)
             }
             msg_type::EMPTY_QUERY_RESPONSE => {
-                EmptyQueryResponse::parse(buffer_set.payload())?;
                 // Empty query string - silently ignore
                 self.state = State::WaitingReady;
                 Ok(Action::ReadMessage)

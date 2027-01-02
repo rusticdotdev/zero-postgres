@@ -2,10 +2,7 @@ use crate::buffer_set::BufferSet;
 use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
 use crate::handler::ExtendedHandler;
-use crate::protocol::backend::{
-    BindComplete, CommandComplete, DataRow, EmptyQueryResponse, ErrorResponse, NoData,
-    ParseComplete, ReadyForQuery, msg_type,
-};
+use crate::protocol::backend::{CommandComplete, DataRow, ErrorResponse, ReadyForQuery, msg_type};
 use crate::state::extended::PreparedStatement;
 
 use super::StateMachine;
@@ -94,7 +91,6 @@ impl<'a, H: ExtendedHandler> PipelineReadStateMachine<'a, H> {
     }
 
     fn handle_bind_complete(&mut self, buffer_set: &mut BufferSet) -> Result<Action> {
-        BindComplete::parse(buffer_set.payload())?;
         self.state = match (self.needs_parse, self.row_desc_payload) {
             (true, _) => PipelineReadState::WaitingRowDescription,
             (false, Some(payload)) => {
@@ -127,7 +123,6 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
 
         match (self.state, type_byte) {
             (PipelineReadState::WaitingParse, msg_type::PARSE_COMPLETE) => {
-                ParseComplete::parse(buffer_set.payload())?;
                 self.state = PipelineReadState::WaitingBind;
                 Ok(Action::ReadMessage)
             }
@@ -144,7 +139,6 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
                 Ok(Action::ReadMessage)
             }
             (PipelineReadState::WaitingRowDescription, msg_type::NO_DATA) => {
-                NoData::parse(buffer_set.payload())?;
                 self.state = PipelineReadState::WaitingCommandComplete;
                 Ok(Action::ReadMessage)
             }
@@ -169,10 +163,7 @@ impl<H: ExtendedHandler> StateMachine for PipelineReadStateMachine<'_, H> {
             (
                 PipelineReadState::ProcessingRows | PipelineReadState::WaitingCommandComplete,
                 msg_type::EMPTY_QUERY_RESPONSE,
-            ) => {
-                EmptyQueryResponse::parse(buffer_set.payload())?;
-                Ok(self.finish_statement())
-            }
+            ) => Ok(self.finish_statement()),
             (PipelineReadState::WaitingReadyForQuery, msg_type::READY_FOR_QUERY) => {
                 let ready = ReadyForQuery::parse(buffer_set.payload())?;
                 let transaction_status = ready.transaction_status()?;

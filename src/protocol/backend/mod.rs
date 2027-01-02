@@ -13,16 +13,10 @@ pub use auth::{
     AuthenticationMessage, BackendKeyData, NegotiateProtocolVersion, NotificationResponse,
     ParameterStatus, ReadyForQuery,
 };
-pub use copy::{CopyInResponse, CopyOutResponse};
-// Re-export shared copy types for convenience
-pub use super::copy::{CopyData, CopyDone};
+pub use copy::CopyResponse;
 pub use error::{ErrorResponse, NoticeResponse};
-pub use extended::{
-    BindComplete, CloseComplete, NoData, ParameterDescription, ParseComplete, PortalSuspended,
-};
-pub use query::{
-    CommandComplete, DataRow, EmptyQueryResponse, FieldDescriptionTail, RowDescription,
-};
+pub use extended::ParameterDescription;
+pub use query::{CommandComplete, DataRow, FieldDescriptionTail, RowDescription};
 
 /// Backend message type bytes.
 pub mod msg_type {

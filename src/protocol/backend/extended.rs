@@ -7,61 +7,6 @@ use crate::protocol::backend::protocol_bug;
 use crate::protocol::types::Oid;
 use zerocopy::byteorder::big_endian::U16 as U16BE;
 
-/// ParseComplete message - statement parsing completed.
-#[derive(Debug, Clone, Copy)]
-pub struct ParseComplete;
-
-impl ParseComplete {
-    /// Parse a ParseComplete message from payload bytes.
-    pub fn parse(_payload: &[u8]) -> Result<Self> {
-        Ok(Self)
-    }
-}
-
-/// BindComplete message - parameter binding completed.
-#[derive(Debug, Clone, Copy)]
-pub struct BindComplete;
-
-impl BindComplete {
-    /// Parse a BindComplete message from payload bytes.
-    pub fn parse(_payload: &[u8]) -> Result<Self> {
-        Ok(Self)
-    }
-}
-
-/// CloseComplete message - statement/portal close completed.
-#[derive(Debug, Clone, Copy)]
-pub struct CloseComplete;
-
-impl CloseComplete {
-    /// Parse a CloseComplete message from payload bytes.
-    pub fn parse(_payload: &[u8]) -> Result<Self> {
-        Ok(Self)
-    }
-}
-
-/// NoData message - query returns no data.
-#[derive(Debug, Clone, Copy)]
-pub struct NoData;
-
-impl NoData {
-    /// Parse a NoData message from payload bytes.
-    pub fn parse(_payload: &[u8]) -> Result<Self> {
-        Ok(Self)
-    }
-}
-
-/// PortalSuspended message - row limit reached in Execute.
-#[derive(Debug, Clone, Copy)]
-pub struct PortalSuspended;
-
-impl PortalSuspended {
-    /// Parse a PortalSuspended message from payload bytes.
-    pub fn parse(_payload: &[u8]) -> Result<Self> {
-        Ok(Self)
-    }
-}
-
 /// ParameterDescription message header.
 #[derive(Debug, Clone, Copy, FromBytes, KnownLayout, Immutable)]
 #[repr(C, packed)]

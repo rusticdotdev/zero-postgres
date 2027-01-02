@@ -5,9 +5,7 @@
 use crate::buffer_set::BufferSet;
 use crate::conversion::ConnContext;
 use crate::error::{Error, Result};
-use crate::protocol::backend::{
-    ErrorResponse, NoData, ParameterDescription, ParseComplete, ReadyForQuery, msg_type,
-};
+use crate::protocol::backend::{ErrorResponse, ParameterDescription, ReadyForQuery, msg_type};
 use crate::protocol::frontend::{write_describe_statement, write_parse, write_sync};
 
 use super::StateMachine;
@@ -85,10 +83,7 @@ impl StateMachine for BatchPrepareStateMachine {
 
         match self.state {
             State::Processing => match type_byte {
-                msg_type::PARSE_COMPLETE => {
-                    ParseComplete::parse(buffer_set.payload())?;
-                    Ok(Action::ReadMessage)
-                }
+                msg_type::PARSE_COMPLETE => Ok(Action::ReadMessage),
                 msg_type::PARAMETER_DESCRIPTION => {
                     let param_desc = ParameterDescription::parse(buffer_set.payload())?;
                     if self.current_stmt < self.statements.len() {
@@ -105,7 +100,6 @@ impl StateMachine for BatchPrepareStateMachine {
                     Ok(Action::ReadMessage)
                 }
                 msg_type::NO_DATA => {
-                    NoData::parse(buffer_set.payload())?;
                     // Statement doesn't return rows
                     self.current_stmt += 1;
                     Ok(Action::ReadMessage)
