@@ -12,8 +12,8 @@ v0.15.0 fixes many bugs in encoding/decoding functions and `Conn::transaction` a
 ### <!-- 0 -->New features
 - [**breaking**] return the number of fetched rows from `UnnamedPortal::exec` and `UnnamedPortal::exec_foreach` instead of whether more rows are left, so that `while portal.exec(100, &mut handler)? > 0` also processes the last rows
 - support reading a `NUMERIC` value as `String` in `exec`
-- [**breaking**] add `Conn::exec_batch_drop`
-- [**breaking**] add pool_max_lifetime
+- add `Conn::exec_batch_drop`
+- add pool_max_lifetime
 - [**breaking**] add TCP connect, socket read and write timeouts and rename other timeouts
 
 ### <!-- 1 -->Bug fixes
