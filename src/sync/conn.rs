@@ -993,16 +993,20 @@ impl Conn {
     /// // Using prepared statement
     /// let stmt = conn.prepare("SELECT * FROM users")?;
     /// conn.exec_portal(&stmt, (), |portal| {
-    ///     while portal.exec(100, &mut handler)? {
-    ///         // process handler.into_rows()...
+    ///     let mut handler = CollectHandler::<(i32, String)>::new();
+    ///     while portal.exec(100, &mut handler)? > 0 {
+    ///         process(handler.into_rows());
+    ///         handler = CollectHandler::new();
     ///     }
     ///     Ok::<_, Error>(())
     /// })?;
     ///
     /// // Using raw SQL
     /// conn.exec_portal("SELECT * FROM users", (), |portal| {
-    ///     while portal.exec(100, &mut handler)? {
-    ///         // process handler.into_rows()...
+    ///     let mut handler = CollectHandler::<(i32, String)>::new();
+    ///     while portal.exec(100, &mut handler)? > 0 {
+    ///         process(handler.into_rows());
+    ///         handler = CollectHandler::new();
     ///     }
     ///     Ok::<_, Error>(())
     /// })?;

@@ -481,7 +481,7 @@ async fn unnamed_portal_exec_after_error_keeps_connection_usable() -> Result<(),
         async |portal| {
             let mut handler = CollectHandler::<(i32,)>::new();
             let result = portal.exec(2, &mut handler).await;
-            assert!(matches!(&result, Ok(true)), "{result:?}");
+            assert!(matches!(&result, Ok(2)), "{result:?}");
             let result = portal.exec(2, &mut handler).await;
             assert!(
                 matches!(&result, Err(Error::Server(server)) if server.sqlstate_code() == "22012"),

@@ -809,6 +809,7 @@ pub struct ExecutePortalStateMachine<'a, H: ExtendedHandler> {
     handler: &'a mut H,
     handler_error: Option<H::Error>,
     has_more: bool,
+    row_count: u64,
     sync_follows: bool,
 }
 
@@ -835,6 +836,7 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
             handler,
             handler_error: None,
             has_more: false,
+            row_count: 0,
             sync_follows,
         })
     }
@@ -845,6 +847,10 @@ impl<'a, H: ExtendedHandler> ExecutePortalStateMachine<'a, H> {
 
     pub fn has_more(&self) -> bool {
         self.has_more
+    }
+
+    pub fn row_count(&self) -> u64 {
+        self.row_count
     }
 
     fn finish_execute(&mut self, has_more: bool) -> Action {
@@ -906,6 +912,7 @@ impl<H: ExtendedHandler> StateMachine for ExecutePortalStateMachine<'_, H> {
             msg_type::DATA_ROW => {
                 let row_description = buffer_set.row_description_buffer.row_description();
                 let row = DataRow::parse(buffer_set.payload())?;
+                self.row_count += 1;
                 super::call_handler(&mut self.handler_error, || {
                     self.handler.row(row_description, row, context)
                 });

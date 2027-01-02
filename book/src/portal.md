@@ -40,13 +40,10 @@ For large result sets, use `exec_portal` to fetch rows incrementally with a hand
 let stmt = conn.prepare("SELECT * FROM large_table")?;
 
 conn.exec_portal(&stmt, (), |portal| {
-    loop {
-        let mut handler = CollectHandler::<(i32, String)>::new();
-        let has_more = portal.exec(100, &mut handler)?;
+    let mut handler = CollectHandler::<(i32, String)>::new();
+    while portal.exec(100, &mut handler)? > 0 {
         process(handler.into_rows());
-        if !has_more {
-            break;
-        }
+        handler = CollectHandler::new();
     }
     Ok::<_, Error>(())
 })?;
@@ -59,7 +56,7 @@ conn.exec_portal(&stmt, (), |portal| {
     while portal.exec_foreach(100, |row: (i32, String)| {
         println!("{}: {}", row.0, row.1);
         Ok::<_, Error>(())
-    })? {
+    })? > 0 {
         // continues until all rows processed
     }
     Ok::<_, Error>(())

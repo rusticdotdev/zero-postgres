@@ -6,7 +6,18 @@
 use std::env;
 use zero_postgres::Error;
 use zero_postgres::compio::Conn;
-use zero_postgres::handler::CollectHandler;
+use zero_postgres::handler::{CollectHandler, DropHandler};
+
+const ROW_COUNTS_PER_EXEC: [(i32, u32, &[u64]); 8] = [
+    (0, 0, &[0, 0]),
+    (5, 0, &[5, 0, 0]),
+    (0, 3, &[0, 0]),
+    (2, 3, &[2, 0, 0]),
+    (3, 3, &[3, 0, 0]),
+    (4, 3, &[3, 1, 0, 0]),
+    (6, 3, &[3, 3, 0, 0]),
+    (7, 3, &[3, 3, 1, 0, 0]),
+];
 
 async fn get_conn() -> Result<Conn, Error> {
     let db_url =
@@ -23,8 +34,7 @@ async fn exec_portal_basic() -> Result<(), Error> {
     let total: i32 = conn
         .exec_portal(&stmt, (), async |portal| {
             let mut handler = CollectHandler::new();
-            let has_more = portal.exec(0, &mut handler).await?;
-            assert!(!has_more, "Expected all rows fetched");
+            assert_eq!(portal.exec(0, &mut handler).await?, 5);
             let rows: Vec<(i32,)> = handler.into_rows();
             Ok::<_, Error>(rows.iter().map(|(n,)| n).sum())
         })
@@ -38,28 +48,23 @@ async fn exec_portal_basic() -> Result<(), Error> {
 async fn exec_portal_batched() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    let stmt = conn.prepare("SELECT generate_series(1, 10) as n").await?;
+    let stmt = conn.prepare("SELECT generate_series(1, $1) as n").await?;
 
-    let (all_rows, batch_count) = conn
-        .exec_portal(&stmt, (), async |portal| {
-            let mut all_rows: Vec<i32> = Vec::new();
-            let mut batches = 0;
-            loop {
-                let mut handler = CollectHandler::new();
-                let has_more = portal.exec(3, &mut handler).await?;
-                let rows: Vec<(i32,)> = handler.into_rows();
-                all_rows.extend(rows.iter().map(|(n,)| *n));
-                batches += 1;
-                if !has_more {
-                    break;
+    for (row_total, max_rows, expected_row_counts) in ROW_COUNTS_PER_EXEC {
+        let (rows, row_counts) = conn
+            .exec_portal(&stmt, (row_total,), async |portal| {
+                let mut handler = CollectHandler::<(i32,)>::new();
+                let mut row_counts = Vec::new();
+                for _ in expected_row_counts {
+                    row_counts.push(portal.exec(max_rows, &mut handler).await?);
                 }
-            }
-            Ok::<_, Error>((all_rows, batches))
-        })
-        .await?;
+                Ok::<_, Error>((handler.into_rows(), row_counts))
+            })
+            .await?;
 
-    assert_eq!(all_rows, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert_eq!(batch_count, 4);
+        assert_eq!(row_counts, expected_row_counts);
+        assert!(rows.into_iter().map(|(n,)| n).eq(1..=row_total));
+    }
     Ok(())
 }
 
@@ -72,8 +77,7 @@ async fn exec_portal_empty_result() -> Result<(), Error> {
     let row_count: usize = conn
         .exec_portal(&stmt, (), async |portal| {
             let mut handler = CollectHandler::new();
-            let has_more = portal.exec(0, &mut handler).await?;
-            assert!(!has_more, "Expected completion on empty result");
+            assert_eq!(portal.exec(0, &mut handler).await?, 0);
             let rows: Vec<(i32,)> = handler.into_rows();
             Ok::<_, Error>(rows.len())
         })
@@ -163,26 +167,27 @@ async fn exec_portal_with_raw_sql_and_params() -> Result<(), Error> {
 async fn exec_portal_raw_sql_batched() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    let (all_rows, batch_count) = conn
+    let batches = conn
         .exec_portal("SELECT generate_series(1, 10) as n", (), async |portal| {
-            let mut all_rows: Vec<i32> = Vec::new();
-            let mut batches = 0;
-            loop {
-                let mut handler = CollectHandler::new();
-                let has_more = portal.exec(3, &mut handler).await?;
-                let rows: Vec<(i32,)> = handler.into_rows();
-                all_rows.extend(rows.iter().map(|(n,)| *n));
-                batches += 1;
-                if !has_more {
-                    break;
-                }
+            let mut batches = Vec::new();
+            let mut handler = CollectHandler::<(i32,)>::new();
+            while portal.exec(3, &mut handler).await? > 0 {
+                batches.push(handler.into_rows());
+                handler = CollectHandler::new();
             }
-            Ok::<_, Error>((all_rows, batches))
+            Ok::<_, Error>(batches)
         })
         .await?;
 
-    assert_eq!(all_rows, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert_eq!(batch_count, 4);
+    assert_eq!(
+        batches,
+        [
+            vec![(1,), (2,), (3,)],
+            vec![(4,), (5,), (6,)],
+            vec![(7,), (8,), (9,)],
+            vec![(10,)],
+        ]
+    );
     Ok(())
 }
 
@@ -195,13 +200,13 @@ async fn exec_portal_foreach_basic() -> Result<(), Error> {
     let total: i32 = conn
         .exec_portal(&stmt, (), async |portal| {
             let mut sum = 0i32;
-            let has_more = portal
+            let row_count = portal
                 .exec_foreach(0, |row: (i32,)| {
                     sum += row.0;
                     Ok::<_, Error>(())
                 })
                 .await?;
-            assert!(!has_more, "Expected all rows fetched");
+            assert_eq!(row_count, 5);
             Ok::<_, Error>(sum)
         })
         .await?;
@@ -214,30 +219,29 @@ async fn exec_portal_foreach_basic() -> Result<(), Error> {
 async fn exec_portal_foreach_batched() -> Result<(), Error> {
     let mut conn = get_conn().await?;
 
-    let stmt = conn.prepare("SELECT generate_series(1, 10) as n").await?;
+    let stmt = conn.prepare("SELECT generate_series(1, $1) as n").await?;
 
-    let (all_rows, batch_count) = conn
-        .exec_portal(&stmt, (), async |portal| {
-            let mut all_rows: Vec<i32> = Vec::new();
-            let mut batches = 0;
-            loop {
-                let has_more = portal
-                    .exec_foreach(3, |row: (i32,)| {
-                        all_rows.push(row.0);
-                        Ok::<_, Error>(())
-                    })
-                    .await?;
-                batches += 1;
-                if !has_more {
-                    break;
+    for (row_total, max_rows, expected_row_counts) in ROW_COUNTS_PER_EXEC {
+        let (rows, row_counts) = conn
+            .exec_portal(&stmt, (row_total,), async |portal| {
+                let mut rows = Vec::new();
+                let mut row_counts = Vec::new();
+                for _ in expected_row_counts {
+                    let row_count = portal
+                        .exec_foreach(max_rows, |row: (i32,)| {
+                            rows.push(row.0);
+                            Ok::<_, Error>(())
+                        })
+                        .await?;
+                    row_counts.push(row_count);
                 }
-            }
-            Ok::<_, Error>((all_rows, batches))
-        })
-        .await?;
+                Ok::<_, Error>((rows, row_counts))
+            })
+            .await?;
 
-    assert_eq!(all_rows, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    assert_eq!(batch_count, 4); // 3+3+3+1 rows in 4 batches
+        assert_eq!(row_counts, expected_row_counts);
+        assert!(rows.into_iter().eq(1..=row_total));
+    }
     Ok(())
 }
 
@@ -248,8 +252,7 @@ async fn exec_portal_empty_query() -> Result<(), Error> {
     let rows: Vec<(i32,)> = conn
         .exec_portal("", (), async |portal| {
             let mut handler = CollectHandler::new();
-            let has_more = portal.exec(0, &mut handler).await?;
-            assert!(!has_more);
+            assert_eq!(portal.exec(0, &mut handler).await?, 0);
             Ok::<_, Error>(handler.into_rows())
         })
         .await?;
@@ -258,5 +261,27 @@ async fn exec_portal_empty_query() -> Result<(), Error> {
     assert!(!conn.is_broken());
     let rows: Vec<(i32,)> = conn.query_collect("SELECT 1").await?;
     assert_eq!(rows, [(1,)]);
+    Ok(())
+}
+
+#[compio::test]
+async fn exec_portal_insert_without_returning() -> Result<(), Error> {
+    let mut conn = get_conn().await?;
+    conn.query_drop("CREATE TEMP TABLE portal_insert (id int4)")
+        .await?;
+
+    let mut handler = DropHandler::new();
+    let row_count = conn
+        .exec_portal(
+            "INSERT INTO portal_insert VALUES (1), (2)",
+            (),
+            async |portal| portal.exec(1, &mut handler).await,
+        )
+        .await?;
+
+    assert_eq!(row_count, 0);
+    assert_eq!(handler.rows_affected(), Some(2));
+    let rows: Vec<(i32,)> = conn.query_collect("SELECT id FROM portal_insert").await?;
+    assert_eq!(rows, [(1,), (2,)]);
     Ok(())
 }

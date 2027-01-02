@@ -19,13 +19,12 @@ pub struct UnnamedPortal<'a> {
 impl<'a> UnnamedPortal<'a> {
     /// Execute the portal to fetch up to `max_rows` rows using the provided handler.
     ///
-    /// Returns `Ok(true)` if more rows available (PortalSuspended received).
-    /// Returns `Ok(false)` if all rows fetched (CommandComplete received).
+    /// Returns the number of rows fetched, 0 when no rows are left.
     pub async fn exec<H: ExtendedHandler>(
         &mut self,
         max_rows: u32,
         handler: &mut H,
-    ) -> Result<bool, H::Error> {
+    ) -> Result<u64, H::Error> {
         let mut state_machine = ExecutePortalStateMachine::new(
             handler,
             &mut self.conn.buffer_set,
@@ -35,14 +34,13 @@ impl<'a> UnnamedPortal<'a> {
         )?;
         let result = timeout(self.conn.query_timeout, self.conn.drive(&mut state_machine)).await;
         let handler_error = state_machine.take_handler_error();
-        merge_handler_result(result.map(|()| state_machine.has_more()), handler_error)
+        merge_handler_result(result.map(|()| state_machine.row_count()), handler_error)
     }
 
     /// Execute the portal and call a closure for each row.
     ///
-    /// Returns `Ok(true)` if more rows available (PortalSuspended received).
-    /// Returns `Ok(false)` if all rows fetched (CommandComplete received).
-    pub async fn exec_foreach<T, F, E>(&mut self, max_rows: u32, f: F) -> Result<bool, E>
+    /// Returns the number of rows fetched, 0 when no rows are left.
+    pub async fn exec_foreach<T, F, E>(&mut self, max_rows: u32, f: F) -> Result<u64, E>
     where
         T: for<'b> FromRow<'b>,
         F: FnMut(T) -> Result<(), E>,

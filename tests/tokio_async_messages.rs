@@ -531,7 +531,7 @@ fn notices_between_rows() -> Result<(), Error> {
             .conn
             .exec_portal(&statement, (), async |portal| {
                 let mut rows = CollectHandler::<(i32, i32)>::new();
-                while portal.exec(300, &mut rows).await? {
+                while portal.exec(300, &mut rows).await? > 0 {
                     assert_eq!(received.notices().len(), rows.len());
                 }
                 Ok::<_, Error>(rows.into_rows())

@@ -233,8 +233,7 @@ async fn unnamed_portal_handler_error_keeps_connection_usable() -> Result<()> {
             assert_eq!(calls, 1);
             let protocol_bug = portal.exec(2, &mut ProtocolBugHandler).await;
             let mut handler = CollectHandler::<(i32,)>::new();
-            let has_more = portal.exec(0, &mut handler).await?;
-            assert!(!has_more);
+            assert_eq!(portal.exec(0, &mut handler).await?, 1);
             assert_eq!(handler.into_rows(), [(5,)]);
             Ok::<_, Error>((user_error, protocol_bug))
         })
