@@ -7,69 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.15.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.14.0...v0.15.0) - 2027-01-02
 
+v0.15.0 fixes many bugs in encoding/decoding functions and `Conn::transaction` and `Conn::pipeline` cleanup behavior
+
 ### <!-- 0 -->New features
 - [**breaking**] return the number of fetched rows from `UnnamedPortal::exec` and `UnnamedPortal::exec_foreach` instead of whether more rows are left, so that `while portal.exec(100, &mut handler)? > 0` also processes the last rows
-- read a `NUMERIC` value as `String` in `exec`, not only in `query`
-- [**breaking**] pass the results of `Conn::exec_batch` to a handler, add `Conn::exec_batch_drop`, and store no rows when a query or parameter encoding fails
+- support reading a `NUMERIC` value as `String` in `exec`
+- [**breaking**] add `Conn::exec_batch_drop`
 - [**breaking**] add pool_max_lifetime
-- [**breaking**] add TCP connect, socket read and write timeouts and rename the async timeouts
+- [**breaking**] add TCP connect, socket read and write timeouts and rename other timeouts
 
 ### <!-- 1 -->Bug fixes
-- return `Ok` from `compio::Conn::close` when the server closes a connection without TLS right after receiving `Terminate`, instead of `unexpected end of file`, which happened when many tasks were running on the same runtime
-- [**breaking**] when the closure of `Conn::pipeline` returns `Err`, roll back the statements queued after the last `Pipeline::sync` instead of committing them
-- let the server check the bounds of range parameters, so that a range such as `'a'..'B'` is no longer rejected as `Malformed` when the collation of its range type orders `a` before `B`; reversed bounds and ranges such as `1..=i32::MAX` now fail with `Error::Server` instead of `Error::Encode`
-- read ranges in `query` whose bounds contain quotes or backslashes, such as a user-defined range over `text`, instead of returning `range bound with an escaped character is not supported`, and reject range text that PostgreSQL never sends, such as `[,5)`
-- [**breaking**] split text arrays in `query` at the delimiter of the element type, such as `:` for PostGIS `geometry` and `;` for domains over `box`, instead of always at `,`, and reject array text that PostgreSQL never sends
-- [**breaking**] read array and range elements that contain quotes or backslashes in `query` as any type that implements `FromWireValue`, instead of failing unless the type also overrides `from_unescaped_text`
-- print the SQLSTATE code, severity, and message of `ServerError` as text in its `Debug` output, instead of a byte array and byte ranges
-- reset the async message handler and the type registry when a connection returns to the pool, so that the next user does not inherit the ones set with `set_async_message_handler` or `set_type_registry`
-- send `time::OffsetDateTime` values whose UTC date is outside years -9999 to 9999, such as `9999-12-31 23:59:59 -05:30`, instead of panicking
-- return `ConversionReason::OutOfRange` when `infinity` is read as, or a value past the `i64` microsecond range is sent from, `time::PrimitiveDateTime` or `time::OffsetDateTime` with the `time/large-dates` feature, instead of converting it to another date
-- [**breaking**] reject unknown options in a connection URL, such as `client_timeout.query` and `sslmode`, with `Error::InvalidOpts`, and send only options with the `server_params.` prefix to the server
-- reuse a connection returned to the pool while `Pool::get` is retrying a failed connect, instead of returning `Error::Timeout` when the server is at its connection limit
-- [**breaking**] return `ConversionReason::PrecisionLoss` from both `query` and `exec` when `rust_decimal::Decimal` cannot hold every decimal place of a `NUMERIC` value, instead of dropping trailing zeros in `exec`
-- decode `TIMESTAMPTZ` text with UTC offsets of 100 hours or more, such as `-100:30`, and reject date and time text that PostgreSQL never sends, such as `00044-03-15` and `12:34:56.50`
-- decode `DATE` and `TIMESTAMP` values before year 1, such as `0044-03-15 BC`, from text results as `time` and `jiff` types
-- [**breaking**] reject another connection in `Transaction::exec_portal_named` even when both connections have the same backend process ID
-- [**breaking**] return an error from `Conn::pipeline` when a statement whose result was not read, the commit, or the connection fails after the closure returns `Ok`
-- parse server errors and notices that are not valid UTF-8 instead of failing with `Error::Unsupported`
-- [**breaking**] return an error from `Conn::transaction` when the closure returns `Ok` after a failed query
-- [**breaking**] make `Error::is_connection_broken` return true for the errors of `COPY`, `COMMIT`, and `ROLLBACK` queries that break the connection
-- keep `Conn::transaction` from leaving the transaction open when `COMMIT` or `ROLLBACK` is canceled, and return the error when `ROLLBACK` breaks the connection
-- [**breaking**] remove `Transaction::commit` and `Transaction::rollback` in favor of returning `Ok` or `Err` from the closure
-- return an error instead of panicking when TLS server verification fails
-- return the same f64 from query() and exec() for REAL columns
-- prevent the sync Conn from hanging on large requests on macOS and fix the sync build on Windows
-- strip brackets from IPv6 hosts in URLs
-- reject a repeated SCRAM server-first-message during authentication
-- [**breaking**] resolve domain OIDs to their root type before every conversion
-- [**breaking**] keep Transaction and named portals from outliving the server transaction
-- apply client_timeout.pool_get while the sync Pool::get waits for a permit
-- validate the TCP keepalive options before connecting
-- apply the async query timeout to pipeline cleanup
-- reject malformed array text instead of decoding it to wrong values
-- reject invalid digit groups and signs when decoding binary NUMERIC
+- `Conn::close` now gracefully closes.
+- [**breaking**] When the closure of `Conn::pipeline` returns `Err`, roll back the statements queued after the last `Pipeline::sync` instead of committing them
+- The library does not check the bound for domain types because it depends on the collation.
+- Read ranges whose bounds contain quotes or backslashes
+- Reject range text that PostgreSQL never sends, such as `[,5)`
+- Correctly parse array text with delimiters
+- The SQLSTATE code (`[u8;5]`), severity (`Vec<u8>`), message are now printed as readable strings instead of byte array in `Debug`
+- Reset the async message handler and the type registry when a connection returns to the pool
+- Send `time::OffsetDateTime` values whose UTC date is outside years -9999 to 9999
+- Correctly handle/reject infinity temporal types or numeric type
+- Correctly check the supported precision and range of temporal types and numeric types
+- Use the platform-specific SystemTime bounds, for example Windows rejects a year befor 1600
+- [**breaking**] Reject unknown options in a connection URL. Server parameters should be prefixed with `server_params.`
+- Fix a bug where a named portal could be used on a wrong session with the accidentally same server process ID
+- Return an error from `Conn::pipeline` when a statement whose result was not read, the commit, or the connection fails after the closure returns `Ok`
+- Parse server errors and notices as lossy UTF8 instead of ProtocolBug
+- Return an error from `Conn::transaction` when the closure returns `Ok` after a failed query
+- Make `Error::is_connection_broken` return true for the errors of `COPY`, `COMMIT`, and `ROLLBACK` queries that break the connection
+- Keep `Conn::transaction` from leaving the transaction open when `COMMIT` or `ROLLBACK` is canceled, and return the error when `ROLLBACK` breaks the connection
+- [**breaking**] Remove `Transaction::commit` and `Transaction::rollback` in favor of returning `Ok` or `Err` from the closure
+- Return an error instead of panicking inside rustls when TLS server verification fails
+- Fix that decoding 4 bytes REAL column to f64 gives a different result in query() and exec()
+- Prevent the sync Conn from hanging on large requests on macOS
+- Strip brackets from IPv6 hosts in URLs (url uses [:::1], but ipv6 accepts no bracket)
+- Reject a repeated SCRAM server-first-message during authentication
+- Resolve domain OIDs to their root type before every conversion
+- Keep Transaction and named portals from outliving the server transaction
+- Apply client_timeout.pool_get while the sync Pool::get waits for a permit
+- Validate the TCP keepalive options before connecting
+- Apply the async query timeout to pipeline cleanup
 
 ### <!-- 2 -->Performance
-- compute binary `NUMERIC` values of up to 8 base-10000 digits in `u128` instead of through text or a digit buffer for `f32`, `f64`, `Decimal`, `BigDecimal`, and `GenericFraction`, write `String` in one allocation, and reduce fractions by dividing out only 2 and 5
-- increase `ReadBuffer` capacity from 8KiB to 64KiB
+- `NUMERIC` parsing functions handle the large input and small in put separately.
+- Increase `ReadBuffer` capacity from 8KiB to 64KiB to reduce the number of syscalls
 
 ### <!-- 3 -->Documentation
-- correct what `Opts::tls_config` does when it is `None`, and set `TlsMode::Pki` in its private CA example so that the connection never falls back to plaintext
-- fix the examples of `query_collect`, `exec_foreach_ref`, `derive(RefFromRow)`, `#[from_row(strict)]`, and `PgEnum` that failed when copied, correct the description of `Action::NonFatalError`, remove the claim that an error from the `query_foreach` or `exec_foreach` closure stops the iteration early, and link `Conn::transaction` to the user guide
-- list every connection URL option in `Opts::try_from`, including `client_timeout.*` and `server_params.<name>`
-- fix the broken User Guide link on the docs.rs front page
-
-### <!-- 9 -->Other
-- refactor: rename `BatchStateMachine::cancel` to `BatchStateMachine::raise_error_before_sync`, because canceling means `CancelRequest` in PostgreSQL
-- [**breaking**] refactor!: merge `CopyInResponse`, `CopyOutResponse`, and `CopyBothResponse` into `CopyResponse`, and remove message types from `protocol` whose `parse` checked nothing, such as `ParseComplete` and `NoData`
-- refactor: convert `NUMERIC` values to and from `String`, `f32`, `f64`, `Decimal`, `BigDecimal`, and `GenericFraction` with shared functions in `numeric_util.rs`
-- refactor: implement `FromWireValue` and `ToWireValue` for the 15 `std`, `time`, and `jiff` date and time types with one macro, `impl_temporal_wire_value!`
-- test: disable the rustls session cache in the `TlsHandshake` test helper so that the TLS unit tests pass when `DATABASE_URL` points to a server with TLS enabled
-- refactor: rename `conversion::datetime_text` to `conversion::temporal_util`
-- test: cover every text form the server emits for `DATE`, `TIME`, `TIMESTAMP`, and `TIMESTAMPTZ`
-- [**breaking**] refactor!: move the choice of which `COPY` error to return into `CopyOutStateMachine` and `CopyInStateMachine`
-- refactor: configure the socket inside connect_tcp
+- Correct the documented behavior of `opts.tls_config=None`
+- Fix the broken examples of `query_collect`, `exec_foreach_ref`, `derive(RefFromRow)`, `#[from_row(strict)]`, and `PgEnum` 
+- List every connection URL option in `Opts::try_from`, including `client_timeout.*` and `server_params.<name>`
+- Fix the broken User Guide link on the docs.rs front page
 
 ## [v0.14.0](https://github.com/rusticdotdev/zero-postgres/compare/v0.13.0...v0.14.0) - 2026-12-24
 

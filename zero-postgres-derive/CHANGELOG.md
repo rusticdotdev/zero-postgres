@@ -3,10 +3,12 @@
 ## [v0.7.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.6.0...derive-v0.7.0) - 2027-01-02
 
 ### <!-- 1 -->Bug fixes
-- [**breaking**] read array and range elements that contain quotes or backslashes in `query` as any type that implements `FromWireValue`, instead of failing unless the type also overrides `from_unescaped_text`
+- [**breaking**] read array and range elements that contain quotes or backslashes
 
 ### <!-- 3 -->Documentation
-- fix the examples of `query_collect`, `exec_foreach_ref`, `derive(RefFromRow)`, `#[from_row(strict)]`, and `PgEnum` that failed when copied, correct the description of `Action::NonFatalError`, remove the claim that an error from the `query_foreach` or `exec_foreach` closure stops the iteration early, and link `Conn::transaction` to the user guide
+- fix the examples of `query_collect`, `exec_foreach_ref`, `derive(RefFromRow)`, `#[from_row(strict)]`, and `PgEnum`
+- correct the description of `Action::NonFatalError`
+- remove the claim that an error from the `query_foreach` or `exec_foreach` closure stops the iteration early
 
 ## [v0.6.0](https://github.com/rusticdotdev/zero-postgres/compare/derive-v0.5.0...derive-v0.6.0) - 2026-12-24
 
