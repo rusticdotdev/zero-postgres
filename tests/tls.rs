@@ -35,6 +35,7 @@ struct TlsServer {
     postgres: Child,
     bin_dir: PathBuf,
     directory: PathBuf,
+    socket_directory: PathBuf,
     port: u16,
 }
 
@@ -47,6 +48,12 @@ impl TlsServer {
             fs::remove_dir_all(&directory).unwrap();
         }
         fs::create_dir_all(&directory).unwrap();
+        let socket_directory =
+            std::env::temp_dir().join(format!("pg-{name}-{}", std::process::id()));
+        if socket_directory.exists() {
+            fs::remove_dir_all(&socket_directory).unwrap();
+        }
+        fs::create_dir_all(&socket_directory).unwrap();
 
         generate_certificate_authority(&directory, "trusted_ca", "trusted_ca");
         generate_certificate_authority(&directory, "untrusted_ca", "untrusted_ca");
@@ -72,7 +79,8 @@ impl TlsServer {
             .arg(directory.join("data"))
             .args(["-c", &format!("port={port}")])
             .args(["-c", "listen_addresses=localhost"])
-            .args(["-c", "unix_socket_directories="])
+            .arg("-k")
+            .arg(&socket_directory)
             .args(["-c", "fsync=off"])
             .args(["-c", "ssl=on"])
             .args(["-c", &setting("ssl_cert_file", &directory, "server.crt")])
@@ -99,6 +107,7 @@ impl TlsServer {
             postgres,
             bin_dir,
             directory,
+            socket_directory,
             port,
         }
     }
@@ -124,6 +133,15 @@ impl TlsServer {
         });
         opts
     }
+
+    fn unix_socket_opts(&self) -> Opts {
+        let socket = self
+            .socket_directory
+            .join(format!(".s.PGSQL.{}", self.port));
+        let mut opts = self.opts(TlsMode::Insecure, None);
+        opts.socket = Some(socket.to_str().unwrap().to_string());
+        opts
+    }
 }
 
 impl Drop for TlsServer {
@@ -136,6 +154,7 @@ impl Drop for TlsServer {
         );
         drop(self.postgres.wait());
         drop(fs::remove_dir_all(&self.directory));
+        drop(fs::remove_dir_all(&self.socket_directory));
     }
 }
 
@@ -332,7 +351,7 @@ const PIPELINE_DRIVERS: [(&str, fn(Opts) -> Result<PipelineResults, Error>); 3] 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[test]
-fn tls_modes_and_pipeline_against_tls_server() {
+fn tls_modes_unix_socket_and_pipeline_against_tls_server() {
     let server = TlsServer::start("tls");
     let mut accepted = vec![(TlsMode::Insecure, None), (TlsMode::ChannelBinding, None)];
     let mut rejected = vec![
@@ -370,6 +389,11 @@ fn tls_modes_and_pipeline_against_tls_server() {
                 "{driver} {tls_mode:?} {certificate_authority:?}: {is_tls:?}"
             );
         }
+        let is_tls = connect(server.unix_socket_opts());
+        assert!(
+            matches!(is_tls, Ok(false)),
+            "{driver} Unix socket: {is_tls:?}"
+        );
     }
     let expected = "x".repeat(PIPELINE_VALUE_LENGTH);
     for (driver, run_pipeline) in PIPELINE_DRIVERS {
