@@ -77,30 +77,6 @@ fn range_encode_widens_elements() {
 }
 
 #[test]
-fn range_encode_equal_bounds() {
-    let buf = encoded(5_i32..5, oid::INT4RANGE);
-    assert_eq!(buf[4], FLAG_LOWER_INCLUDED);
-    assert_eq!(buf[5..13], int4(5));
-    assert_eq!(buf[13..], int4(5));
-
-    let inclusive = encoded(5_i32..=5, oid::INT4RANGE);
-    assert_eq!(inclusive[4], FLAG_LOWER_INCLUDED | FLAG_UPPER_INCLUDED);
-}
-
-#[test]
-fn range_encode_reversed_bounds() {
-    let mut buf = Vec::new();
-    let (start, end) = (5_i32, 1);
-    (start..end)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    (start..=end)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    assert!(buf.is_empty());
-}
-
-#[test]
 fn range_inclusive_encode_exhausted_by_iteration() {
     let mut range = 1_i32..=3;
     range.by_ref().for_each(drop);
@@ -189,40 +165,6 @@ fn range_natural_oid() {
     );
 }
 
-#[test]
-fn range_encode_largest_integer() {
-    let mut buf = Vec::new();
-    (1_i32..=i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    (..=i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    (i32::MAX..=i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    (1_i64..=i64::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    (..=i64::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    assert!(buf.is_empty());
-
-    (1_i32..i32::MAX)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap();
-    (i32::MAX..)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap();
-    (1_i32..=i32::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
-        .unwrap();
-    (1_i64..i64::MAX)
-        .encode(oid::INT8RANGE, &mut buf, &ConnContext::default())
-        .unwrap();
-}
-
 fn binary(flags: u8, bounds: &[&[u8]]) -> Vec<u8> {
     let mut bytes = vec![flags];
     for bound in bounds {
@@ -262,6 +204,34 @@ fn pg_range_encode() {
 }
 
 #[test]
+fn range_encode_leaves_bound_checks_to_the_server() {
+    let values = [i32::MIN, 0, i32::MAX];
+    let bounds = || {
+        values
+            .into_iter()
+            .flat_map(|value| [Bound::Included(value), Bound::Excluded(value)])
+            .chain([Bound::Unbounded])
+    };
+    for (lower, upper) in bounds().flat_map(|lower| bounds().map(move |upper| (lower, upper))) {
+        let range = non_empty(lower, upper);
+        let buf = encoded(range, oid::INT4RANGE);
+        let decoded =
+            PgRange::<i32>::from_binary(oid::INT4RANGE, &buf[4..], &ConnContext::default());
+        assert_eq!(decoded.unwrap(), range);
+
+        let std_range = match (lower, upper) {
+            (Bound::Included(start), Bound::Excluded(end)) => encoded(start..end, oid::INT4RANGE),
+            (Bound::Included(start), Bound::Included(end)) => encoded(start..=end, oid::INT4RANGE),
+            (Bound::Included(start), Bound::Unbounded) => encoded(start.., oid::INT4RANGE),
+            (Bound::Unbounded, Bound::Excluded(end)) => encoded(..end, oid::INT4RANGE),
+            (Bound::Unbounded, Bound::Included(end)) => encoded(..=end, oid::INT4RANGE),
+            _ => continue,
+        };
+        assert_eq!(std_range, buf, "{range:?}");
+    }
+}
+
+#[test]
 fn pg_range_full() {
     assert_eq!(
         PgRange::<i32>::full(),
@@ -275,23 +245,10 @@ fn pg_range_full() {
 #[test]
 fn pg_range_encode_invalid() {
     let mut buf = Vec::new();
-    non_empty(Bound::Excluded(5_i32), Bound::Excluded(1))
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    non_empty(Bound::Excluded(i32::MAX), Bound::Unbounded)
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
-    non_empty(Bound::Unbounded, Bound::Included(i32::MAX))
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap_err();
     PgRange::<i32>::Empty
         .encode(oid::INT4, &mut buf, &ConnContext::default())
         .unwrap_err();
     assert!(buf.is_empty());
-
-    non_empty(Bound::Excluded(i32::MAX), Bound::Included(i32::MAX))
-        .encode(oid::INT4RANGE, &mut buf, &ConnContext::default())
-        .unwrap();
 }
 
 #[test]
@@ -995,23 +952,6 @@ fn registered_range_over_text_subtype() {
         PgRange::<&str>::from_binary(TEXT_RANGE, &buf[4..], &context).unwrap(),
         range
     );
-
-    buf.clear();
-    ("b".."a")
-        .encode(TEXT_RANGE, &mut buf, &context)
-        .unwrap_err();
-    assert!(buf.is_empty());
-}
-
-#[test]
-fn registered_range_allows_the_largest_integer() {
-    let context = custom_range_context();
-    let mut buf = Vec::new();
-    (1_i32..=i32::MAX)
-        .encode(CUSTOM_RANGE, &mut buf, &context)
-        .unwrap();
-    assert_eq!(buf[4], FLAG_LOWER_INCLUDED | FLAG_UPPER_INCLUDED);
-    assert_eq!(buf[13..], int4(i32::MAX));
 }
 
 #[test]

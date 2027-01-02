@@ -2,11 +2,12 @@
 #![allow(clippy::panic_in_result_fn)]
 
 use core::fmt::Debug;
+use core::ops::Bound;
 use std::env;
 use std::sync::Arc;
 
 use zero_postgres::Error;
-use zero_postgres::conversion::{FromWireValue, PgArray, PgRange};
+use zero_postgres::conversion::{FromWireValue, PgArray, PgRange, ToWireValue};
 use zero_postgres::sync::Conn;
 
 fn conn_with_range_types(schema: &str) -> Result<Conn, Error> {
@@ -18,12 +19,14 @@ fn conn_with_range_types(schema: &str) -> Result<Conn, Error> {
         format!("CREATE SCHEMA {schema}"),
         format!("SET search_path = {schema}"),
         "CREATE TYPE range_of_text AS RANGE (subtype = text, collation = \"C\")".to_owned(),
+        "CREATE TYPE range_of_english AS RANGE (subtype = text, collation = \"en-US-x-icu\")"
+            .to_owned(),
         "CREATE TYPE range_of_range AS RANGE (subtype = range_of_text)".to_owned(),
         "CREATE TYPE range_of_array AS RANGE (subtype = text[], collation = \"C\")".to_owned(),
     ] {
         conn.query_drop(&sql)?;
     }
-    let registry = conn.load_types(&["range_of_range", "range_of_array"])?;
+    let registry = conn.load_types(&["range_of_english", "range_of_range", "range_of_array"])?;
     conn.set_type_registry(Arc::new(registry));
     Ok(conn)
 }
@@ -141,5 +144,96 @@ fn range_of_integers() -> Result<(), Error> {
         64,
     )?;
     conn.query_drop("DROP SCHEMA zero_postgres_range_of_integers CASCADE")?;
+    Ok(())
+}
+
+fn range_or_sqlstate<T>(
+    result: Result<Option<(PgRange<T>,)>, Error>,
+) -> Result<Result<Option<PgRange<T>>, String>, Error> {
+    match result {
+        Ok(row) => Ok(Ok(row.map(|(range,)| range))),
+        Err(Error::Server(error)) => Ok(Err(error.sqlstate_code().to_owned())),
+        Err(error) => Err(error),
+    }
+}
+
+fn assert_parameter_equals_constructor<T>(
+    conn: &mut Conn,
+    range_type: &str,
+    values: &[T],
+) -> Result<Vec<String>, Error>
+where
+    T: Clone + Debug + PartialEq + ToWireValue + for<'a> FromWireValue<'a>,
+{
+    let parameter = conn.prepare(&format!("SELECT $1::{range_type}"))?;
+    let constructor = conn.prepare(&format!("SELECT {range_type}($1, $2, $3)"))?;
+    let bounds: Vec<Bound<T>> = values
+        .iter()
+        .flat_map(|value| {
+            [
+                Bound::Included(value.clone()),
+                Bound::Excluded(value.clone()),
+            ]
+        })
+        .chain([Bound::Unbounded])
+        .collect();
+    let value_of = |bound: &Bound<T>| match bound {
+        Bound::Included(value) | Bound::Excluded(value) => Some(value.clone()),
+        Bound::Unbounded => None,
+    };
+    let mut sqlstates = Vec::new();
+    for lower in &bounds {
+        for upper in &bounds {
+            let range = PgRange::NonEmpty {
+                lower: lower.clone(),
+                upper: upper.clone(),
+            };
+            let opening = if matches!(lower, Bound::Included(_)) {
+                "["
+            } else {
+                "("
+            };
+            let closing = if matches!(upper, Bound::Included(_)) {
+                "]"
+            } else {
+                ")"
+            };
+            let sent = range_or_sqlstate::<T>(conn.exec_first(&parameter, (&range,)))?;
+            let constructed = range_or_sqlstate::<T>(conn.exec_first(
+                &constructor,
+                (
+                    value_of(lower),
+                    value_of(upper),
+                    format!("{opening}{closing}"),
+                ),
+            ))?;
+            assert_eq!(sent, constructed, "{range_type} {range:?}");
+            sqlstates.extend(sent.err());
+        }
+    }
+    sqlstates.sort_unstable();
+    sqlstates.dedup();
+    Ok(sqlstates)
+}
+
+#[test]
+fn range_parameter_is_checked_by_the_server() -> Result<(), Error> {
+    let mut conn = conn_with_range_types("zero_postgres_range_parameter")?;
+    assert_eq!(
+        assert_parameter_equals_constructor(&mut conn, "int4range", &[i32::MIN, 0, i32::MAX])?,
+        ["22000", "22003"]
+    );
+    assert_eq!(
+        assert_parameter_equals_constructor(&mut conn, "int8range", &[i64::MIN, 0, i64::MAX])?,
+        ["22000", "22003"]
+    );
+    let values = ["", "a", "B", "b"].map(str::to_owned);
+    for range_type in ["range_of_text", "range_of_english"] {
+        assert_eq!(
+            assert_parameter_equals_constructor(&mut conn, range_type, &values)?,
+            ["22000"]
+        );
+    }
+    conn.query_drop("DROP SCHEMA zero_postgres_range_parameter CASCADE")?;
     Ok(())
 }

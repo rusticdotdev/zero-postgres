@@ -96,19 +96,7 @@ fn encode_bound_value<Target: ?Sized, T: ToWireValue>(
     Ok(())
 }
 
-fn is_integer_max(range_oid: Oid, encoded_bound: &[u8]) -> bool {
-    match range_oid {
-        oid::INT4RANGE => {
-            encoded_bound.strip_prefix(&4_i32.to_be_bytes()) == Some(&i32::MAX.to_be_bytes())
-        }
-        oid::INT8RANGE => {
-            encoded_bound.strip_prefix(&8_i32.to_be_bytes()) == Some(&i64::MAX.to_be_bytes())
-        }
-        _ => false,
-    }
-}
-
-fn encode_flags_and_bounds<Target: ?Sized, T: ToWireValue + PartialOrd>(
+fn encode_flags_and_bounds<Target: ?Sized, T: ToWireValue>(
     lower: Bound<&T>,
     upper: Bound<&T>,
     target_oid: Oid,
@@ -126,47 +114,12 @@ fn encode_flags_and_bounds<Target: ?Sized, T: ToWireValue + PartialOrd>(
         Bound::Excluded(_) => 0,
         Bound::Unbounded => FLAG_UPPER_UNBOUNDED,
     };
-    let mut server_treats_as_empty = false;
-    if let (
-        Bound::Included(lower_value) | Bound::Excluded(lower_value),
-        Bound::Included(upper_value) | Bound::Excluded(upper_value),
-    ) = (lower, upper)
-    {
-        if lower_value > upper_value {
-            return Err(ValueEncodeError::malformed::<Target>(
-                target_oid,
-                "range lower bound must be less than or equal to range upper bound",
-            ));
-        }
-        let both_included = lower_flag == FLAG_LOWER_INCLUDED && upper_flag == FLAG_UPPER_INCLUDED;
-        server_treats_as_empty = lower_value == upper_value && !both_included;
-    }
-
     buf.push(lower_flag | upper_flag);
-    let lower_position = buf.len();
     encode_bound_value::<Target, T>(lower, target_oid, element_oid, buf, context)?;
-    let upper_position = buf.len();
-    encode_bound_value::<Target, T>(upper, target_oid, element_oid, buf, context)?;
-
-    let (encoded_lower, encoded_upper) = buf
-        .get(lower_position..)
-        .unwrap_or_default()
-        .split_at(upper_position - lower_position);
-    let server_increments_lower = matches!(lower, Bound::Excluded(_));
-    let server_increments_upper = matches!(upper, Bound::Included(_));
-    if !server_treats_as_empty
-        && ((server_increments_lower && is_integer_max(target_oid, encoded_lower))
-            || (server_increments_upper && is_integer_max(target_oid, encoded_upper)))
-    {
-        return Err(ValueEncodeError::out_of_range::<Target>(
-            target_oid,
-            "range bound is the largest integer, so the server cannot store the range",
-        ));
-    }
-    Ok(())
+    encode_bound_value::<Target, T>(upper, target_oid, element_oid, buf, context)
 }
 
-fn encode_range_parameter<Target: ?Sized, T: ToWireValue + PartialOrd>(
+fn encode_range_parameter<Target: ?Sized, T: ToWireValue>(
     lower: Bound<&T>,
     upper: Bound<&T>,
     target_oid: Oid,
@@ -207,7 +160,7 @@ fn encode_empty_range_parameter<Target: ?Sized>(
 
 macro_rules! impl_range_encode {
     ($range:ident, |$value:ident| $lower:expr, $upper:expr) => {
-        impl<T: ToWireValue + PartialOrd> ToWireValue for $range<T> {
+        impl<T: ToWireValue> ToWireValue for $range<T> {
             fn natural_oid(context: &ConnContext) -> Option<Oid> {
                 range_oid_for_element(T::natural_oid(context)?)
             }
@@ -271,7 +224,7 @@ impl<T: ToWireValue + PartialOrd> ToWireValue for RangeInclusive<T> {
     }
 }
 
-impl<T: ToWireValue + PartialOrd> ToWireValue for PgRange<T> {
+impl<T: ToWireValue> ToWireValue for PgRange<T> {
     fn natural_oid(context: &ConnContext) -> Option<Oid> {
         range_oid_for_element(T::natural_oid(context)?)
     }
